@@ -123,7 +123,7 @@ def notes(r, engines):
     print(
         "\nEvery query time ends when the whole result is materialised in the host language: columnardb as Go values "
         "for every row in its bench binary (bench/cdbbench); DuckDB and SQLite as Python tuples from fetchall(); chDB "
-        "as Python lists parsed from its JSONCompact output. The SELECT 1 row is a reference measurement of each Python "
+        "as its JSONCompact output parsed and converted to a list of Python tuples, a conversion inside chDB's timing. The SELECT 1 row is a reference measurement of each Python "
         "driver on a query that does no work; it is part of, not subtracted from, that engine's times.\n\n"
         f"Loads run in {r['load_reps']} rounds; round i starts with the i-th engine of {', '.join(engines)} (wrapping "
         "around) and continues in that order. Each load starts from an empty store, removed before its timer starts. "
