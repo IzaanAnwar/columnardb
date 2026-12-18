@@ -14,13 +14,14 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
-// countSyncs counts the full syncs and barriers that fn issues.
+// countSyncs counts the full syncs and barriers that fn issues. Barriers
+// are stubbed: off APFS a real one is a full sync.
 func countSyncs(t *testing.T, fn func() error) (full, barriers int) {
 	t.Helper()
 	oldFull, oldBarrier := fsutil.Full, fsutil.Barrier
 	t.Cleanup(func() { fsutil.Full, fsutil.Barrier = oldFull, oldBarrier })
 	fsutil.Full = func(f *os.File) error { full++; return oldFull(f) }
-	fsutil.Barrier = func(f *os.File) error { barriers++; return oldBarrier(f) }
+	fsutil.Barrier = func(*os.File) error { barriers++; return nil }
 	err := fn()
 	fsutil.Full, fsutil.Barrier = oldFull, oldBarrier
 	if err != nil {
@@ -109,7 +110,7 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 			}
 			return oldFull(f)
 		}
-		fsutil.Barrier = func(f *os.File) error { barriers++; return oldBarrier(f) }
+		fsutil.Barrier = func(*os.File) error { barriers++; return nil }
 		db, err := Open(dir, opts...)
 		if err != nil {
 			t.Fatal(err)
