@@ -235,21 +235,24 @@ func TestImport_EmptyInput(t *testing.T) {
 }
 
 // Many short quoted fields ahead of one long field on the same line must
-// not search the long field for a newline once per short field.
+// not search the long field for a newline once per short field. The long
+// field is sized so that searching it once per short field costs over a
+// thousand times the linear scan, which puts the time bound far from both
+// on a loaded machine under -race.
 func TestCSVScanner_WideQuotedLineIsLinear(t *testing.T) {
 	t.Parallel()
 	var b strings.Builder
 	for range 8192 {
 		b.WriteString(`"x",`)
 	}
-	b.WriteString(`"` + strings.Repeat("y", 2<<20) + "\"\n")
+	b.WriteString(`"` + strings.Repeat("y", 16<<20) + "\"\n")
 	buf := []byte(b.String())
 	start := time.Now()
 	end, isRecord, ok := newCSVScanner(',').next(buf, false)
 	if !ok || !isRecord || end != len(buf) {
 		t.Fatalf("got end %d, record %v, ok %v; want the whole %d-byte line", end, isRecord, ok, len(buf))
 	}
-	if d := time.Since(start); d > 100*time.Millisecond {
+	if d := time.Since(start); d > 150*time.Millisecond {
 		t.Fatalf("scanning one %d-byte line took %s", len(buf), d)
 	}
 }
