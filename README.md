@@ -245,7 +245,7 @@ F_FULLFSYNC per commit: the insert survives a power loss on macOS.
 |---|---|---|---|---|
 | inserts per second | **260** | 230 | n/a | 253 |
 | inserts timed | 3,000 | 3,000 | | 3,000 |
-| setting | `DurabilitySync` | `fsync_mode = FULL` | no F_FULLFSYNC setting; with `fsync_after_insert` it commits faster than one F_FULLFSYNC allows | WAL, `synchronous = FULL`, `fullfsync = ON` |
+| setting | `DurabilitySync` | `fsync_mode = FULL` | no setting selects F_FULLFSYNC; the settings that mention fsync are fsync_after_insert, fsync_metadata, fsync_part_directory, min_compressed_bytes_to_fsync_after_fetch, min_compressed_bytes_to_fsync_after_merge, min_rows_to_fsync_after_merge | WAL, `synchronous = FULL`, `fullfsync = ON` |
 
 `bench/fsyncprobe` times 500 rounds of a 64-byte append followed by a sync,
 in the work directory. In this run it measured:
@@ -322,7 +322,7 @@ writer appends the same nine-column rows.
   - At the probe's 3.8 ms per F_FULLFSYNC, that is 19 ms per commit, a ceiling near 53 per second; columnardb measured 54.
   - Meanwhile its reader ran 9,596 queries at a 0.38 ms median, against SQLite's 21 at 199 ms. DuckDB and chDB refuse the second process while the writer holds the store.
 - **fsync(2) per commit:** columnardb has no such mode. Go's `File.Sync`, which it uses for every sync, is F_FULLFSYNC on macOS.
-- **F_FULLFSYNC per commit:** columnardb 260, SQLite 253 and DuckDB 230 per second are all near the probe's 263 per second. The drive sets that rate, not the engines.
+- **F_FULLFSYNC per commit:** columnardb 260, SQLite 253 and DuckDB 230 per second. In the same run, this probe measured 263 per second for a serial append + F_FULLFSYNC.
 
 
 ---

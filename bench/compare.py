@@ -332,9 +332,18 @@ class ChDB:
 
     TABLE_SETTINGS = {"process": "", "fsync": "fsync_after_insert = 1, fsync_part_directory = 1"}
 
+    def sync_settings(self):
+        """The names of chDB's settings that mention fsync: none of them
+        selects F_FULLFSYNC, so that level has no chDB configuration."""
+        s = self.connect()
+        rows = self.query(s, "SELECT name FROM system.merge_tree_settings WHERE name ILIKE '%fsync%' AND NOT is_obsolete "
+                          "UNION ALL SELECT name FROM system.settings WHERE name ILIKE '%fsync%'")
+        s.close()
+        return sorted(name for name, in rows)
+
     def inserts(self, work, n, level):
         if level not in self.TABLE_SETTINGS:
-            return {"na": "no F_FULLFSYNC setting: with fsync_after_insert it commits faster than one F_FULLFSYNC allows"}
+            return {"na": "no setting selects F_FULLFSYNC; the settings that mention fsync are " + ", ".join(self.sync_settings())}
         path = os.path.join(work, "chdb-inserts")
         remove(path)
         settings = self.TABLE_SETTINGS[level]
