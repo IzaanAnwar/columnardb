@@ -104,8 +104,10 @@ def concurrent_cell(c):
         return "not run"
     if c.get("error"):
         return "fails: " + " ".join(c["error"].split())[:160].replace("|", "/")
+    # Results recorded before the window was measured have no window_s.
+    window = f" in the reader's {c['window_s']:.2f} s" if "window_s" in c else ""
     return (f"{c['queries']:,} queries, median {c['median_ms']:.2f} ms, while {c['commits']:,} commits added "
-            f"{c['rows']:,} rows in the reader's {c['window_s']:.2f} s")
+            f"{c['rows']:,} rows{window}")
 
 
 def concurrent_rows(cells, batches, engines):
