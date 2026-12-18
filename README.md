@@ -296,7 +296,11 @@ per commit for every engine.
 | 1 row per commit | 3,926 queries, median 0.91 ms, while 80 commits added 80 rows in the reader's 4.00 s | fails: IO Error: Could not set lock on file "<work>/concurrent/duckdb/duck.db": Conflicting lock is held by another process. See also https://duckdb.org/docs/current/c | fails: Failed to create connection: Code: 36. DB::Exception: Error initializing EmbeddedServer: Code: 76. DB::Exception: Cannot lock file <work>/concurrent/chdb/chdb/s | 10 queries, median 419.97 ms, while 84 commits added 84 rows in the reader's 4.15 s |
 | 1,000 rows per commit | 3,792 queries, median 0.95 ms, while 80 commits added 80,000 rows in the reader's 4.00 s | fails: IO Error: Could not set lock on file "<work>/concurrent/duckdb/duck.db": Conflicting lock is held by another process. See also https://duckdb.org/docs/current/c | fails: Failed to create connection: Code: 36. DB::Exception: Error initializing EmbeddedServer: Code: 76. DB::Exception: Cannot lock file <work>/concurrent/chdb/chdb/s | 11 queries, median 374.52 ms, while 86 commits added 86,000 rows in the reader's 4.28 s |
 
-Each sync of columnardb's 1-row commits, timed in a repeat of the
+These runs used a throttled writer that could start one more commit
+after its deadline; such a commit falls after the reader's window, so the
+table does not count it. The harness no longer starts one.
+
+The syncs of columnardb's 1-row commits, timed in a repeat of the
 unthrottled 1-row run by a writer built with
 `bench/patches/synctimes.patch`. The patch logs the start, duration and
 error of every sync; the engine code in the tree is unchanged.
