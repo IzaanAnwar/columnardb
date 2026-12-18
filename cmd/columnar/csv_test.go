@@ -153,6 +153,42 @@ func TestCSVParser_RandomRoundTrip(t *testing.T) {
 // Quote errors are reported where encoding/csv reports them: on the line
 // the bad quote is on, and an unterminated quote at the end of the line
 // its field ends on.
+// Errors are placed where encoding/csv places them, whatever line breaks
+// end the input and wherever reads split them.
+func TestCSVParser_ErrorPositionMatchesEncodingCSV(t *testing.T) {
+	t.Parallel()
+	prefixes := []string{"", "h\n", "h\r\n", "h\n\n"}
+	bodies := []string{`"abc`, `x"y`, `"ab"c`, "\"a\nb\"c", "\"a\r\nb", `"`}
+	endings := []string{"", "\n", "\r\n", "\r", "\n\r", "\r\n\r", "\n\n", "\r\r", "\n\r\n"}
+	readers := map[string]func(string) io.Reader{
+		"whole":    func(s string) io.Reader { return strings.NewReader(s) },
+		"one byte": func(s string) io.Reader { return iotest.OneByteReader(strings.NewReader(s)) },
+	}
+	for _, prefix := range prefixes {
+		for _, body := range bodies {
+			for _, ending := range endings {
+				in := prefix + body + ending
+				_, stdErr := readStdlib(in, ',')
+				var want *csv.ParseError
+				if !errors.As(stdErr, &want) {
+					t.Fatalf("%q: encoding/csv gives %v, want a parse error", in, stdErr)
+				}
+				for name, reader := range readers {
+					_, err := splitCSV(reader(in), ',', chunkRows)
+					var got *parseError
+					if !errors.As(err, &got) {
+						t.Fatalf("%q read %s: got %v, want %v", in, name, err, want)
+					}
+					if got.start != want.StartLine || got.line != want.Line || got.column != want.Column {
+						t.Errorf("%q read %s: got record line %d, line %d, column %d; encoding/csv gives %d, %d, %d",
+							in, name, got.start, got.line, got.column, want.StartLine, want.Line, want.Column)
+					}
+				}
+			}
+		}
+	}
+}
+
 func TestImport_QuoteErrorPosition(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -163,6 +199,7 @@ func TestImport_QuoteErrorPosition(t *testing.T) {
 		{"bad quote on a later line", "a,b\n\"one\ntwo\"oops,3\n", `line 3, column 4 (record from line 2): extraneous or missing " in a quoted field`},
 		{"unterminated at eof", "a\n\"abc\n", `line 2, column 6: extraneous or missing " in a quoted field`},
 		{"unterminated at eof after crlf", "a\r\n\"abc\r\n", `line 2, column 6: extraneous or missing " in a quoted field`},
+		{"unterminated before a lone cr at eof", "a\n\"abc\n\r", `line 2, column 6: extraneous or missing " in a quoted field`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

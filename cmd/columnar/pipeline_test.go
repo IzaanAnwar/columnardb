@@ -3,9 +3,11 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 )
 
@@ -58,6 +60,42 @@ func TestForEachChunk_StopsWhileReadBlocks(t *testing.T) {
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("forEachChunk still waits on its input")
+			}
+		})
+	}
+}
+
+// However reads fall, no chunk crosses a multiple of chunkRows, so the
+// batches an import inserts fill segments exactly.
+func TestForEachChunk_ChunksStayOnTheChunkRowsGrid(t *testing.T) {
+	t.Parallel()
+	input := strings.Repeat("x\n", 5*chunkRows+7)
+	tests := []struct {
+		name string
+		r    io.Reader
+	}{
+		{"whole", strings.NewReader(input)},
+		{"short reads", shortReader{strings.NewReader(input), 1000}},
+		{"half reads", iotest.HalfReader(strings.NewReader(input))},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			rows := 0
+			err := forEachChunk(context.Background(), newChunker(tt.r, &lineScanner{}), 0,
+				func(c chunk) (chunk, error) { return chunk{line: c.line, rows: c.rows}, nil },
+				func(c chunk) error {
+					if before := c.line - 1; before%chunkRows+c.rows > chunkRows {
+						return fmt.Errorf("a chunk of %d rows after row %d crosses a multiple of %d", c.rows, before, chunkRows)
+					}
+					rows += c.rows
+					return nil
+				})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if want := 5*chunkRows + 7; rows != want {
+				t.Fatalf("got %d rows, want %d", rows, want)
 			}
 		})
 	}

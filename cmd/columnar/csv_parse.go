@@ -158,21 +158,33 @@ func (e *parseError) Error() string {
 func (e *parseError) Unwrap() error { return e.err }
 
 // errorAt reports err at offset at of s; from is an offset of the same
-// record at or before it that lies on line p.line. An error at the end of
-// input that ends in a line break belongs to the line that break ends, and
-// its column counts a CRLF as one byte, as encoding/csv reports it.
+// record at or before it that lies on line p.line.
 func (p *csvParser) errorAt(s string, from, at int, err error) error {
-	lineEnd, col := at, at
-	if at == len(s) && at > from && s[at-1] == '\n' {
-		lineEnd--
-		if lineEnd > from && s[lineEnd-1] == '\r' {
-			col--
+	line, column := p.position(s, from, at)
+	return &parseError{start: p.start, line: line, column: column, err: err}
+}
+
+// position returns the line and column of offset at as encoding/csv counts
+// them. Only the end of input differs from plain counting: there a final
+// CR is dropped, a trailing line break ends the line it is on rather than
+// starting another, and a CRLF counts as one byte. Chunks end on record
+// boundaries, so the end of a chunk an error runs into is the input's end.
+func (p *csvParser) position(s string, from, at int) (line, column int) {
+	end := at // the last byte counted, plus one
+	if at == len(s) {
+		if end > from && s[end-1] == '\r' {
+			end--
+		}
+		if end > from && s[end-1] == '\n' {
+			end--
+			if end > from && s[end-1] == '\r' {
+				end--
+			}
+			at = end + 1
+		} else {
+			at = end
 		}
 	}
-	return &parseError{
-		start:  p.start,
-		line:   p.line + strings.Count(s[from:lineEnd], "\n"),
-		column: col - strings.LastIndexByte(s[:lineEnd], '\n'),
-		err:    err,
-	}
+	line = p.line + strings.Count(s[from:end], "\n")
+	return line, at - strings.LastIndexByte(s[:end], '\n')
 }

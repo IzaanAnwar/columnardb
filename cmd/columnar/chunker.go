@@ -35,15 +35,21 @@ type buffer struct {
 	refs atomic.Int32
 }
 
-const minChunkBytes = 256 << 10
+const (
+	minBufferBytes = 256 << 10
+	// maxReadBytes caps a read and the buffers kept for reuse. Reads grow
+	// to it so records from a file arrive in batches large enough to cut
+	// whole chunks from; only a record longer than it needs a larger buffer.
+	maxReadBytes = 4 << 20
+)
 
 // chunker cuts a stream into chunks of whole records. Reading and finding
 // record boundaries is all it does, so one chunker keeps many parsers busy.
 //
-// Chunks are slices of the read buffer, so a cut copies nothing; when the
-// buffer fills, the bytes not yet handed out move to another buffer, at
-// least twice as large when they fill over half of the old one. A buffer
-// is reused once every chunk cut from it is released.
+// Chunks are slices of the read buffer, so a cut copies nothing. When the
+// buffer fills, the bytes not yet handed out move to its front if no chunk
+// still holds it, or else to another buffer. A buffer is reused once every
+// chunk cut from it is released.
 type chunker struct {
 	r       io.Reader
 	scan    recordScanner
@@ -54,20 +60,18 @@ type chunker struct {
 	end     int // just past the last complete record scanned
 	rows    int // records in buf[start:end]
 	isEOF   bool
-	isShort bool // the last read returned less than it asked for
 	readErr error
 	line    int
-	estSize int
 }
 
 func newChunker(r io.Reader, scan recordScanner) *chunker {
-	return &chunker{r: r, scan: scan, line: 1, estSize: minChunkBytes, free: make(chan *buffer, inflightChunks()+1)}
+	return &chunker{r: r, scan: scan, line: 1, free: make(chan *buffer, inflightChunks()+1)}
 }
 
-// next returns the next chunk of up to want records, or io.EOF. It cuts
-// fewer than want when the last read came up short, since the next one may
-// wait on a pipe: records that have arrived are never held back for more
-// input. After a read error the records read before it come first.
+// next returns the next chunk of up to want records, or io.EOF. It never
+// reads while it holds complete records, since a read may wait on a pipe:
+// it cuts whatever records the last read completed, even fewer than want.
+// After a read error the records read before it come first.
 func (c *chunker) next(want int) (chunk, error) {
 	for {
 		for c.rows < want {
@@ -81,8 +85,8 @@ func (c *chunker) next(want int) (chunk, error) {
 			}
 		}
 		switch {
-		case c.rows == want, c.rows > 0 && (c.isShort || c.isEOF || c.readErr != nil):
-			return c.cut(want), nil
+		case c.rows > 0:
+			return c.cut(), nil
 		case c.isEOF:
 			return chunk{}, io.EOF
 		case c.readErr != nil:
@@ -92,13 +96,10 @@ func (c *chunker) next(want int) (chunk, error) {
 	}
 }
 
-func (c *chunker) cut(want int) chunk {
+func (c *chunker) cut() chunk {
 	out := chunk{data: c.buf[c.start:c.end:c.end], line: c.line, rows: c.rows, buf: c.cur}
 	c.cur.refs.Add(1)
 	c.line += bytes.Count(out.data, []byte{'\n'})
-	if c.rows == want {
-		c.estSize = max(minChunkBytes, len(out.data)+len(out.data)/8)
-	}
 	c.scan.consumed(c.end - c.start)
 	c.start, c.rows = c.end, 0
 	return out
@@ -106,14 +107,13 @@ func (c *chunker) cut(want int) chunk {
 
 func (c *chunker) fill() error {
 	if len(c.buf) == cap(c.buf) {
-		c.moveToNewBuffer()
+		c.makeRoom()
 	}
 	// One Read, not ReadFull: a pipe's records are cut as they arrive
 	// instead of waiting for a buffer's worth.
-	free := c.buf[len(c.buf):cap(c.buf)]
+	free := c.buf[len(c.buf):min(cap(c.buf), len(c.buf)+maxReadBytes)]
 	n, err := c.r.Read(free)
 	c.buf = c.buf[:len(c.buf)+n]
-	c.isShort = n < len(free)
 	if errors.Is(err, io.EOF) {
 		c.isEOF = true
 		return nil
@@ -121,20 +121,35 @@ func (c *chunker) fill() error {
 	return err
 }
 
-// moveToNewBuffer copies the bytes not handed out to the front of another
-// buffer; chunks still being parsed may hold the old one.
-func (c *chunker) moveToNewBuffer() {
+// makeRoom moves the bytes not handed out to the front of a buffer with
+// free space: the current one when no chunk holds it and it is the right
+// size, or else another.
+func (c *chunker) makeRoom() {
 	pending := c.buf[c.start:]
-	size := max(cap(c.buf), c.estSize)
-	if 2*len(pending) > size {
+	size := nextBufferSize(cap(c.buf), len(pending))
+	if c.cur != nil && c.cur.refs.Load() == 1 && size <= cap(c.buf) && cap(c.buf) <= maxReadBytes {
+		c.buf = c.buf[:copy(c.buf, pending)]
+	} else {
+		next := c.buffer(size)
+		next.data = append(next.data, pending...)
+		if c.cur != nil {
+			c.unref(c.cur)
+		}
+		c.cur, c.buf = next, next.data
+	}
+	c.end, c.start = c.end-c.start, 0
+}
+
+// nextBufferSize doubles reads up to maxReadBytes, and leaves at least as
+// much free space as is pending, so a long record is copied only a
+// logarithmic number of times. It is sized by what is pending, not by the
+// last buffer, so one long record does not make every later buffer large.
+func nextBufferSize(last, pending int) int {
+	size := max(minBufferBytes, min(2*last, maxReadBytes))
+	for size < 2*pending {
 		size *= 2
 	}
-	next := c.buffer(size)
-	next.data = append(next.data, pending...)
-	if c.cur != nil {
-		c.unref(c.cur)
-	}
-	c.cur, c.buf, c.end, c.start = next, next.data, c.end-c.start, 0
+	return size
 }
 
 // buffer returns an empty buffer of at least size bytes, held once.
@@ -157,8 +172,10 @@ func (c *chunker) buffer(size int) *buffer {
 // used afterwards.
 func (c *chunker) release(ch chunk) { c.unref(ch.buf) }
 
+// unref drops a hold on b. Only buffers of the usual size are kept for
+// reuse; one grown for a long record goes to the garbage collector.
 func (c *chunker) unref(b *buffer) {
-	if b.refs.Add(-1) == 0 {
+	if b.refs.Add(-1) == 0 && cap(b.data) <= maxReadBytes {
 		select {
 		case c.free <- b:
 		default:
@@ -168,13 +185,16 @@ func (c *chunker) unref(b *buffer) {
 
 // skipBOM drops a UTF-8 byte order mark at the start of the input.
 func (c *chunker) skipBOM() error {
-	for len(c.buf) < 3 && !c.isEOF {
+	bom := []byte("\ufeff")
+	// Reading stops once the input cannot start with a mark, so a short
+	// first record is not held back waiting for a third byte.
+	for len(c.buf) < len(bom) && !c.isEOF && bytes.HasPrefix(bom, c.buf) {
 		if err := c.fill(); err != nil {
 			return err
 		}
 	}
-	if bytes.HasPrefix(c.buf, []byte("\ufeff")) {
-		c.start, c.end = 3, 3
+	if bytes.HasPrefix(c.buf, bom) {
+		c.start, c.end = len(bom), len(bom)
 	}
 	return nil
 }

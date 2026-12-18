@@ -8,9 +8,10 @@ import (
 	"sync"
 )
 
-// chunkRows is the number of records per chunk. It divides the default
-// segment size, so batches fill segments exactly and none is left with a
-// small remainder.
+// chunkRows is the most records a chunk holds. Chunks end on multiples of
+// it whenever they reach one, and it divides the default segment size, so
+// however reads fall no batch straddles a segment boundary and none leaves
+// a segment with a small remainder.
 const chunkRows = 1 << 14
 
 // inflightChunks is how many chunks can be cut and not yet consumed.
@@ -22,11 +23,11 @@ type result[R any] struct {
 	err  error
 }
 
-// forEachChunk cuts the input into chunks of chunkRows records, runs work
-// on them in parallel and passes the results to consume one at a time, in
-// input order. It stops after limit records when limit is positive. The
-// first error in input order wins, so a bad record is reported the same
-// way however the work was scheduled.
+// forEachChunk cuts the input into chunks of up to chunkRows records, runs
+// work on them in parallel and passes the results to consume one at a
+// time, in input order. It stops after limit records when limit is
+// positive. The first error in input order wins, so a bad record is
+// reported the same way however the work was scheduled.
 func forEachChunk[R any](ctx context.Context, c *chunker, limit int, work func(chunk) (R, error), consume func(R) error) error {
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -57,14 +58,19 @@ func forEachChunk[R any](ctx context.Context, c *chunker, limit int, work func(c
 		defer close(jobs)
 		split(ctx, c, limit, inflight, func(ch chunk, err error) bool {
 			r := &result[R]{done: make(chan struct{})}
-			select {
-			case order <- r:
-			case <-ctx.Done():
-				return false
-			}
 			if err != nil {
 				r.err = err
 				close(r.done)
+				select {
+				case order <- r:
+				case <-ctx.Done():
+				}
+				return false
+			}
+			select {
+			case order <- r:
+			case <-ctx.Done():
+				c.release(ch)
 				return false
 			}
 			job := func() {
@@ -76,6 +82,7 @@ func forEachChunk[R any](ctx context.Context, c *chunker, limit int, work func(c
 			case jobs <- job:
 				return true
 			case <-ctx.Done():
+				c.release(ch)
 				return false
 			}
 		})
@@ -89,15 +96,15 @@ func forEachChunk[R any](ctx context.Context, c *chunker, limit int, work func(c
 // split feeds chunks to emit until the input or the limit runs out, or
 // emit declines. Each chunk takes an inflight slot, which drain frees.
 func split(ctx context.Context, c *chunker, limit int, inflight chan struct{}, emit func(chunk, error) bool) {
-	for left := limit; limit <= 0 || left > 0; {
+	for done := 0; limit <= 0 || done < limit; {
 		select {
 		case inflight <- struct{}{}:
 		case <-ctx.Done():
 			return
 		}
-		want := chunkRows
+		want := chunkRows - done%chunkRows
 		if limit > 0 {
-			want = min(want, left)
+			want = min(want, limit-done)
 		}
 		ch, err := c.next(want)
 		if errors.Is(err, io.EOF) {
@@ -106,7 +113,7 @@ func split(ctx context.Context, c *chunker, limit int, inflight chan struct{}, e
 		if !emit(ch, err) {
 			return
 		}
-		left -= ch.rows
+		done += ch.rows
 	}
 }
 

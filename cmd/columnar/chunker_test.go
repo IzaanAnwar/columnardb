@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"math/rand/v2"
 	"runtime"
 	"strings"
 	"testing"
@@ -72,25 +73,138 @@ func (s *scriptedReader) Read(p []byte) (int, error) {
 }
 
 // A complete record must be handed out as soon as it has arrived, not
-// after more input that may never come.
+// after more input that may never come, whether or not the read that
+// completed it filled the buffer.
 func TestChunker_CompleteRecordDoesNotWaitForMoreInput(t *testing.T) {
 	t.Parallel()
-	done := make(chan struct{})
-	t.Cleanup(func() { close(done) })
-	r := &scriptedReader{parts: []string{"{ ", "\n"}, done: done}
-	errc := make(chan error, 1)
-	go func() {
-		errc <- forEachChunk(context.Background(), newChunker(r, &lineScanner{}), 0,
-			func(c chunk) (*guesses, error) { return guessChunk(newJSONLIter(c)) },
-			func(*guesses) error { return nil })
-	}()
-	select {
-	case err := <-errc:
-		if err == nil || !strings.HasPrefix(err.Error(), "line 1: ") {
-			t.Fatalf("got %v, want the syntax error on line 1", err)
+	tests := []struct {
+		name  string
+		parts []string
+	}{
+		{"short read", []string{"{ ", "\n"}},
+		{"read fills the buffer", []string{"{" + strings.Repeat(" ", minBufferBytes-2), "\n"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			done := make(chan struct{})
+			t.Cleanup(func() { close(done) })
+			r := &scriptedReader{parts: tt.parts, done: done}
+			errc := make(chan error, 1)
+			go func() {
+				errc <- forEachChunk(context.Background(), newChunker(r, &lineScanner{}), 0,
+					func(c chunk) (*guesses, error) { return guessChunk(newJSONLIter(c)) },
+					func(*guesses) error { return nil })
+			}()
+			select {
+			case err := <-errc:
+				if err == nil || !strings.HasPrefix(err.Error(), "line 1: ") {
+					t.Fatalf("got %v, want the syntax error on line 1", err)
+				}
+			case <-time.After(5 * time.Second):
+				t.Fatal("the buffered record is still waiting for more input")
+			}
+		})
+	}
+}
+
+var errReadWhileHolding = errors.New("read started while complete records were held back")
+
+// watchedReader serves input in reads of the sizes size picks, and fails a
+// read that starts while a record it has delivered was not handed out.
+type watchedReader struct {
+	input     string
+	off       int
+	size      func(asked int) int
+	delivered int // records served
+	handedOut int
+}
+
+func (w *watchedReader) Read(p []byte) (int, error) {
+	if w.delivered > w.handedOut {
+		return 0, errReadWhileHolding
+	}
+	if w.off == len(w.input) {
+		return 0, io.EOF
+	}
+	n := copy(p[:max(1, min(len(p), w.size(len(p))))], w.input[w.off:])
+	w.delivered += strings.Count(w.input[w.off:w.off+n], "\n")
+	w.off += n
+	return n, nil
+}
+
+// The chunker never starts a read, which may block on a pipe, while it
+// holds complete records it has not handed out, however reads fall.
+func TestChunker_NeverReadsWhileHoldingRecords(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(7, 9))
+	var b strings.Builder
+	for b.Len() < 12<<20 {
+		n := 1 + rng.IntN(200)
+		if rng.IntN(500) == 0 {
+			n = 1 + rng.IntN(3<<20)
 		}
-	case <-time.After(5 * time.Second):
-		t.Fatal("the buffered record is still waiting for more input")
+		b.WriteString(strings.Repeat("x", n) + "\n")
+	}
+	input := b.String()
+	tests := []struct {
+		name string
+		size func(asked int) int
+	}{
+		{"full reads, like a file", func(asked int) int { return asked }},
+		{"4 KiB reads", func(int) int { return 4 << 10 }},
+		{"random reads", func(int) int { return 1 + rand.IntN(256<<10) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			r := &watchedReader{input: input, size: tt.size}
+			c := newChunker(r, &lineScanner{})
+			for {
+				ch, err := c.next(chunkRows)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatalf("after %d of %d bytes: %v", r.off, len(input), err)
+				}
+				r.handedOut += ch.rows
+				c.release(ch)
+			}
+			if want := strings.Count(input, "\n"); r.handedOut != want {
+				t.Fatalf("got %d rows, want %d", r.handedOut, want)
+			}
+		})
+	}
+}
+
+// After one long record, buffers return to their usual size: the chunker
+// does not keep pooling or replacing buffers sized for that record.
+func TestChunker_LongRecordDoesNotPinLargeBuffers(t *testing.T) {
+	t.Parallel()
+	input := strings.Repeat("x", 12<<20) + "\n" + strings.Repeat("{}\n", 16<<20)
+	c := newChunker(shortReader{strings.NewReader(input), 4 << 10}, &lineScanner{})
+	rows := 0
+	for {
+		ch, err := c.next(chunkRows)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		rows += ch.rows
+		c.release(ch)
+	}
+	if want := strings.Count(input, "\n"); rows != want {
+		t.Fatalf("got %d rows, want %d", rows, want)
+	}
+	held := cap(c.cur.data)
+	for len(c.free) > 0 {
+		held += cap((<-c.free).data)
+	}
+	if held > 8<<20 {
+		t.Fatalf("after the long record the chunker still holds %d MiB of buffers", held>>20)
 	}
 }
 
