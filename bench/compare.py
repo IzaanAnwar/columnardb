@@ -228,9 +228,11 @@ class DuckDB:
     def clear(self):
         remove(self.path, self.path + ".wal")
 
-    def load(self, csv):
+    def load(self, csv, fsync_mode=None):
         con = self.duckdb.connect(self.path)
         con.execute("SET TimeZone = 'UTC'")
+        if fsync_mode:
+            con.execute(f"SET fsync_mode = '{fsync_mode}'")
         con.execute(f"CREATE TABLE e AS SELECT * FROM read_csv({sql_string(csv)}, timestampformat = '%Y-%m-%dT%H:%M:%S.%gZ')")
         con.execute("CHECKPOINT")
         con.close()

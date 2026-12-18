@@ -1,0 +1,41 @@
+--- /dev/null
++++ b/cmd/columnar/cpuprofile.go
+@@ -0,0 +1,29 @@
++package main
++
++import (
++	"fmt"
++	"os"
++	"runtime/pprof"
++)
++
++// startCPUProfile profiles the process into the file named by CPUPROFILE,
++// if set, until the returned function is called.
++func startCPUProfile() func() {
++	p := os.Getenv("CPUPROFILE")
++	if p == "" {
++		return func() {}
++	}
++	f, err := os.Create(p)
++	if err != nil {
++		panic(fmt.Sprintf("create cpu profile: %v", err))
++	}
++	if err := pprof.StartCPUProfile(f); err != nil {
++		panic(fmt.Sprintf("start cpu profile: %v", err))
++	}
++	return func() {
++		pprof.StopCPUProfile()
++		if err := f.Close(); err != nil {
++			panic(fmt.Sprintf("close cpu profile: %v", err))
++		}
++	}
++}
+--- a/cmd/columnar/main.go
++++ b/cmd/columnar/main.go
+@@ -40,4 +40,6 @@
+ 
+ func main() {
++	// A failed command exits without a profile.
++	defer startCPUProfile()()
+ 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+ 	defer stop()
