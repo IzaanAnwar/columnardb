@@ -52,8 +52,7 @@ def timed_runs(run, reps):
         start = time.perf_counter()
         result = run()
         times.append((time.perf_counter() - start) * 1000)
-    times.sort()
-    return times[0], times[len(times) // 2], result
+    return min(times), statistics.median(times), result
 
 
 def cpu_seconds():
@@ -332,7 +331,7 @@ elif kind == "sqlite":
 """
 
 READER = """
-import sys, time, json
+import statistics, sys, time, json
 sys.path.insert(0, sys.argv[4])
 import compare
 kind, work, secs = sys.argv[1], sys.argv[2], float(sys.argv[3])
@@ -352,8 +351,7 @@ while time.time() < deadline:
         print(json.dumps({"error": str(ex).splitlines()[0][:160]}))
         sys.exit(0)
     times.append((time.perf_counter() - s) * 1000)
-times.sort()
-print(json.dumps({"queries": len(times), "median_ms": times[len(times) // 2]}))
+print(json.dumps({"queries": len(times), "median_ms": statistics.median(times)}))
 """
 
 

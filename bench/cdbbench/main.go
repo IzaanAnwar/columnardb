@@ -99,6 +99,17 @@ func readQueries(path string) ([]query, error) {
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
+// median averages the two middle samples of an even count.
+func median(times []time.Duration) time.Duration {
+	s := slices.Clone(times)
+	slices.Sort(s)
+	n := len(s)
+	if n%2 == 1 {
+		return s[n/2]
+	}
+	return (s[n/2-1] + s[n/2]) / 2
+}
+
 func runQueries(ctx context.Context, enc *json.Encoder, dir, path string, reps int) error {
 	qs, err := readQueries(path)
 	if err != nil {
@@ -125,8 +136,7 @@ func runQueries(ctx context.Context, enc *json.Encoder, dir, path string, reps i
 			}
 			times[i] = time.Since(start)
 		}
-		slices.Sort(times)
-		m.BestMS, m.MedMS = ms(times[0]), ms(times[len(times)/2])
+		m.BestMS, m.MedMS = ms(slices.Min(times)), ms(median(times))
 		m.Rows = res.Len()
 		for i := 0; i < min(res.Len(), 5); i++ {
 			m.Result = append(m.Result, jsonRow(res.Row(i)))
@@ -212,8 +222,7 @@ func runReader(ctx context.Context, enc *json.Encoder, dir, sql string, d time.D
 		times = append(times, time.Since(start))
 		last, _ = res.Int64(0, 0)
 	}
-	slices.Sort(times)
-	return enc.Encode(measurement{Engine: "columnardb", Kind: "reader", Rows: len(times), MedMS: ms(times[len(times)/2]), Comment: fmt.Sprintf("last count %d", last)})
+	return enc.Encode(measurement{Engine: "columnardb", Kind: "reader", Rows: len(times), MedMS: ms(median(times)), Comment: fmt.Sprintf("last count %d", last)})
 }
 
 // runAppend writes small batches into an existing events store and makes
