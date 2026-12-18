@@ -106,15 +106,25 @@ def insert_tables(r, engines):
 
 
 HELP_LINK = re.compile(r"\s*See also https?://\S+$")
+WORK_PATH = re.compile(r"<work>/(?:[^/\s\"']+/)+([^/\s\"']+)")
+CELL_CHARS = 240
+
+
+def compact_error(error):
+    """error as a table cell: without a trailing help link, with paths under
+    the work directory cut to their last part, and at most CELL_CHARS long,
+    cut at a word. The results keep the whole message."""
+    error = WORK_PATH.sub(r"<work>/…/\1", HELP_LINK.sub("", " ".join(error.split())))
+    if len(error) > CELL_CHARS:
+        error = error[:CELL_CHARS].rsplit(" ", 1)[0] + " …"
+    return error.replace("|", "/")
 
 
 def concurrent_cell(c):
     if c is None:
         return "not run"
     if c.get("error"):
-        # The compact cell drops a trailing help link; the results keep it.
-        error = HELP_LINK.sub("", " ".join(c["error"].split()))
-        return "fails: " + error[:160].replace("|", "/")
+        return "fails: " + compact_error(c["error"])
     # Results recorded before the window was measured have no window_s.
     window = f" in the reader's {c['window_s']:.2f} s" if "window_s" in c else ""
     return (f"{c['queries']:,} queries, median {c['median_ms']:.2f} ms, while {c['commits']:,} commits added "
