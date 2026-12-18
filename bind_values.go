@@ -167,6 +167,9 @@ func bindFloatCompare(col schema.Column, x compareExpr, negate bool) (*node, err
 	if x.op == opPrefix || x.op == opContains {
 		return nil, fmt.Errorf("HasPrefix and Contains need a string column, %q is float64", col.Name)
 	}
+	if x.op == opIn && len(x.values) == 0 {
+		return emptyMatch(col, negate), nil
+	}
 	if x.op == opIn {
 		terms := make([]Expr, len(x.values))
 		for i, v := range x.values {
@@ -193,10 +196,16 @@ func bindFloatCompare(col schema.Column, x compareExpr, negate bool) (*node, err
 	case opNe:
 		lo, hi, negate = c, c, !negate
 	case opLt:
+		if math.IsInf(c, -1) {
+			return emptyMatch(col, negate), nil
+		}
 		hi = math.Nextafter(c, math.Inf(-1))
 	case opLe:
 		hi = c
 	case opGt:
+		if math.IsInf(c, 1) {
+			return emptyMatch(col, negate), nil
+		}
 		lo = math.Nextafter(c, math.Inf(1))
 	case opGe:
 		lo = c

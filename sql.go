@@ -117,11 +117,11 @@ func (p *sqlParser) errorf(format string, args ...any) error {
 }
 
 func (p *sqlParser) ident() (string, error) {
-	t := p.next()
+	t := p.peek()
 	if t.kind != tokIdent {
-		p.i--
 		return "", p.errorf("expected a column name")
 	}
+	p.i++
 	return t.text, nil
 }
 
@@ -267,36 +267,30 @@ func likeExpr(col, pattern string) (Expr, error) {
 	return Eq(col, inner), nil
 }
 
+var comparisons = map[string]func(string, any) Expr{
+	"=": Eq, "!=": Ne, "<>": Ne, "<": Lt, "<=": Le, ">": Gt, ">=": Ge,
+}
+
 func (p *sqlParser) comparison(col string) (Expr, error) {
-	t := p.next()
-	if t.kind != tokSymbol {
-		p.i--
+	t := p.peek()
+	build, ok := comparisons[t.text]
+	if t.kind != tokSymbol || !ok {
 		return nil, p.errorf("expected a comparison after %q", col)
 	}
+	p.i++
 	v, err := p.literal()
 	if err != nil {
 		return nil, err
 	}
-	switch t.text {
-	case "=":
-		return Eq(col, v), nil
-	case "!=", "<>":
-		return Ne(col, v), nil
-	case "<":
-		return Lt(col, v), nil
-	case "<=":
-		return Le(col, v), nil
-	case ">":
-		return Gt(col, v), nil
-	case ">=":
-		return Ge(col, v), nil
-	}
-	p.i--
-	return nil, p.errorf("unknown operator %q", t.text)
+	return build(col, v), nil
 }
 
 func (p *sqlParser) literal() (any, error) {
-	t := p.next()
+	t := p.peek()
+	if t.kind == tokEOF {
+		return nil, p.errorf("expected a value")
+	}
+	p.i++
 	switch {
 	case t.kind == tokString:
 		return t.text, nil

@@ -209,11 +209,11 @@ func (p *sqlParser) orderTarget() (string, error) {
 }
 
 func (p *sqlParser) count() (int, error) {
-	t := p.next()
+	t := p.peek()
 	n, err := strconv.Atoi(t.text)
 	if t.kind != tokNumber || err != nil || n < 0 {
-		p.i--
 		return 0, p.errorf("expected a non-negative integer")
 	}
+	p.i++
 	return n, nil
 }
