@@ -19,6 +19,8 @@ var ErrUnsynced = errors.New("renamed into place, directory sync failed")
 var (
 	Full    = (*os.File).Sync
 	Barrier = barrier
+	// Rename is os.Rename; tests swap it to see where it falls among syncs.
+	Rename = os.Rename
 )
 
 // SyncDir fsyncs a directory so that entries created, renamed or removed
@@ -87,7 +89,7 @@ func writeFile(path string, data []byte, syncDir func(string) (bool, error)) (bo
 		_ = os.Remove(name)
 		return false, fmt.Errorf("close temp file: %w", err)
 	}
-	if err := os.Rename(name, path); err != nil {
+	if err := Rename(name, path); err != nil {
 		_ = os.Remove(name)
 		return false, fmt.Errorf("rename into place: %w", err)
 	}

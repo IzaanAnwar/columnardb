@@ -133,7 +133,7 @@ func writeSegmentFile(path string, specs []format.ColumnSpec, vecs []*vector.Vec
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, path)
+		err = fsutil.Rename(tmp, path)
 	}
 	if err == nil {
 		err = fsutil.OrderDir(filepath.Dir(path))

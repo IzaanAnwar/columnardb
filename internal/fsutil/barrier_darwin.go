@@ -18,26 +18,33 @@ func barrier(f *os.File) error {
 	if typ, err := FSType(f); err != nil || typ != "apfs" {
 		return Full(f)
 	}
-	var errno syscall.Errno
-	if err := withFd(f, func(fd int) error {
-		for {
-			_, _, errno = syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), fBarrierFsync, 0)
-			if errno != syscall.EINTR {
-				return nil
-			}
-		}
-	}); err != nil || errno != 0 {
+	if err := BarrierFcntl(f); err != nil {
 		return Full(f)
 	}
 	return nil
 }
 
 // FSType and Device report the file system type and the device of an open
-// file; tests swap them.
+// file, and BarrierFcntl issues F_BARRIERFSYNC; tests swap them.
 var (
-	FSType = fsType
-	Device = device
+	FSType       = fsType
+	Device       = device
+	BarrierFcntl = barrierFcntl
 )
+
+func barrierFcntl(f *os.File) error {
+	return withFd(f, func(fd int) error {
+		for {
+			_, _, errno := syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), fBarrierFsync, 0)
+			if errno != syscall.EINTR {
+				if errno != 0 {
+					return errno
+				}
+				return nil
+			}
+		}
+	})
+}
 
 func fsType(f *os.File) (string, error) {
 	var st syscall.Statfs_t
