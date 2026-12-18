@@ -347,3 +347,23 @@ func toInt64(x any) (int64, bool) {
 	}
 	return 0, false
 }
+
+// Slice returns rows [from, from+n) as a vector that shares v's value
+// slices and owns copies of its bitmaps.
+func (v *Vector) Slice(from, n int) *Vector {
+	out := &Vector{Type: v.Type, N: n}
+	switch v.Type {
+	case schema.TypeInt64, schema.TypeTimestamp:
+		out.Ints = v.Ints[from : from+n : from+n]
+	case schema.TypeFloat64:
+		out.Floats = v.Floats[from : from+n : from+n]
+	case schema.TypeBool:
+		out.Bools = v.Bools.Slice(from, n)
+	case schema.TypeString:
+		out.Strs = v.Strs[from : from+n : from+n]
+	}
+	if v.Valid != nil {
+		out.Valid = v.Valid.Slice(from, n)
+	}
+	return out
+}

@@ -1,0 +1,83 @@
+package columnardb
+
+import (
+	"fmt"
+
+	"github.com/IzaanAnwar/columnardb/internal/wal"
+)
+
+// Insert appends rows given as maps from column name to value. Missing
+// columns are null. Rows are visible to queries on this DB as soon as
+// Insert returns; see Durability for when they survive a crash.
+func (db *DB) Insert(records ...map[string]any) error {
+	b := db.NewBatch()
+	for i, r := range records {
+		if err := b.AppendRecord(r); err != nil {
+			return fmt.Errorf("columnardb: record %d: %w", i, err)
+		}
+	}
+	return db.InsertBatch(b)
+}
+
+// InsertRow appends one row given in schema order.
+func (db *DB) InsertRow(values ...any) error {
+	b := db.NewBatch()
+	if err := b.AppendRow(values...); err != nil {
+		return fmt.Errorf("columnardb: %w", err)
+	}
+	return db.InsertBatch(b)
+}
+
+// InsertBatch appends every row of b atomically: all of them or none. The
+// batch can be reset and reused afterwards.
+func (db *DB) InsertBatch(b *Batch) error {
+	if err := b.validate(); err != nil {
+		return fmt.Errorf("columnardb: %w", err)
+	}
+	if b.Len() == 0 {
+		return nil
+	}
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if err := db.checkWritable(); err != nil {
+		return err
+	}
+	if b.schema.Version != db.man.Schema.Version {
+		return fmt.Errorf("columnardb: batch was built for schema version %d, the schema is now version %d", b.schema.Version, db.man.Schema.Version)
+	}
+	if db.opts.durability != DurabilityFlush {
+		payload := wal.AppendBatch(nil, b.vecs)
+		if err := db.log.Append(payload, db.opts.durability == DurabilitySync); err != nil {
+			return fmt.Errorf("columnardb: %w", err)
+		}
+	}
+	db.mem.append(b.vecs)
+	if db.mem.rows >= db.opts.segmentRows {
+		return db.flushLocked()
+	}
+	return nil
+}
+
+// Flush writes buffered rows to segments and makes them durable.
+func (db *DB) Flush() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if err := db.checkWritable(); err != nil {
+		return err
+	}
+	return db.flushLocked()
+}
+
+// Sync makes every inserted row durable without writing a segment: it
+// fsyncs the write-ahead log. With DurabilityFlush it flushes instead.
+func (db *DB) Sync() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if err := db.checkWritable(); err != nil {
+		return err
+	}
+	if db.opts.durability == DurabilityFlush {
+		return db.flushLocked()
+	}
+	return db.log.Sync()
+}

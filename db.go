@@ -1,0 +1,197 @@
+// Package columnardb is an embedded, append-only, columnar store for
+// analytical queries over structured data, in pure Go.
+//
+// Data lives in immutable segment files under one directory. A single
+// writer appends rows; any number of readers, in this process or others,
+// query consistent snapshots without ever blocking it or each other.
+package columnardb
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+
+	"github.com/IzaanAnwar/columnardb/internal/fsutil"
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
+	"github.com/IzaanAnwar/columnardb/internal/schema"
+	"github.com/IzaanAnwar/columnardb/internal/wal"
+)
+
+const (
+	segmentsDir = "segments"
+	walDir      = "wal"
+	lockFile    = "LOCK"
+)
+
+// DB is an open datastore. It is safe for concurrent use.
+type DB struct {
+	dir  string
+	opts options
+	lock *fsutil.Lock
+
+	// mu guards the fields below. Queries hold it only long enough to take
+	// a snapshot, so scans never block writers.
+	mu       sync.Mutex
+	isClosed bool
+	man      *manifest.Manifest
+	manInfo  os.FileInfo
+	segs     []*liveSegment
+	mem      *memtable
+	log      *wal.Writer
+}
+
+// Schema describes a datastore's columns.
+type Schema = schema.Schema
+
+// Column describes one column.
+type Column = schema.Column
+
+// ColumnType is a column's data type.
+type ColumnType = schema.ColumnType
+
+// Column types.
+const (
+	Int64     = schema.TypeInt64
+	Float64   = schema.TypeFloat64
+	Bool      = schema.TypeBool
+	String    = schema.TypeString
+	Timestamp = schema.TypeTimestamp
+)
+
+// Create makes a new datastore in dir and opens it for writing.
+func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
+	o, err := applyOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	if o.isReadOnly {
+		return nil, fmt.Errorf("columnardb: cannot create a datastore read-only")
+	}
+	s = s.Clone()
+	if s.Version == 0 {
+		s.Version = 1
+	}
+	if err := schema.ValidateSchema(s); err != nil {
+		return nil, fmt.Errorf("columnardb: %w", err)
+	}
+	for _, d := range []string{dir, filepath.Join(dir, segmentsDir), filepath.Join(dir, walDir)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			return nil, fmt.Errorf("columnardb: create %s: %w", d, err)
+		}
+	}
+	lock, err := fsutil.TryLock(filepath.Join(dir, lockFile))
+	if err != nil {
+		return nil, fmt.Errorf("columnardb: %w", err)
+	}
+	if _, _, err := manifest.Load(dir); !errors.Is(err, manifest.ErrNotExist) {
+		_ = lock.Unlock()
+		if err == nil {
+			return nil, ErrExists
+		}
+		return nil, fmt.Errorf("columnardb: %w", err)
+	}
+	m := &manifest.Manifest{Format: manifest.CurrentFormat, Generation: 1, Schema: s, NextSegmentID: 1}
+	if err := manifest.Save(dir, m); err != nil {
+		_ = lock.Unlock()
+		return nil, fmt.Errorf("columnardb: %w", err)
+	}
+	return open(dir, o, lock)
+}
+
+// Open opens an existing datastore. Without ReadOnly it takes the writer
+// lock and fails with ErrLocked if another process holds it.
+func Open(dir string, opts ...Option) (*DB, error) {
+	o, err := applyOptions(opts)
+	if err != nil {
+		return nil, err
+	}
+	var lock *fsutil.Lock
+	if !o.isReadOnly {
+		if lock, err = fsutil.TryLock(filepath.Join(dir, lockFile)); err != nil {
+			return nil, fmt.Errorf("columnardb: %w", err)
+		}
+	}
+	return open(dir, o, lock)
+}
+
+func applyOptions(opts []Option) (options, error) {
+	o := defaultOptions()
+	for _, opt := range opts {
+		if err := opt(&o); err != nil {
+			return o, fmt.Errorf("columnardb: %w", err)
+		}
+	}
+	return o, nil
+}
+
+func open(dir string, o options, lock *fsutil.Lock) (*DB, error) {
+	db := &DB{dir: dir, opts: o, lock: lock}
+	fail := func(err error) (*DB, error) {
+		db.releaseSegments()
+		if lock != nil {
+			_ = lock.Unlock()
+		}
+		return nil, err
+	}
+	m, info, err := manifest.Load(dir)
+	if errors.Is(err, manifest.ErrNotExist) {
+		return fail(ErrNotFound)
+	}
+	if err != nil {
+		return fail(fmt.Errorf("columnardb: %w", err))
+	}
+	if err := db.applyManifest(m, info); err != nil {
+		return fail(err)
+	}
+	if !o.isReadOnly {
+		if err := db.recover(); err != nil {
+			return fail(err)
+		}
+	}
+	return db, nil
+}
+
+// Schema returns a copy of the current schema.
+func (db *DB) Schema() *Schema {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	return db.man.Schema.Clone()
+}
+
+// Dir returns the datastore directory.
+func (db *DB) Dir() string { return db.dir }
+
+// Close flushes buffered rows, releases the writer lock and closes every
+// segment. Queries still running keep their snapshot until they finish.
+func (db *DB) Close() error {
+	db.mu.Lock()
+	defer db.mu.Unlock()
+	if db.isClosed {
+		return nil
+	}
+	var errs []error
+	if !db.opts.isReadOnly {
+		errs = append(errs, db.flushLocked())
+		if db.log != nil {
+			errs = append(errs, db.log.Close())
+		}
+	}
+	db.isClosed = true
+	db.releaseSegments()
+	if db.lock != nil {
+		errs = append(errs, db.lock.Unlock())
+	}
+	return errors.Join(errs...)
+}
+
+func (db *DB) checkWritable() error {
+	if db.isClosed {
+		return ErrClosed
+	}
+	if db.opts.isReadOnly {
+		return ErrReadOnly
+	}
+	return nil
+}

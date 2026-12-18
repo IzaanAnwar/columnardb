@@ -1,0 +1,144 @@
+package columnardb
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+
+	"github.com/IzaanAnwar/columnardb/internal/bitset"
+	"github.com/IzaanAnwar/columnardb/internal/format"
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
+)
+
+// mappedSegment is an open segment file shared by the DB and by every
+// snapshot that uses it. It is unmapped when the last of them lets go, so a
+// compaction can replace a segment while queries still read the old one.
+type mappedSegment struct {
+	seg  *format.Segment
+	refs atomic.Int64
+}
+
+func (m *mappedSegment) acquire() { m.refs.Add(1) }
+
+func (m *mappedSegment) release() {
+	if m.refs.Add(-1) == 0 {
+		_ = m.seg.Close()
+	}
+}
+
+// liveSegment is a committed segment as the current manifest describes it.
+type liveSegment struct {
+	meta    manifest.Segment
+	mapped  *mappedSegment
+	deleted bitset.Bits
+}
+
+func (db *DB) segmentPath(name string) string { return filepath.Join(db.dir, name) }
+
+func segmentFileName(id uint64) string { return fmt.Sprintf("%s/%012d.seg", segmentsDir, id) }
+
+func deletesFileName(id, generation uint64) string {
+	return fmt.Sprintf("%s/%012d.%d.del", segmentsDir, id, generation)
+}
+
+// applyManifest makes m the DB's committed state, reusing segments that are
+// already open and opening the rest.
+func (db *DB) applyManifest(m *manifest.Manifest, info os.FileInfo) error {
+	open := make(map[uint64]*liveSegment, len(db.segs))
+	for _, s := range db.segs {
+		open[s.meta.ID] = s
+	}
+	next := make([]*liveSegment, 0, len(m.Segments))
+	var opened []*mappedSegment
+	for _, meta := range m.Segments {
+		ls, err := db.loadSegment(meta, open[meta.ID])
+		if err != nil {
+			for _, o := range opened {
+				o.release()
+			}
+			return err
+		}
+		if old := open[meta.ID]; old == nil || old.mapped != ls.mapped {
+			opened = append(opened, ls.mapped)
+		}
+		next = append(next, ls)
+	}
+	kept := make(map[*mappedSegment]bool, len(next))
+	for _, s := range next {
+		kept[s.mapped] = true
+	}
+	for _, s := range db.segs {
+		if !kept[s.mapped] {
+			s.mapped.release()
+		}
+	}
+	db.man, db.manInfo, db.segs = m, info, next
+	return nil
+}
+
+func (db *DB) loadSegment(meta manifest.Segment, old *liveSegment) (*liveSegment, error) {
+	ls := &liveSegment{meta: meta}
+	if old != nil && old.meta.File == meta.File {
+		ls.mapped = old.mapped
+		if old.meta.DeleteFile == meta.DeleteFile {
+			ls.deleted = old.deleted
+			return ls, nil
+		}
+	} else {
+		seg, err := format.Open(db.segmentPath(meta.File), format.OpenOptions{SkipChecksums: db.opts.skipChecksums})
+		if err != nil {
+			return nil, fmt.Errorf("columnardb: segment %d: %w", meta.ID, err)
+		}
+		if seg.Footer.Rows != meta.Rows {
+			_ = seg.Close()
+			return nil, fmt.Errorf("columnardb: segment %d has %d rows, manifest says %d: %w", meta.ID, seg.Footer.Rows, meta.Rows, ErrCorrupt)
+		}
+		ls.mapped = &mappedSegment{seg: seg}
+		ls.mapped.refs.Store(1)
+	}
+	if meta.DeleteFile != "" {
+		deleted, err := format.ReadDeletes(db.segmentPath(meta.DeleteFile), meta.Rows)
+		if err != nil {
+			if old == nil || old.mapped != ls.mapped {
+				ls.mapped.release()
+			}
+			return nil, fmt.Errorf("columnardb: segment %d: %w", meta.ID, err)
+		}
+		ls.deleted = deleted
+	}
+	return ls, nil
+}
+
+func (db *DB) releaseSegments() {
+	for _, s := range db.segs {
+		s.mapped.release()
+	}
+	db.segs = nil
+}
+
+// refreshLocked reloads the manifest when another process has replaced
+// it. Only read-only handles need this; the writer is the one changing it.
+func (db *DB) refreshLocked() error {
+	info, err := os.Stat(filepath.Join(db.dir, manifest.FileName))
+	if err != nil {
+		return fmt.Errorf("columnardb: stat manifest: %w", err)
+	}
+	if db.manInfo != nil && os.SameFile(info, db.manInfo) && info.ModTime().Equal(db.manInfo.ModTime()) && info.Size() == db.manInfo.Size() {
+		return nil
+	}
+	// The writer may delete a segment between our reading the manifest and
+	// opening that segment; the manifest has moved on by then, so retry.
+	const attempts = 5
+	for i := 0; ; i++ {
+		m, info, err := manifest.Load(db.dir)
+		if err != nil {
+			return fmt.Errorf("columnardb: %w", err)
+		}
+		err = db.applyManifest(m, info)
+		if err == nil || i == attempts-1 || !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+	}
+}
