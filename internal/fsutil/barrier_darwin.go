@@ -74,9 +74,11 @@ func withFd(f *os.File, fn func(fd int) error) error {
 	return ferr
 }
 
-// SyncOtherDevices fully syncs each of dirs that is not on root's device,
-// which also makes the writes barriers ordered there durable: a barrier
-// orders writes on its own device only.
+// SyncOtherDevices fully syncs each of dirs that is on APFS but not on
+// root's device, which makes the writes barriers ordered there durable: a
+// barrier orders writes on its own device only. A commit relies on that, so
+// any error, even an unsupported sync, is returned. Off APFS there were no
+// barriers to drain.
 func SyncOtherDevices(root string, dirs ...string) error {
 	r, err := os.Open(root)
 	if err != nil {
@@ -89,13 +91,16 @@ func SyncOtherDevices(root string, dirs ...string) error {
 		if err != nil {
 			return fmt.Errorf("open dir for sync: %w", err)
 		}
-		dev, err := Device(d)
-		if err != nil || rootErr != nil || dev != rootDev {
-			err = Full(d)
+		dev, devErr := Device(d)
+		typ, typErr := FSType(d)
+		if (rootErr == nil && devErr == nil && dev == rootDev) || (typErr == nil && typ != "apfs") {
+			_ = d.Close()
+			continue
 		}
+		err = Full(d)
 		_ = d.Close()
-		if err != nil && !isUnsupported(err) {
-			return fmt.Errorf("sync dir: %w", err)
+		if err != nil {
+			return fmt.Errorf("sync dir on another device: %w", err)
 		}
 	}
 	return nil
