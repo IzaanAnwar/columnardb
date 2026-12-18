@@ -36,20 +36,43 @@ type shortReader struct {
 
 func (s shortReader) Read(p []byte) (int, error) { return s.r.Read(p[:min(len(p), s.n)]) }
 
+// countingScanner is a lineScanner that counts the bytes it examines and,
+// from where the buffer it is handed starts, the pending bytes the chunker
+// moves to another buffer. It assumes no record is cut while it counts.
+type countingScanner struct {
+	lineScanner
+	examined, moved int
+	last            *byte
+	lastLen         int
+}
+
+func (s *countingScanner) next(buf []byte, atEOF bool) (int, bool, bool) {
+	if len(buf) > 0 {
+		if s.last != nil && &buf[0] != s.last {
+			s.moved += s.lastLen
+		}
+		s.last, s.lastLen = &buf[0], len(buf)
+	}
+	s.examined += len(buf) - s.pos
+	return s.lineScanner.next(buf, atEOF)
+}
+
 // A record far larger than a read must cost work linear in its size: no
 // rescanning of everything pending after each short read, and no copy of
-// the buffer on each one.
+// the buffer on each one. The work is counted, not timed, so a slow
+// machine cannot fail it.
 func TestChunker_LongRecordThroughShortReads(t *testing.T) {
 	t.Parallel()
 	line := `{"s":"` + strings.Repeat("x", 16<<20) + "\"}\n"
-	c := newChunker(shortReader{strings.NewReader(line), 4 << 10}, &lineScanner{})
-	start := time.Now()
+	scan := &countingScanner{}
+	c := newChunker(shortReader{strings.NewReader(line), 4 << 10}, scan)
 	ch, err := c.next(chunkRows)
 	if err != nil || ch.rows != 1 || len(ch.data) != len(line) {
 		t.Fatalf("got %d rows in %d bytes, error %v; want the one %d-byte line", ch.rows, len(ch.data), err, len(line))
 	}
-	if d := time.Since(start); d > time.Second {
-		t.Fatalf("reading a %d-byte line 4 KiB at a time took %s", len(line), d)
+	t.Logf("examined %d bytes, moved %d bytes, for a %d-byte line", scan.examined, scan.moved, len(line))
+	if scan.examined > 2*len(line) || scan.moved > 3*len(line) {
+		t.Fatalf("a %d-byte line read 4 KiB at a time: scanned %d bytes and moved %d", len(line), scan.examined, scan.moved)
 	}
 }
 
