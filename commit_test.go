@@ -6,10 +6,12 @@ import (
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
 )
 
 // Directory permissions make a single step of a commit fail without test
@@ -30,9 +32,21 @@ func chmod(t *testing.T, path string, mode os.FileMode) {
 	}
 }
 
+// failAfterPublish makes the commit's last step, the sync of the
+// manifest's directory, fail once the manifest is renamed into place.
+func failAfterPublish(t *testing.T, dir string) {
+	t.Helper()
+	old := fsutil.Full
+	t.Cleanup(func() { fsutil.Full = old })
+	fsutil.Full = func(f *os.File) error {
+		if filepath.Clean(f.Name()) == filepath.Clean(dir) {
+			return syscall.EIO
+		}
+		return old(f)
+	}
+}
+
 func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
-	t.Parallel()
-	skipWithoutPermissions(t)
 	dir := t.TempDir()
 	db, err := Create(dir, tinySchema)
 	if err != nil {
@@ -43,11 +57,14 @@ func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	chmod(t, dir, 0o300)
-	flushErr := db.Flush()
-	chmod(t, dir, 0o755)
-	if flushErr == nil {
+	old := fsutil.Full
+	failAfterPublish(t, dir)
+	if err := db.Flush(); err == nil {
 		t.Fatal("flush succeeded although the manifest directory could not be synced")
+	}
+	fsutil.Full = old
+	if m, _, err := manifest.Load(dir); err != nil || len(m.Segments) != 1 {
+		t.Fatalf("manifest after the failed sync: %v (%v), want the new segment published", m.Segments, err)
 	}
 	crash(t, db)
 	db, err = Open(dir)
