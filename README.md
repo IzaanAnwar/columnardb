@@ -117,7 +117,7 @@ Supported operations:
 - Column filters (equality, ranges)
 - Projection (select specific columns)
 - Aggregations like `COUNT`
-- Full scans (explicit)
+- Full scans
 
 Not supported:
 - Joins
