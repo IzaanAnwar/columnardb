@@ -12,6 +12,15 @@ import (
 // not be synced: the new file may or may not survive a crash.
 var ErrUnsynced = errors.New("renamed into place, directory sync failed")
 
+// Full makes a file's writes durable. Barrier only keeps them ahead of any
+// write issued after it, which is cheaper on darwin and a full sync
+// elsewhere; a later Full on the same device makes them durable too. Tests
+// swap both to count them.
+var (
+	Full    = (*os.File).Sync
+	Barrier = barrier
+)
+
 // SyncDir fsyncs a directory so that entries created, renamed or removed
 // in it survive a crash.
 func SyncDir(dir string) error {
@@ -20,7 +29,7 @@ func SyncDir(dir string) error {
 		return fmt.Errorf("open dir for sync: %w", err)
 	}
 	defer d.Close()
-	if err := d.Sync(); err != nil && !isUnsupported(err) {
+	if err := Full(d); err != nil && !isUnsupported(err) {
 		return fmt.Errorf("sync dir: %w", err)
 	}
 	return nil
@@ -41,7 +50,7 @@ func WriteFileAtomic(path string, data []byte) error {
 		_ = os.Remove(name)
 		return fmt.Errorf("write temp file: %w", err)
 	}
-	if err := tmp.Sync(); err != nil {
+	if err := Full(tmp); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(name)
 		return fmt.Errorf("sync temp file: %w", err)

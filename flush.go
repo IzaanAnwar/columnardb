@@ -125,7 +125,7 @@ func writeSegmentFile(path string, specs []format.ColumnSpec, vecs []*vector.Vec
 	}
 	_, size, err := format.Write(f, specs, vecs, opts)
 	if err == nil {
-		err = f.Sync()
+		err = fsutil.Full(f)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
