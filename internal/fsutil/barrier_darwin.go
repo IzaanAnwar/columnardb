@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"syscall"
@@ -12,16 +13,19 @@ const fBarrierFsync = 85
 
 // barrier issues F_BARRIERFSYNC on APFS: an fsync(2) followed by an I/O
 // barrier, without the drive cache flush of F_FULLFSYNC. Anywhere else, or
-// if the call fails, it is a full sync: HFS can drop a failed barrier and
-// still report success.
+// where the call is unsupported, it is a full sync: HFS can drop a failed
+// barrier and still report success. Any other error is returned, since
+// after a failed write-back the kernel may have marked the pages clean and
+// a retry would succeed without them.
 func barrier(f *os.File) error {
 	if typ, err := FSType(f); err != nil || typ != "apfs" {
 		return Full(f)
 	}
-	if err := BarrierFcntl(f); err != nil {
+	err := BarrierFcntl(f)
+	if errors.Is(err, syscall.ENOTTY) || errors.Is(err, syscall.ENOTSUP) || errors.Is(err, syscall.EINVAL) {
 		return Full(f)
 	}
-	return nil
+	return err
 }
 
 // FSType and Device report the file system type and the device of an open
