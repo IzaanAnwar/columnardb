@@ -32,7 +32,7 @@ func (w *groupWorker) update(sl *stateSlot, blk int, rows []int32, gids []uint32
 	switch t := a.col.Type; t {
 	case schema.TypeFloat64:
 		b.floats = resize(b.floats, len(rows))
-		gatherFloats(cv, rows, b.floats)
+		format.GatherFloats(cv, rows, b.floats)
 		st.addFloats(sl, gids, b.floats)
 	case schema.TypeString:
 		return w.updateStrings(sl, col, cv, rows, gids)

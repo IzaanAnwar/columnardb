@@ -19,6 +19,7 @@ type keyColumn struct {
 	// filled as codes are met. Without room in the share, codes are
 	// interned row by row instead.
 	codeIDs []uint32
+	floats  []float64
 }
 
 func newKeyColumns(cols []schema.Column) []keyColumn {
@@ -73,7 +74,7 @@ func (k *keyColumn) fill(seg *format.Segment, blk int, rows []int32, words, mask
 			words[i] += base
 		}
 	case schema.TypeFloat64:
-		gatherFloatBits(cv, rows, words)
+		k.floats = gatherFloatBits(cv, rows, words, k.floats)
 		canonicalizeZeros(words)
 	case schema.TypeBool:
 		gatherBools(cv, rows, words)

@@ -70,35 +70,15 @@ func gatherBools(cv format.ChunkView, rows []int32, dst []uint64) {
 	}
 }
 
-// gatherFloatBits sets dst[i] to the bits of row rows[i] of a float chunk.
-func gatherFloatBits(cv format.ChunkView, rows []int32, dst []uint64) {
-	dst = dst[:len(rows)]
-	if cv.Enc == format.EncConst {
-		for i := range dst {
-			dst[i] = uint64(cv.Base)
-		}
-		return
+// gatherFloatBits sets dst[i] to the bits of row rows[i] of a float
+// chunk, using scratch for the decoded values.
+func gatherFloatBits(cv format.ChunkView, rows []int32, dst []uint64, scratch []float64) []float64 {
+	scratch = resize(scratch, len(rows))
+	format.GatherFloats(cv, rows, scratch)
+	for i, x := range scratch {
+		dst[i] = math.Float64bits(x)
 	}
-	d := format.View[uint64](cv.Data)
-	for i, r := range rows {
-		dst[i] = d[r]
-	}
-}
-
-// gatherFloats sets dst[i] to row rows[i] of a float chunk.
-func gatherFloats(cv format.ChunkView, rows []int32, dst []float64) {
-	dst = dst[:len(rows)]
-	if cv.Enc == format.EncConst {
-		x := math.Float64frombits(uint64(cv.Base))
-		for i := range dst {
-			dst[i] = x
-		}
-		return
-	}
-	d := format.View[float64](cv.Data)
-	for i, r := range rows {
-		dst[i] = d[r]
-	}
+	return scratch
 }
 
 func isValid(valid []uint64, r int32) bool {
