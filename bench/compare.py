@@ -560,11 +560,12 @@ def read_during_writes(args, work, name, batch, source):
 
 
 def concurrent(args, work, cdb_dir):
-    """A second process reads while the first one writes, for every engine
-    and batch size; keys are "engine/batch"."""
+    """A second process reads while the first one writes, for every selected
+    engine and batch size, on copies of the stores this run loaded; keys
+    are "engine/batch"."""
     sources = {"columnardb": cdb_dir, "duckdb": os.path.join(work, "duck.db"), "chdb": os.path.join(work, "chdb"), "sqlite": os.path.join(work, "lite.db")}
     out = {}
-    for name in ("columnardb", "duckdb", "chdb", "sqlite"):
+    for name in [e for e in args.engines.split(",") if e in sources]:
         for batch in CONCURRENT_BATCHES:
             print(f"concurrent: {name}, {batch} rows per commit", file=sys.stderr)
             out[f"{name}/{batch}"] = read_during_writes(args, work, name, batch, sources[name])
@@ -629,7 +630,7 @@ def main():
     for name in engines:
         results["engines"][name]["open_ms"] = cold_open(name, args, args.work, cdb_dir)
 
-    if "columnardb" in engines:
+    if engines:
         results["concurrent"] = concurrent(args, args.work, cdb_dir)
         results.update(concurrent_sql=CONCURRENT_SQL, concurrent_secs=CONCURRENT_SECS, concurrent_batches=CONCURRENT_BATCHES, concurrent_durability=CONCURRENT_DURABILITY)
 
