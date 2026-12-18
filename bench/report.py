@@ -19,7 +19,8 @@ def main(path):
     r = json.load(open(path))
     engines = [e for e in ENGINES if e in r["engines"]]
     queries = [l.strip().split("|") for l in open(__file__.replace("report.py", "queries.txt")) if l.strip() and not l.startswith("#")]
-    print(f"{r['rows']:,} rows. Warm query time in ms, best of {r.get('reps', 5)} (lower is better); ≠ marks a result that differs from DuckDB's.\n")
+    reps, load_reps = r["reps"], r["load_reps"]
+    print(f"{r['rows']:,} rows. Warm query time in ms, best of {reps} runs after one warm-up (lower is better); ≠ marks a result that differs from DuckDB's.\n")
     print("| query | " + " | ".join(engines) + " |")
     print("|---|" + "---|" * len(engines))
     for qid, what, _ in queries:
@@ -30,8 +31,18 @@ def main(path):
     print()
     print("| | " + " | ".join(engines) + " |")
     print("|---|" + "---|" * len(engines))
-    print("| load CSV (s) | " + " | ".join(f"{r['engines'][e]['load_s']:.2f}" for e in engines) + " |")
+    for key, label in (
+        ("load_best_s", f"load CSV, best of {load_reps} (s)"),
+        ("load_median_s", f"load CSV, median of {load_reps} (s)"),
+        ("load_cpu_median_s", f"load CPU time, median of {load_reps} (s)"),
+    ):
+        print(f"| {label} | " + " | ".join(f"{r['engines'][e][key]:.2f}" for e in engines) + " |")
     print("| size on disk (MiB) | " + " | ".join(f"{r['engines'][e]['bytes'] / 2**20:.1f}" for e in engines) + " |")
+    floors = []
+    for e in engines:
+        x = r["engines"][e]
+        floors.append(f"{x['floor_best_ms']:.3f}" if "floor_best_ms" in x else "none: Go call")
+    print("| binding floor: SELECT 1, best of 50 (ms) | " + " | ".join(floors) + " |")
     print("| open + first query (ms) | " + " | ".join(f"{r['engines'][e]['open_ms']:.1f}" for e in engines) + " |")
     ins = []
     for e in engines:
@@ -52,6 +63,15 @@ def main(path):
             else:
                 cells.append(f"{c['queries']} queries, median {c['median_ms']:.2f} ms")
         print("| another process reads during writes | " + " | ".join(cells) + " |")
+    print()
+    print(
+        "columnardb runs its queries in-process through the Go bench binary (bench/cdbbench); DuckDB, chDB and SQLite "
+        "run in-process through their Python bindings. The binding floor is each binding's cost for a query that does "
+        "no work; it is included in, not subtracted from, that engine's query times, so read sub-millisecond rows "
+        "against it. Loads alternate between engines each round and start from an empty store every time."
+    )
+    before, after = r["loadavg_before"], r["loadavg_after"]
+    print(f"\nLoad average (1, 5, 15 min): {before[0]:.2f} {before[1]:.2f} {before[2]:.2f} before, {after[0]:.2f} {after[1]:.2f} {after[2]:.2f} after.")
 
 
 if __name__ == "__main__":

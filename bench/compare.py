@@ -3,12 +3,17 @@
 Every engine loads the same CSV with its own fastest loader, then runs the
 same SQL in-process. Results are cross-checked so no engine wins by
 computing something different. Run through bench/run.sh.
+
+columnardb's queries run in its Go bench binary; the other engines run
+through their Python bindings, so each binding's per-query floor is
+measured and reported next to the query times rather than subtracted.
 """
 
 import argparse
 import json
 import math
 import os
+import resource
 import shutil
 import sqlite3
 import statistics
@@ -49,6 +54,47 @@ def timed_runs(run, reps):
         times.append((time.perf_counter() - start) * 1000)
     times.sort()
     return times[0], times[len(times) // 2], result
+
+
+def cpu_seconds():
+    """CPU time of this process and its finished children: loads run either
+    in-process (DuckDB, chDB) or as a child (columnardb, SQLite)."""
+    own, kids = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
+    return own.ru_utime + own.ru_stime + kids.ru_utime + kids.ru_stime
+
+
+def timed_loads(loaders, reps):
+    """Loads every engine reps times, rotating which engine goes first in
+    each round, so a change in machine load falls on all engines alike.
+    Each load starts from an empty store; the last one stays for queries."""
+    names = list(loaders)
+    walls = {n: [] for n in names}
+    cpus = {n: [] for n in names}
+    paths = {}
+    for i in range(reps):
+        for name in names[i % len(names):] + names[: i % len(names)]:
+            print(f"loading {name}, round {i + 1} of {reps}", file=sys.stderr)
+            cpu, start = cpu_seconds(), time.perf_counter()
+            paths[name] = loaders[name]()
+            walls[name].append(time.perf_counter() - start)
+            cpus[name].append(cpu_seconds() - cpu)
+    out = {}
+    for n in names:
+        out[n] = {
+            "load_best_s": min(walls[n]),
+            "load_median_s": statistics.median(walls[n]),
+            "load_cpu_median_s": statistics.median(cpus[n]),
+            "load_runs_s": walls[n],
+            "path": paths[n],
+        }
+    return out
+
+
+def binding_floor(engine, con, reps=50):
+    """Best time of a query that does no work: the cost of a round trip
+    through the engine's Python binding."""
+    best, med, _ = timed_runs(lambda: engine.query(con, "SELECT 1"), reps)
+    return {"floor_best_ms": best, "floor_median_ms": med}
 
 
 def normalize(v):
@@ -214,29 +260,25 @@ class SQLite:
         return time.perf_counter() - start
 
 
-def run_columnardb(args, work):
-    out = {}
-    cdb_dir = os.path.join(work, "cdb")
+def load_columnardb(args, cdb_dir):
     shutil.rmtree(cdb_dir, ignore_errors=True)
-    start = time.perf_counter()
     subprocess.run([args.columnar, "import", cdb_dir, args.csv], check=True, stdout=subprocess.DEVNULL)
-    out["load_s"] = time.perf_counter() - start
-    out["bytes"] = dir_size(cdb_dir)
+    return cdb_dir
+
+
+def query_columnardb(args, cdb_dir):
+    out = {}
     res = subprocess.run([args.cdbbench, "query", "-d", cdb_dir, "-q", QUERIES_FILE, "-reps", str(args.reps)], check=True, capture_output=True, text=True)
     out["queries"] = {}
     for line in res.stdout.splitlines():
         m = json.loads(line)
         out["queries"][m["id"]] = m
-    return cdb_dir, out
+    return out
 
 
-def bench_engine(engine, args, work):
-    out = {}
-    start = time.perf_counter()
-    path = engine.load(args.csv)
-    out["load_s"] = time.perf_counter() - start
-    out["bytes"] = dir_size(path)
+def query_engine(engine, args):
     con = engine.connect()
+    out = binding_floor(engine, con)
     out["queries"] = {}
     for qid, _, sql in read_queries():
         try:
@@ -347,6 +389,7 @@ def main():
     p.add_argument("--columnar", required=True)
     p.add_argument("--cdbbench", required=True)
     p.add_argument("--reps", type=int, default=5)
+    p.add_argument("--load-reps", type=int, default=5)
     p.add_argument("--inserts", type=int, default=100000)
     p.add_argument("--chdb-inserts", type=int, default=2000)
     p.add_argument("--engines", default="columnardb,duckdb,chdb,sqlite")
@@ -354,16 +397,31 @@ def main():
     args = p.parse_args()
     os.makedirs(args.work, exist_ok=True)
     engines = args.engines.split(",")
-    results = {"rows": sum(1 for _ in open(args.csv)) - 1, "reps": args.reps, "engines": {}}
+    results = {
+        "rows": sum(1 for _ in open(args.csv)) - 1,
+        "reps": args.reps,
+        "load_reps": args.load_reps,
+        "loadavg_before": os.getloadavg(),
+        "engines": {},
+    }
 
-    cdb_dir = None
-    if "columnardb" in engines:
-        cdb_dir, results["engines"]["columnardb"] = run_columnardb(args, args.work)
     classes = {"duckdb": DuckDB, "chdb": ChDB, "sqlite": SQLite}
+    instances = {n: classes[n](args.work) for n in engines if n in classes}
+    cdb_dir = os.path.join(args.work, "cdb") if "columnardb" in engines else None
+    loaders = {}
     for name in engines:
-        if name in classes:
-            print(f"benchmarking {name}", file=sys.stderr)
-            results["engines"][name] = bench_engine(classes[name](args.work), args, args.work)
+        if name == "columnardb":
+            loaders[name] = lambda: load_columnardb(args, cdb_dir)
+        else:
+            loaders[name] = lambda e=instances[name]: e.load(args.csv)
+    results["engines"] = timed_loads(loaders, args.load_reps)
+    for name, r in results["engines"].items():
+        r["bytes"] = dir_size(r.pop("path"))
+        print(f"querying {name}", file=sys.stderr)
+        if name == "columnardb":
+            r.update(query_columnardb(args, cdb_dir))
+        else:
+            r.update(query_engine(instances[name], args))
 
     for name in engines:
         if name == "columnardb":
@@ -387,6 +445,7 @@ def main():
             ref = reference.get(qid)
             if ref and "result" in ref and "result" in q:
                 q["matches_duckdb"] = same(q["result"], ref["result"])
+    results["loadavg_after"] = os.getloadavg()
     json.dump(results, open(args.out, "w"), indent=1, default=str)
     print(f"wrote {args.out}", file=sys.stderr)
 
