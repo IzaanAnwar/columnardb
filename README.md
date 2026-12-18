@@ -330,7 +330,8 @@ mean latency times its window ratio, summed.
 
 `bench/loadcost.sh` times loads of the same CSV in 6 interleaved rounds:
 columnardb as built, columnardb built with `bench/patches/nosync.patch`
-(no segment, manifest or directory syncs), and DuckDB at both fsync
+(no segment, manifest or directory syncs; it also skips opening and
+closing the directory to sync it), and DuckDB at both fsync
 modes. DuckDB is timed inside the harness process, as in the main run.
 
 | load | best (s) | median (s) | CPU median (s) |
