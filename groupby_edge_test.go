@@ -164,3 +164,70 @@ func TestGroupBy_LargeDictionaryWithSelectiveFilter(t *testing.T) {
 		t.Fatalf("64 selected rows allocated %d MiB", n>>20)
 	}
 }
+
+func TestGroupBy_NoAggregates(t *testing.T) {
+	t.Parallel()
+	db := newGroupEdgeDB(t)
+	insertRows(t, db, map[string]any{"id": int64(1), "dense": int64(7)})
+	tests := []struct {
+		name string
+		run  func() (*Result, error)
+	}{
+		{"sql", func() (*Result, error) {
+			return db.SQL(context.Background(), "SELECT dense FROM t GROUP BY dense")
+		}},
+		{"builder", func() (*Result, error) { return db.Query().GroupBy("dense").Run(context.Background()) }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			res, err := tt.run()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Len() != 1 || res.Value(0, 0) != int64(7) {
+				t.Fatalf("got %d rows, want the group dense = 7", res.Len())
+			}
+		})
+	}
+}
+
+func TestGroupBy_DictionaryKeysShareTheMemoryBudget(t *testing.T) {
+	// Each value appears twice, so every column gets a 65,536-entry
+	// dictionary.
+	const keys, rows, blockRows = 5, 1 << 17, 2048
+	sch := &Schema{Version: 1, Columns: []Column{{Name: "id", Type: Int64}}}
+	var names []string
+	for k := range keys {
+		names = append(names, fmt.Sprintf("s%d", k))
+		sch.Columns = append(sch.Columns, Column{Name: names[k], Type: String})
+	}
+	db, err := Create(t.TempDir(), sch, WithBlockRows(blockRows), WithSegmentRows(rows), WithParallelism(64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	recs := make([]map[string]any, rows)
+	for i := range recs {
+		recs[i] = map[string]any{"id": int64(i)}
+		for k, n := range names {
+			recs[i][n] = fmt.Sprintf("v%d-%05d", k, i%(rows/2))
+		}
+	}
+	insertRows(t, db, recs...)
+	ids := make([]any, rows/blockRows)
+	for i := range ids {
+		ids[i] = int64(i*blockRows + i)
+	}
+	var res *Result
+	n := allocatedBy(func() {
+		res, err = db.Query().Where(In("id", ids...)).GroupBy(names...).Aggregate(CountAll()).Run(context.Background())
+	})
+	if err != nil || res.Len() != len(ids) {
+		t.Fatalf("got %v, %v", res, err)
+	}
+	t.Logf("allocated %d KiB", n>>10)
+	if n > 16<<20 {
+		t.Fatalf("%d selected rows allocated %d MiB", len(ids), n>>20)
+	}
+}
