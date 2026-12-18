@@ -1,0 +1,69 @@
+package columnardb
+
+import (
+	"github.com/IzaanAnwar/columnardb/internal/format"
+	"github.com/IzaanAnwar/columnardb/internal/schema"
+)
+
+// update folds the rows of block blk, whose groups are gids, into a.
+func (w *groupWorker) update(a *aggState, blk int, rows []int32, gids []uint32) error {
+	if a.agg.fn == aggCountAll {
+		a.addCounts(gids)
+		return nil
+	}
+	col := w.seg.ColumnIndex(a.agg.col.Name)
+	if col < 0 || !w.seg.Footer.Columns[col].Chunks[blk].HasStats {
+		return nil
+	}
+	cv, err := w.seg.Chunk(col, blk)
+	if err != nil {
+		return err
+	}
+	b := w.buf
+	b.vrows, b.vgids = resize(b.vrows, len(rows)), resize(b.vgids, len(gids))
+	rows, gids = keepValid(format.Words(cv.Valid), rows, gids, b.vrows, b.vgids)
+	if a.agg.fn == aggCount {
+		a.addCounts(gids)
+		return nil
+	}
+	switch t := a.agg.col.Type; t {
+	case schema.TypeFloat64:
+		b.floats = resize(b.floats, len(rows))
+		gatherFloats(cv, rows, b.floats)
+		a.addFloats(gids, b.floats)
+	case schema.TypeString:
+		return w.updateStrings(a, col, cv, rows, gids)
+	default:
+		b.tmp = resize(b.tmp, len(rows))
+		b.ints = resize(b.ints, len(rows))
+		base := uint64(cv.Base)
+		if t == schema.TypeBool {
+			gatherBools(cv, rows, b.tmp)
+			base = 0
+		} else {
+			gatherOffsets(cv, rows, b.tmp)
+		}
+		for i, off := range b.tmp {
+			b.ints[i] = int64(base + off)
+		}
+		a.addInts(gids, b.ints)
+	}
+	return nil
+}
+
+// updateStrings serves min and max of strings, the only string aggregates
+// that look at values.
+func (w *groupWorker) updateStrings(a *aggState, col int, cv format.ChunkView, rows []int32, gids []uint32) error {
+	var dict *format.Dict
+	if w.seg.Footer.Columns[col].StrKind == format.StrDict {
+		var err error
+		if dict, err = w.seg.Dict(col); err != nil {
+			return err
+		}
+	}
+	get := format.StringBytesReader(cv, dict)
+	for i, r := range rows {
+		a.addString(gids[i], get(int(r)))
+	}
+	return nil
+}

@@ -2,279 +2,321 @@ package columnardb
 
 import (
 	"context"
-	"encoding/binary"
-	"math"
+	"math/bits"
+	"slices"
+	"sync"
 
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
-// denseKeyBits bounds the key space that is grouped with a plain array
-// indexed by the packed key (64K slots) instead of a hash map.
+// denseKeyBits bounds the packed key space of a segment that is mapped to
+// group ids through a plain array instead of a hash table.
 const denseKeyBits = 16
 
-type group struct {
-	key  []any
-	accs []accumulator
-}
+// maxGlobalKeyBits bounds a worker's group array under a global layout at
+// 4 MiB.
+const maxGlobalKeyBits = 20
 
-// groupWorker aggregates the blocks one goroutine scans. Within a segment
-// it groups on packed keys (dictionary codes and integer offsets), which
-// are cheap to hash; when it moves to another segment, it translates those
-// groups to real values and merges them into its global table.
+// groupWorker aggregates the blocks one goroutine scans into its own
+// groups. A block is processed column at a time: first every selected
+// row's group id, then each aggregate over (group id, value) pairs.
+//
+// Group g's key is arena[g*width:(g+1)*width]: one word per key column
+// (see keyColumn) followed by the null mask words.
 type groupWorker struct {
-	keys   []schema.Column
-	aggs   []boundAgg
-	global map[string]*group
-	buf    []byte
+	cols      []schema.Column
+	keys      []keyColumn
+	maskWords int
+	width     int
+	arena     []uint64
+	groups    int
+	strs      strInterner
+	single    u64Table
+	nullGroup uint32 // id + 1 of the null group of a one-column key
+	wide      *wideTable
+	aggs      []*aggState
+
+	// global, when set, packs keys alike in every segment: dense is then
+	// the worker's whole group table and the hash tables stay unused.
+	// Otherwise dense caches the current segment's packed keys, if any.
+	global *keyLayout
 	seg    *format.Segment
 	packer *keyPacker
-	local  map[uint64]*group
-	dense  []*group
+	dense  []uint32 // packed key -> group id + 1, stored in buf.dense
+	buf    *groupBuffers
 }
 
-func newGroupWorker(keys []schema.Column, aggs []boundAgg) *groupWorker {
-	return &groupWorker{keys: keys, aggs: aggs, global: map[string]*group{}}
+// groupBuffers is a worker's scratch. It is pooled across queries: a few
+// megabytes per worker, allocated afresh per query, would cost more in
+// page faults and garbage collection than a small group-by takes.
+type groupBuffers struct {
+	dense                 []uint32
+	rows, vrows, missRows []int32
+	gids, vgids, missGids []uint32
+	words                 [][]uint64
+	masks, packed, tmp    []uint64
+	newKeys               []uint64
+	key                   []uint64
+	ints                  []int64
+	floats                []float64
+	misses                []int
+}
+
+func newGroupWorker(keys []schema.Column, aggs []boundAgg, global *keyLayout) *groupWorker {
+	w := &groupWorker{cols: keys, keys: newKeyColumns(keys), maskWords: (len(keys) + 63) >> 6, global: global}
+	w.width = len(keys) + w.maskWords
+	if len(keys) > 1 {
+		w.wide = newWideTable(w.width)
+	}
+	w.aggs = make([]*aggState, len(aggs))
+	for i := range aggs {
+		w.aggs[i] = newAggState(&aggs[i])
+	}
+	w.buf = groupBufferPool.Get().(*groupBuffers)
+	w.buf.words = resize(w.buf.words, len(keys))
+	w.buf.key = resize(w.buf.key, w.width)
+	return w
+}
+
+var groupBufferPool = sync.Pool{New: func() any { return new(groupBuffers) }}
+
+func (w *groupWorker) release() {
+	groupBufferPool.Put(w.buf)
+	w.buf, w.dense = nil, nil
+}
+
+// useDense points dense at n zeroed slots of the pooled array.
+func (w *groupWorker) useDense(n int) {
+	w.buf.dense = resize(w.buf.dense, n)
+	w.dense = w.buf.dense
+	clear(w.dense)
 }
 
 func runGroupBy(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg) (*Result, error) {
+	segs, rows := scannedSegments(sc)
+	global := newGlobalLayout(segs, keys, globalKeyBits(rows))
 	workers := make([]*groupWorker, sc.parallelism)
 	for i := range workers {
-		workers[i] = newGroupWorker(keys, aggs)
+		workers[i] = newGroupWorker(keys, aggs, global)
 	}
 	err := sc.run(ctx, func(w int, s *blockSel) error { return workers[w].consume(s) }, nil)
 	if err != nil {
+		for _, w := range workers {
+			w.release()
+		}
 		return nil, err
 	}
-	total := newGroupWorker(keys, aggs)
-	for _, wk := range workers {
-		if err := wk.flushLocal(); err != nil {
-			return nil, err
-		}
-		for k, g := range wk.global {
-			total.mergeGroup(k, g)
-		}
+	var parts []*groupPartition
+	if global != nil {
+		parts = mergeDense(workers, sc.parallelism, 1<<global.totalBits)
+	} else {
+		parts = mergeGroups(workers, sc.parallelism)
 	}
-	res := aggResult(keys, aggs)
-	for _, g := range total.global {
-		for i, k := range g.key {
-			if err := res.vecs[i].AppendAny(k); err != nil {
-				return nil, err
-			}
-		}
-		for i := range aggs {
-			if err := aggs[i].appendResult(res.vecs[len(keys)+i], &g.accs[i]); err != nil {
-				return nil, err
-			}
-		}
+	for _, w := range workers {
+		w.release()
 	}
-	return res, nil
+	return groupResult(keys, aggs, workers, parts)
 }
 
-func (w *groupWorker) mergeGroup(k string, g *group) {
-	dst, ok := w.global[k]
-	if !ok {
-		w.global[k] = g
-		return
+func scannedSegments(sc *scan) (segs []*format.Segment, rows uint64) {
+	for _, t := range sc.tasks {
+		if seg := t.part.seg; len(segs) == 0 || segs[len(segs)-1] != seg {
+			segs = append(segs, seg)
+			rows += seg.Footer.Rows
+		}
 	}
-	for i := range w.aggs {
-		dst.accs[i].merge(w.aggs[i].col.Type, &g.accs[i])
-	}
+	return segs, rows
+}
+
+// globalKeyBits sizes a global layout's arrays to the data: an array
+// much larger than the rows scanned would be mostly empty.
+func globalKeyBits(rows uint64) uint {
+	return min(maxGlobalKeyBits, max(denseKeyBits, uint(bits.Len64(4*rows))))
 }
 
 func (w *groupWorker) consume(s *blockSel) error {
-	seg := s.segment()
-	if seg != w.seg {
-		if err := w.flushLocal(); err != nil {
-			return err
-		}
-		w.seg = seg
-		p, err := newKeyPacker(seg, w.keys)
-		if err != nil {
-			return err
-		}
-		w.packer = p
-		switch {
-		case p == nil:
-		case p.totalBits <= denseKeyBits:
-			w.dense = make([]*group, 1<<p.totalBits)
-		default:
-			w.local = map[uint64]*group{}
-		}
-	}
-	keyReaders := make([]*cellReader, len(w.keys))
-	for i, k := range w.keys {
-		r, err := newCellReader(seg, seg.ColumnIndex(k.Name), k.Type, s.blk)
-		if err != nil {
-			return err
-		}
-		keyReaders[i] = r
-	}
-	var codeReaders []func(int) int64
-	if w.packer != nil {
-		var err error
-		if codeReaders, err = w.packer.readers(s.blk); err != nil {
+	if seg := s.segment(); seg != w.seg {
+		if err := w.enterSegment(seg); err != nil {
 			return err
 		}
 	}
-	aggReaders := make([]*cellReader, len(w.aggs))
-	for i, a := range w.aggs {
-		if a.fn == aggCountAll {
-			continue
-		}
-		r, err := newCellReader(seg, seg.ColumnIndex(a.col.Name), a.col.Type, s.blk)
-		if err != nil {
+	b := w.buf
+	b.rows = selectedRows(s.bits, s.rows, b.rows)
+	b.gids = resize(b.gids, len(b.rows))
+	if err := w.groupIDs(s.blk, b.rows, b.gids); err != nil {
+		return err
+	}
+	for _, a := range w.aggs {
+		if err := w.update(a, s.blk, b.rows, b.gids); err != nil {
 			return err
 		}
-		aggReaders[i] = r
 	}
-	visit := func(row int) {
-		var g *group
-		if w.packer != nil {
-			g = w.localGroup(w.packer.pack(codeReaders, row), keyReaders, row)
-		} else {
-			g = w.globalGroup(keyReaders, row)
-		}
-		for i := range w.aggs {
-			updateRow(&w.aggs[i], &g.accs[i], aggReaders[i], row)
+	return nil
+}
+
+func (w *groupWorker) enterSegment(seg *format.Segment) error {
+	w.seg = seg
+	for i := range w.keys {
+		if err := w.keys[i].enterSegment(seg); err != nil {
+			return err
 		}
 	}
-	if s.bits == nil {
-		for row := 0; row < s.rows; row++ {
-			visit(row)
+	if w.global != nil {
+		w.packer = w.global.packer(seg, w.cols)
+		if w.dense == nil {
+			w.useDense(1 << w.global.totalBits)
 		}
 		return nil
 	}
-	s.bits.ForEach(visit)
+	w.packer = newKeyPacker(seg, w.cols)
+	if w.packer == nil || w.packer.totalBits > denseKeyBits {
+		w.packer = nil
+		return nil
+	}
+	w.useDense(1 << w.packer.totalBits)
 	return nil
 }
 
-func (w *groupWorker) newGroup(keyReaders []*cellReader, row int) *group {
-	g := &group{key: make([]any, len(keyReaders)), accs: make([]accumulator, len(w.aggs))}
-	for i, r := range keyReaders {
-		g.key[i] = r.value(row)
-	}
-	return g
-}
-
-func (w *groupWorker) localGroup(packed uint64, keyReaders []*cellReader, row int) *group {
-	if w.dense != nil {
-		g := w.dense[packed]
-		if g == nil {
-			g = w.newGroup(keyReaders, row)
-			w.dense[packed] = g
+// groupIDs sets gids[i] to the group of row rows[i] of block blk, adding
+// groups as needed. Through the dense array a row costs one index; only
+// a key's first row goes further.
+func (w *groupWorker) groupIDs(blk int, rows []int32, gids []uint32) error {
+	if w.packer == nil {
+		if err := w.fillWords(blk, rows); err != nil {
+			return err
 		}
-		return g
+		w.findGroups(len(rows), gids)
+		return nil
 	}
-	g, ok := w.local[packed]
-	if !ok {
-		g = w.newGroup(keyReaders, row)
-		w.local[packed] = g
+	b := w.buf
+	b.packed = resize(b.packed, len(rows))
+	b.tmp = resize(b.tmp, len(rows))
+	if err := w.packer.fill(blk, rows, b.packed, b.tmp); err != nil {
+		return err
 	}
-	return g
-}
-
-func (w *groupWorker) globalGroup(keyReaders []*cellReader, row int) *group {
-	w.buf = w.buf[:0]
-	for _, r := range keyReaders {
-		w.buf = appendKeyBytes(w.buf, r, row)
-	}
-	if g, ok := w.global[string(w.buf)]; ok {
-		return g
-	}
-	g := w.newGroup(keyReaders, row)
-	w.global[string(w.buf)] = g
-	return g
-}
-
-// flushLocal moves the current segment's groups into the global table.
-func (w *groupWorker) flushLocal() error {
-	add := func(g *group) {
-		w.buf = w.buf[:0]
-		for _, k := range g.key {
-			w.buf = appendValueBytes(w.buf, k)
+	// A key's first row in the block is resolved once; its other rows
+	// wait for it, marked pending in the array meanwhile.
+	const pending = ^uint32(0)
+	b.misses, b.missRows, b.newKeys = b.misses[:0], b.missRows[:0], b.newKeys[:0]
+	for i, p := range b.packed {
+		g := w.dense[p]
+		if g != 0 && g != pending {
+			gids[i] = g - 1
+			continue
 		}
-		w.mergeGroup(string(w.buf), g)
-	}
-	for _, g := range w.dense {
-		if g != nil {
-			add(g)
+		b.misses = append(b.misses, i)
+		if g == 0 {
+			w.dense[p] = pending
+			b.newKeys = append(b.newKeys, p)
+			b.missRows = append(b.missRows, rows[i])
 		}
 	}
-	for _, g := range w.local {
-		add(g)
+	if len(b.misses) == 0 {
+		return nil
 	}
-	w.seg, w.packer, w.local, w.dense = nil, nil, nil, nil
+	if err := w.fillWords(blk, b.missRows); err != nil {
+		return err
+	}
+	if w.global != nil {
+		for j, p := range b.newKeys {
+			w.addGroup(w.rowKey(j)...)
+			w.dense[p] = uint32(w.groups)
+		}
+	} else {
+		b.missGids = resize(b.missGids, len(b.newKeys))
+		w.findGroups(len(b.newKeys), b.missGids)
+		for j, p := range b.newKeys {
+			w.dense[p] = b.missGids[j] + 1
+		}
+	}
+	for _, i := range b.misses {
+		gids[i] = w.dense[b.packed[i]] - 1
+	}
 	return nil
 }
 
-func updateRow(a *boundAgg, acc *accumulator, r *cellReader, row int) {
-	if a.fn == aggCountAll {
-		acc.count++
+// fillWords computes the key words and null masks of rows.
+func (w *groupWorker) fillWords(blk int, rows []int32) error {
+	b := w.buf
+	n := len(rows)
+	b.masks = resize(b.masks, n*w.maskWords)
+	clear(b.masks)
+	for c := range w.keys {
+		b.words[c] = resize(b.words[c], n)
+		if err := w.keys[c].fill(w.seg, blk, rows, b.words[c], b.masks, w.maskWords, &w.strs); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// rowKey assembles the key of the i-th row of the last fillWords.
+func (w *groupWorker) rowKey(i int) []uint64 {
+	b := w.buf
+	nk := len(w.keys)
+	for c := range nk {
+		b.key[c] = b.words[c][i]
+	}
+	copy(b.key[nk:], b.masks[i*w.maskWords:(i+1)*w.maskWords])
+	return b.key
+}
+
+// findGroups finds or adds through the hash tables the groups of the
+// first n rows of the last fillWords.
+func (w *groupWorker) findGroups(n int, gids []uint32) {
+	if w.wide == nil {
+		w.findSingle(w.buf.words[0][:n], w.buf.masks[:n], gids)
 		return
 	}
-	if r.isNull(row) {
-		return
-	}
-	switch a.col.Type {
-	case schema.TypeInt64, schema.TypeTimestamp:
-		acc.addInt(r.ints(row))
-	case schema.TypeFloat64:
-		acc.addFloat(r.floats(row))
-	case schema.TypeBool:
-		if r.bools(row) {
-			acc.addInt(1)
-		} else {
-			acc.addInt(0)
+	for i := range n {
+		key := w.rowKey(i)
+		id, added := w.wide.getOrAdd(hashWords(key), key, w.arena, uint32(w.groups))
+		if added {
+			w.addGroup(key...)
 		}
-	case schema.TypeString:
-		acc.count++
-		if a.fn == aggMin || a.fn == aggMax {
-			s := r.strs(row)
-			acc.mergeStringRange(s, s)
-		}
+		gids[i] = id
 	}
 }
 
-func appendKeyBytes(dst []byte, r *cellReader, row int) []byte {
-	if r.isNull(row) {
-		return append(dst, 0)
-	}
-	dst = append(dst, 1)
-	switch r.typ {
-	case schema.TypeInt64, schema.TypeTimestamp:
-		return binary.LittleEndian.AppendUint64(dst, uint64(r.ints(row)))
-	case schema.TypeFloat64:
-		return binary.LittleEndian.AppendUint64(dst, math.Float64bits(r.floats(row)))
-	case schema.TypeBool:
-		if r.bools(row) {
-			return append(dst, 1)
+// findSingle serves one-column keys: the key word itself is the hash
+// table key, and nulls go to a group of their own.
+func (w *groupWorker) findSingle(words, masks []uint64, gids []uint32) {
+	for i, word := range words {
+		if masks[i] != 0 {
+			if w.nullGroup == 0 {
+				w.addGroup(0, 1)
+				w.nullGroup = uint32(w.groups)
+			}
+			gids[i] = w.nullGroup - 1
+			continue
 		}
-		return append(dst, 0)
+		id, added := w.single.getOrAdd(word, uint32(w.groups))
+		if added {
+			w.addGroup(word, 0)
+		}
+		gids[i] = id
 	}
-	s := r.strs(row)
-	dst = binary.AppendUvarint(dst, uint64(len(s)))
-	return append(dst, s...)
 }
 
-// appendValueBytes encodes a boxed key exactly as appendKeyBytes encodes
-// the same value read from a segment.
-func appendValueBytes(dst []byte, v any) []byte {
-	switch x := v.(type) {
-	case nil:
-		return append(dst, 0)
-	case int64:
-		return binary.LittleEndian.AppendUint64(append(dst, 1), uint64(x))
-	case float64:
-		return binary.LittleEndian.AppendUint64(append(dst, 1), math.Float64bits(x))
-	case bool:
-		if x {
-			return append(dst, 1, 1)
-		}
-		return append(dst, 1, 0)
-	case string:
-		dst = binary.AppendUvarint(append(dst, 1), uint64(len(x)))
-		return append(dst, x...)
+func (w *groupWorker) addGroup(key ...uint64) {
+	if len(w.arena)+len(key) > cap(w.arena) {
+		w.arena = slices.Grow(w.arena, len(w.arena))
 	}
-	return dst
+	w.arena = append(w.arena, key...)
+	w.groups++
+	for _, a := range w.aggs {
+		a.grow(1)
+	}
+}
+
+func (w *groupWorker) key(g uint32) []uint64 {
+	return w.arena[int(g)*w.width : int(g+1)*w.width]
+}
+
+func resize[T any](s []T, n int) []T {
+	if cap(s) < n {
+		return make([]T, n)
+	}
+	return s[:n]
 }
