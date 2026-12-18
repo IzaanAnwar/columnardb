@@ -493,6 +493,10 @@ print((time.perf_counter() - start) * 1000)
 CONCURRENT_SQL = "SELECT count(*) FROM e WHERE event = 'view'"
 CONCURRENT_BATCHES = (1, 1000)
 CONCURRENT_SECS = 4
+# The commits per second every writer is offered in the throttled run: below
+# what each engine's slowest writer sustained unthrottled, so all of them
+# commit the same rows in the reader's window.
+CONCURRENT_RATE = 20
 CONCURRENT_DURABILITY = {
     "columnardb": "InsertBatch then Flush: a segment synced with F_FULLFSYNC, the only commit other processes see",
     "duckdb": "fsync_mode = FULL (F_FULLFSYNC)",
@@ -501,10 +505,11 @@ CONCURRENT_DURABILITY = {
 }
 
 # Every writer appends the same rows, batch rows per commit, prints "ready"
-# once it can commit, and finally the wall-clock time of every commit.
+# once it can commit, and finally the wall-clock time of every commit. With a
+# rate, commit c starts no earlier than c/rate seconds in, as in cdbbench.
 WRITER = """
 import datetime, json, sys, time
-kind, path, batch, secs = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+kind, path, batch, secs, rate = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
 base = datetime.datetime(2026, 2, 1)
 utc = datetime.timezone.utc
 def rows(k):
@@ -536,8 +541,11 @@ elif kind == "chdb":
         con.query("INSERT INTO e VALUES " + values)
 print("ready", flush=True)
 times, k = [], 0
-deadline = time.time() + secs
+start = time.time()
+deadline = start + secs
 while time.time() < deadline:
+    if rate:
+        time.sleep(max(0.0, start + len(times) / rate - time.time()))
     commit(rows(k))
     k += batch
     times.append(time.time())
@@ -578,10 +586,11 @@ def last_json(text):
     return json.loads(lines[-1]) if lines else None
 
 
-def read_during_writes(args, work, name, batch, source):
-    """One process commits batch rows at a time to a copy of the store while
-    a second process queries it. A writer that fails, or commits nothing
-    while the reader runs, makes the result a failure, never a timing."""
+def read_during_writes(args, work, name, batch, rate, source):
+    """One process commits batch rows at a time, at most rate commits per
+    second when rate is not 0, to a copy of the store while a second
+    process queries it. A writer that fails, or commits nothing while the
+    reader runs, makes the result a failure, never a timing."""
     here = os.path.dirname(os.path.abspath(__file__))
     d = os.path.join(work, "concurrent", name)
     remove(d)
@@ -595,10 +604,10 @@ def read_during_writes(args, work, name, batch, source):
         else:
             shutil.copyfile(source, store)
         if name == "columnardb":
-            writer = [args.cdbbench, "append", "-d", store, "-batch", str(batch), "-for", f"{CONCURRENT_SECS + 2}s"]
+            writer = [args.cdbbench, "append", "-d", store, "-batch", str(batch), "-for", f"{CONCURRENT_SECS + 2}s", "-rate", str(rate)]
             reader = [args.cdbbench, "reader", "-d", store, "-sql", CONCURRENT_SQL, "-for", f"{CONCURRENT_SECS}s"]
         else:
-            writer = [sys.executable, "-c", WRITER, name, store, str(batch), str(CONCURRENT_SECS + 2)]
+            writer = [sys.executable, "-c", WRITER, name, store, str(batch), str(CONCURRENT_SECS + 2), str(rate)]
             reader = [sys.executable, "-c", READER, name, d, str(CONCURRENT_SECS), here]
         w = subprocess.Popen(writer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if w.stdout.readline().strip() != "ready":
@@ -622,7 +631,7 @@ def read_during_writes(args, work, name, batch, source):
         remove(d)
 
 
-def concurrent(args, work, cdb_dir):
+def concurrent(args, work, cdb_dir, rate):
     """A second process reads while the first one writes, for every selected
     engine and batch size, on copies of the stores this run loaded; keys
     are "engine/batch"."""
@@ -630,8 +639,8 @@ def concurrent(args, work, cdb_dir):
     out = {}
     for name in [e for e in args.engines.split(",") if e in sources]:
         for batch in CONCURRENT_BATCHES:
-            print(f"concurrent: {name}, {batch} rows per commit", file=sys.stderr)
-            out[f"{name}/{batch}"] = read_during_writes(args, work, name, batch, sources[name])
+            print(f"concurrent: {name}, {batch} rows per commit, rate {rate or 'unthrottled'}", file=sys.stderr)
+            out[f"{name}/{batch}"] = read_during_writes(args, work, name, batch, rate, sources[name])
     return out
 
 
@@ -701,8 +710,10 @@ def main():
         results["engines"][name]["open_ms"] = cold_open(name, args, args.work, cdb_dir)
 
     if engines:
-        results["concurrent"] = concurrent(args, args.work, cdb_dir)
-        results.update(concurrent_sql=CONCURRENT_SQL, concurrent_secs=CONCURRENT_SECS, concurrent_batches=CONCURRENT_BATCHES, concurrent_durability=CONCURRENT_DURABILITY)
+        results["concurrent"] = concurrent(args, args.work, cdb_dir, 0)
+        results["concurrent_throttled"] = concurrent(args, args.work, cdb_dir, CONCURRENT_RATE)
+        results.update(concurrent_sql=CONCURRENT_SQL, concurrent_secs=CONCURRENT_SECS, concurrent_batches=CONCURRENT_BATCHES,
+                       concurrent_durability=CONCURRENT_DURABILITY, concurrent_rate=CONCURRENT_RATE)
 
     check_results(results["engines"])
     results["loadavg_after"] = os.getloadavg()

@@ -55,6 +55,7 @@ func main() {
 	sql := fs.String("sql", "", "query")
 	dur := fs.Duration("for", 5*time.Second, "how long the reader or writer runs")
 	batch := fs.Int("batch", 1000, "rows per commit for append")
+	rate := fs.Float64("rate", 0, "commits per second append offers; 0 commits as fast as it can")
 	_ = fs.Parse(os.Args[2:])
 	ctx := context.Background()
 	enc := json.NewEncoder(os.Stdout)
@@ -69,7 +70,7 @@ func main() {
 	case "reader":
 		err = runReader(ctx, enc, *dir, *sql, *dur)
 	case "append":
-		err = runAppend(enc, *dir, *batch, *dur)
+		err = runAppend(enc, *dir, *batch, *dur, *rate)
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -256,7 +257,9 @@ func runReader(ctx context.Context, enc *json.Encoder, dir, sql string, d time.D
 
 // runAppend flushes after every batch: a flush is the only commit a
 // read-only process sees. "ready" tells compare.py it may start a reader.
-func runAppend(enc *json.Encoder, dir string, batch int, d time.Duration) error {
+// With a rate, commit c starts no earlier than c/rate seconds in; a commit
+// that runs late is followed at once by the next, never skipped.
+func runAppend(enc *json.Encoder, dir string, batch int, d time.Duration, rate float64) error {
 	db, err := columnardb.Open(dir)
 	if err != nil {
 		return err
@@ -266,8 +269,12 @@ func runAppend(enc *json.Encoder, dir string, batch int, d time.Duration) error 
 	base := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
 	var commits []float64
 	k := 0
-	deadline := time.Now().Add(d)
-	for time.Now().Before(deadline) {
+	start := time.Now()
+	deadline := start.Add(d)
+	for c := 0; time.Now().Before(deadline); c++ {
+		if rate > 0 {
+			time.Sleep(time.Until(start.Add(time.Duration(float64(c) / rate * float64(time.Second)))))
+		}
 		b.Reset()
 		for i := range batch {
 			b.Column("ts").Time(base.Add(time.Duration(k+i) * time.Millisecond))

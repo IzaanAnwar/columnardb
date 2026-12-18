@@ -108,16 +108,28 @@ def concurrent_cell(c):
             f"{c['rows']:,} rows in the reader's {c['window_s']:.2f} s")
 
 
+def concurrent_rows(cells, batches, engines):
+    for batch in batches:
+        label = "1 row per commit" if batch == 1 else f"{batch:,} rows per commit"
+        print(f"| {label} | " + " | ".join(concurrent_cell(cells.get(f"{e}/{batch}")) for e in engines) + " |")
+
+
 def concurrent_table(r, engines):
     print(
         f"\nA second process runs `{r['concurrent_sql']}` for {r['concurrent_secs']} s while the first commits rows "
-        "to the same store, each commit as durable as the last row says.\n"
+        "to the same store, each commit as durable as the last row says. Unthrottled mixed workload: each writer "
+        "commits as fast as it can, so the engines' writers add different numbers of rows.\n"
     )
     header(engines)
-    for batch in r["concurrent_batches"]:
-        label = "1 row per commit" if batch == 1 else f"{batch:,} rows per commit"
-        print(f"| {label} | " + " | ".join(concurrent_cell(r["concurrent"].get(f"{e}/{batch}")) for e in engines) + " |")
+    concurrent_rows(r["concurrent"], r["concurrent_batches"], engines)
     print("| writer's commit | " + " | ".join(r["concurrent_durability"][e] for e in engines) + " |")
+    if "concurrent_throttled" in r:
+        print(
+            f"\nThrottled: the same test with every writer offered {r['concurrent_rate']} commits per second, the "
+            "same rows per commit for every engine.\n"
+        )
+        header(engines)
+        concurrent_rows(r["concurrent_throttled"], r["concurrent_batches"], engines)
 
 
 def notes(r, engines):
