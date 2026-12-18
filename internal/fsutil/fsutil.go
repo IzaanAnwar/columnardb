@@ -47,7 +47,7 @@ func syncDir(dir string, sync func(*os.File) error) (bool, error) {
 		if !isUnsupported(err) {
 			return false, fmt.Errorf("sync dir: %w", err)
 		}
-		return noDirSync, nil
+		return unsupportedCountsAsSynced, nil
 	}
 	return true, nil
 }
@@ -68,7 +68,7 @@ func WriteFileOrdered(path string, data []byte) error {
 	return err
 }
 
-func writeFile(path string, data []byte, syncDir func(string) (bool, error)) (bool, error) {
+func writeFile(path string, data []byte, syncParent func(string) (bool, error)) (bool, error) {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
@@ -93,7 +93,7 @@ func writeFile(path string, data []byte, syncDir func(string) (bool, error)) (bo
 		_ = os.Remove(name)
 		return false, fmt.Errorf("rename into place: %w", err)
 	}
-	synced, err := syncDir(dir)
+	synced, err := syncParent(dir)
 	if err != nil {
 		return false, fmt.Errorf("%w: %w", ErrUnsynced, err)
 	}

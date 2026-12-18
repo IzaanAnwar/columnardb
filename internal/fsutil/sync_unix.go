@@ -7,8 +7,9 @@ import (
 	"syscall"
 )
 
-// noDirSync is what an unsupported directory sync counts as.
-const noDirSync = false
+// unsupportedCountsAsSynced: an unsupported directory sync leaves nothing
+// safe to remove.
+const unsupportedCountsAsSynced = false
 
 func isUnsupported(err error) bool {
 	return errors.Is(err, syscall.EINVAL) || errors.Is(err, syscall.ENOTSUP)

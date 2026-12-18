@@ -116,9 +116,9 @@ func (db *DB) commitDeletes(snap *snapshot, tasks []blockTask, hits []bitset.Bit
 }
 
 // removeObsolete deletes files the manifest no longer names; recovery
-// deletes any it skips. On Unix a
-// file stays readable through existing mappings after removal, so queries
-// running on older snapshots are unaffected.
+// deletes any it skips. On Unix a file stays readable through existing
+// mappings after removal, so queries running on older snapshots are
+// unaffected.
 func (db *DB) removeObsolete(names []string) {
 	for _, n := range names {
 		_ = os.Remove(db.segmentPath(n))
