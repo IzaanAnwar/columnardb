@@ -17,15 +17,12 @@ import (
 )
 
 type measurement struct {
-	Engine  string  `json:"engine"`
-	Kind    string  `json:"kind"`
-	ID      string  `json:"id,omitempty"`
-	BestMS  float64 `json:"best_ms,omitempty"`
-	MedMS   float64 `json:"median_ms,omitempty"`
-	Rows    int     `json:"rows,omitempty"`
-	PerSec  float64 `json:"per_sec,omitempty"`
-	Error   string  `json:"error,omitempty"`
-	Comment string  `json:"comment,omitempty"`
+	Engine string  `json:"engine"`
+	Kind   string  `json:"kind"`
+	ID     string  `json:"id,omitempty"`
+	BestMS float64 `json:"best_ms,omitempty"`
+	Rows   int     `json:"rows,omitempty"`
+	PerSec float64 `json:"per_sec,omitempty"`
 }
 
 // queryResult carries a query's complete result, empty ones included, so
@@ -106,7 +103,6 @@ func readQueries(path string) ([]query, error) {
 
 func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
-// median averages the two middle samples of an even count.
 func median(times []time.Duration) time.Duration {
 	s := slices.Clone(times)
 	slices.Sort(s)

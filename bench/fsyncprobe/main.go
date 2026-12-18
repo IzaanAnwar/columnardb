@@ -1,8 +1,7 @@
 //go:build unix
 
 // Command fsyncprobe measures how many small appends per second survive
-// each kind of sync on the file system that holds the given path, the
-// ceiling for any engine that syncs once per commit.
+// each kind of sync on the file system that holds the given path.
 package main
 
 import (

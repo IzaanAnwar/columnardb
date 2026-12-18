@@ -70,11 +70,8 @@ def cpu_seconds():
 
 # Durability levels of the insert benchmark: what one committed insert
 # survives, and the sync that buys it.
-INSERT_LEVELS = {
-    "process": "survives a crash of the process, not a power loss: no sync per commit",
-    "fsync": "fsync(2) per commit; on macOS it does not force the drive's write cache",
-    "fullfsync": "F_FULLFSYNC per commit: survives a power loss on macOS",
-}
+# Durability levels, weakest first; report.py describes each.
+INSERT_LEVELS = ("process", "fsync", "fullfsync")
 INSERT_BASE = datetime.datetime(2026, 1, 1)
 
 
@@ -97,7 +94,6 @@ def dot_command_arg(s):
 
 
 def environment(args):
-    """Versions of everything that produced the numbers."""
     import chdb
     import duckdb
 
@@ -709,7 +705,6 @@ def concurrent(args, work, cdb_dir, rate):
 
 
 def sync_site(store, path):
-    """Names the step a logged sync belongs to, from the path it synced."""
     if path.startswith("wal log"):
         return "WAL file"
     if path.endswith(".seg"):

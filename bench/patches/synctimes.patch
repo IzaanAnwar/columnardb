@@ -25,7 +25,7 @@
  		_ = os.Remove(name)
 --- /dev/null
 +++ b/internal/fsutil/synctimes.go
-@@ -0,0 +1,37 @@
+@@ -0,0 +1,36 @@
 +package fsutil
 +
 +import (
@@ -35,7 +35,6 @@
 +	"time"
 +)
 +
-+// syncLog is the file named by COLUMNARDB_SYNC_LOG, or nil.
 +var syncLog = func() *os.File {
 +	p := os.Getenv("COLUMNARDB_SYNC_LOG")
 +	if p == "" {
