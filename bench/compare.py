@@ -116,47 +116,52 @@ def environment(args):
     }
 
 
-def work_relative(value, work):
-    """value with every path under the work directory written as <work>/...,
-    so recorded results name no machine's directories."""
-    if isinstance(value, dict):
-        return {k: work_relative(v, work) for k, v in value.items()}
-    if isinstance(value, (list, tuple)):
-        return [work_relative(v, work) for v in value]
-    if isinstance(value, str):
-        for prefix in sorted({os.path.abspath(work), os.path.realpath(work)}, key=len, reverse=True):
-            value = value.replace(prefix, "<work>")
-    return value
+def local_prefixes(work):
+    """The local directories a recorded string may name, longest first, each
+    with the placeholder that replaces it: the work directory, the Python
+    running the harness and the home directory."""
+    named = [(work, "<work>"), (sys.executable, "<python>"), (sys.prefix, "<python-prefix>"),
+             (sys.base_prefix, "<python-prefix>"), (os.path.expanduser("~"), "~")]
+    out = {}
+    for path, label in named:
+        for p in (os.path.abspath(path), os.path.realpath(path)):
+            if p != os.sep:
+                out.setdefault(p, label)
+    return sorted(out.items(), key=lambda kv: len(kv[0]), reverse=True)
 
 
-# What an engine's error says about the process that holds a lock: its
-# executable, PID and user. Only the fact that another process holds it is
-# kept, as is the error's class and message.
-HOLDER = re.compile(r"\bheld in /\S.*? \(PID \d+\)(?: by user \S+?)?(?=[.;,]?(?:\s|$))")
-PID = re.compile(r"\s*\(PID \d+\)")
-USER = re.compile(r"\s*by user \S+?(?=[.;,]?(?:\s|$))")
-LOCAL_PATH = re.compile(r"(?<![\w<>])/(?:Users|Library|private|var|opt|home|tmp|System|Applications)/\S*")
+def replace_prefixes(text, prefixes):
+    for path, label in prefixes:
+        text = text.replace(path, label)
+    return text
 
 
-def clean_error(text):
-    """An error message with what it says about other processes and local
-    directories removed: run after work_relative, so <work> paths stay."""
-    text = HOLDER.sub("held by another process", text)
-    text = PID.sub("", text)
-    text = USER.sub("", text)
-    return LOCAL_PATH.sub("<path>", text)
+# DuckDB names the executable, PID and user of the process holding a lock it
+# could not take; only the fact that another process holds it is kept.
+LOCK_HOLDER = re.compile(r"Conflicting lock is held in .+? \(PID \d+\)(?: by user \S+?(?=\.?(?:\s|$)))?")
+
+
+def clean_error(text, prefixes):
+    """An error message with local directories replaced by placeholders and
+    DuckDB's lock holder reduced to "another process"."""
+    return LOCK_HOLDER.sub("Conflicting lock is held by another process", replace_prefixes(text, prefixes))
 
 
 def recordable(results, work):
-    """results as they are written: paths under the work directory as
-    <work>/..., and every error message cleaned."""
-    def clean(value):
+    """results as they are written: local directories replaced by
+    placeholders in every string, and every error message cleaned."""
+    prefixes = local_prefixes(work)
+
+    def clean(value, key=None):
         if isinstance(value, dict):
-            return {k: clean_error(v) if k == "error" and isinstance(v, str) else clean(v) for k, v in value.items()}
-        if isinstance(value, list):
+            return {k: clean(v, k) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
             return [clean(v) for v in value]
+        if isinstance(value, str):
+            return clean_error(value, prefixes) if key == "error" else replace_prefixes(value, prefixes)
         return value
-    return clean(work_relative(results, work))
+
+    return clean(results)
 
 
 def remove(*paths):
