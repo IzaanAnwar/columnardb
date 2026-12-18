@@ -3,6 +3,7 @@ package columnardb
 import (
 	"math"
 	"math/bits"
+	"sync"
 
 	"github.com/IzaanAnwar/columnardb/internal/format"
 )
@@ -10,13 +11,14 @@ import (
 // selectedRows lists the rows of a block of n rows that sel selects (nil
 // selects all of them).
 func selectedRows(sel []uint64, n int, dst []int32) []int32 {
-	dst = dst[:0]
 	if sel == nil {
-		for i := range n {
-			dst = append(dst, int32(i))
+		dst = resize(dst, n)
+		for i := range dst {
+			dst[i] = int32(i)
 		}
 		return dst
 	}
+	dst = dst[:0]
 	for wi, w := range sel {
 		base := int32(wi << 6)
 		for w != 0 {
@@ -49,6 +51,12 @@ func gatherOffsets(cv format.ChunkView, rows []int32, dst []uint64) {
 
 func gatherWidth[T format.Unsigned](d []T, rows []int32, dst []uint64) {
 	dst = dst[:len(rows)]
+	if contiguous(rows) {
+		for i, x := range d[rows[0]:][:len(rows)] {
+			dst[i] = uint64(x)
+		}
+		return
+	}
 	for i, r := range rows {
 		dst[i] = uint64(d[r])
 	}
@@ -100,3 +108,18 @@ func keepValid(valid []uint64, rows []int32, gids []uint32, dstRows []int32, dst
 	}
 	return dstRows, dstGids
 }
+
+// contiguous reports whether rows, which ascend, are one unbroken run.
+func contiguous(rows []int32) bool {
+	return len(rows) > 0 && int(rows[len(rows)-1]-rows[0]) == len(rows)-1
+}
+
+// ascendingRows lists the rows of a default-sized block, shared read-only
+// by every scan of a whole block.
+var ascendingRows = sync.OnceValue(func() []int32 {
+	rows := make([]int32, format.DefaultBlockRows)
+	for i := range rows {
+		rows[i] = int32(i)
+	}
+	return rows
+})
