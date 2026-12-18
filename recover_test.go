@@ -11,13 +11,17 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
-// crash abandons a DB the way a killed process would: no flush, no close
-// of the log, the lock released by the kernel.
+// crash abandons a DB the way a killed process would: no flush, and the
+// kernel releasing its lock and files. Windows would otherwise refuse to
+// remove a log the abandoned DB still holds.
 func crash(t *testing.T, db *DB) {
 	t.Helper()
 	db.mu.Lock()
 	db.isClosed = true
 	db.releaseSegments()
+	if db.log != nil {
+		_ = db.log.Close()
+	}
 	_ = db.lock.Unlock()
 	db.mu.Unlock()
 }

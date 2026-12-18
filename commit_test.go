@@ -97,7 +97,9 @@ func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
 			if m, _, err := manifest.Load(dir); err != nil || len(m.Segments) != 1 {
 				t.Fatalf("manifest after the failure: %v (%v), want the new segment published", m.Segments, err)
 			}
-			crash(t, db)
+			if err := db.Close(); !errors.Is(err, flushErr) {
+				t.Fatalf("close of the broken writer: %v, want the commit's error %v", err, flushErr)
+			}
 			db, err = Open(dir)
 			if err != nil {
 				t.Fatalf("reopen after a failed commit: %v", err)
