@@ -9,24 +9,24 @@ import (
 // not define it.
 const fBarrierFsync = 85
 
-// barrier issues F_BARRIERFSYNC: an fsync(2) followed by an I/O barrier,
-// without the drive cache flush of F_FULLFSYNC. If the call fails it falls
-// back to the full sync.
+// barrier issues F_BARRIERFSYNC on APFS: an fsync(2) followed by an I/O
+// barrier, without the drive cache flush of F_FULLFSYNC. Anywhere else, or
+// if the call fails, it is a full sync: HFS can drop a failed barrier and
+// still report success.
 func barrier(f *os.File) error {
-	rc, err := f.SyscallConn()
-	if err != nil {
-		return f.Sync()
+	if typ, err := FSType(f); err != nil || typ != "apfs" {
+		return Full(f)
 	}
 	var errno syscall.Errno
-	if err := rc.Control(func(fd uintptr) {
+	if err := withFd(f, func(fd int) error {
 		for {
-			_, _, errno = syscall.Syscall(syscall.SYS_FCNTL, fd, fBarrierFsync, 0)
+			_, _, errno = syscall.Syscall(syscall.SYS_FCNTL, uintptr(fd), fBarrierFsync, 0)
 			if errno != syscall.EINTR {
-				return
+				return nil
 			}
 		}
 	}); err != nil || errno != 0 {
-		return f.Sync()
+		return Full(f)
 	}
 	return nil
 }
