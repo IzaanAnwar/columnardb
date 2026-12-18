@@ -104,7 +104,8 @@ def concurrent_cell(c):
         return "not run"
     if c.get("error"):
         return "fails: " + " ".join(c["error"].split())[:100].replace("|", "/")
-    return f"{c['queries']:,} queries, median {c['median_ms']:.2f} ms, while {c['commits']:,} commits added {c['rows']:,} rows"
+    return (f"{c['queries']:,} queries, median {c['median_ms']:.2f} ms, while {c['commits']:,} commits added "
+            f"{c['rows']:,} rows in the reader's {c['window_s']:.2f} s")
 
 
 def concurrent_table(r, engines):

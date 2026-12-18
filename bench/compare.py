@@ -616,7 +616,8 @@ def read_during_writes(args, work, name, batch, source):
         commits = [t for t in last_json(out)["commit_times"] if m["start"] <= t <= m["end"]]
         if not commits:
             return {"error": "the writer committed nothing while the reader ran"}
-        return {"queries": m["queries"], "median_ms": m["median_ms"], "commits": len(commits), "rows": len(commits) * batch}
+        return {"queries": m["queries"], "median_ms": m["median_ms"], "commits": len(commits), "rows": len(commits) * batch,
+                "window_s": m["end"] - m["start"]}
     finally:
         remove(d)
 
