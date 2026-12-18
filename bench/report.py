@@ -129,8 +129,9 @@ def notes(r, engines):
         "around) and continues in that order. Each load starts from an empty store, removed before its timer starts. "
         "SQLite's load is .import plus the two UPDATEs that turn empty amounts into NULL and booleans into integers, "
         "without VACUUM; chDB's includes OPTIMIZE TABLE FINAL. Sizes are allocated blocks of every file the engine "
-        "needs to reopen the table: columnardb's directory, DuckDB's and SQLite's database files with their WALs, and "
-        "chDB's active parts of the table (system.parts, active = 1). Open + first query starts a new process that "
+        "needs to reopen the table: every file in columnardb's directory; DuckDB's and SQLite's database files with "
+        "their WALs; chDB's table metadata file, the files in the table's data directory and its active parts "
+        "(system.parts, active = 1), with inactive parts left by the merge reported apart and excluded. Open + first query starts a new process that "
         "opens the store and runs Q3; the OS file cache is warm from the earlier queries."
     )
     env = r["environment"]

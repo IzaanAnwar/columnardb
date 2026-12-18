@@ -299,13 +299,21 @@ class ChDB:
         return self.path
 
     def store_bytes(self):
-        """Only the table's active parts: inactive parts left behind by the
-        merge are excluded and reported apart."""
+        """Every file chDB reads to reopen the table: its metadata file, the
+        files directly in its data directory and its active parts. Inactive
+        parts left behind by the merge are excluded and reported apart."""
+        # system.tables leaves metadata_path empty for chDB's default
+        # database, so the table's .sql file is found where it is linked.
+        metadata = os.path.realpath(os.path.join(self.path, "metadata", "default", "e.sql"))
+        if not os.path.isfile(metadata):
+            raise FileNotFoundError(f"chDB table metadata not at {metadata}")
         s = self.connect()
+        (data_dirs,), = self.query(s, "SELECT data_paths FROM system.tables WHERE database = currentDatabase() AND name = 'e'")
         parts = self.query(s, "SELECT path, active FROM system.parts WHERE database = currentDatabase() AND table = 'e'")
         s.close()
+        table_files = [os.path.join(d, f) for d in data_dirs for f in os.listdir(d) if os.path.isfile(os.path.join(d, f))]
         return {
-            "bytes": allocated(*(p for p, active in parts if active)),
+            "bytes": allocated(metadata, *table_files, *(p for p, active in parts if active)),
             "inactive_bytes": allocated(*(p for p, active in parts if not active)),
         }
 

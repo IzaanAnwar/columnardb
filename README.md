@@ -285,7 +285,7 @@ writer appends the same nine-column rows.
   - Loads run in 5 rounds. Round i starts with the i-th engine of columnardb, duckdb, chdb, sqlite, wrapping around, and continues in that order.
   - Each load starts from an empty store, removed before its timer starts.
   - Load CPU time is the user and system time of the loading process.
-- **Sizes** are allocated blocks of every file the engine needs to reopen the table: columnardb's directory, DuckDB's and SQLite's database files with their WALs, and chDB's active parts of the table (`system.parts`, `active = 1`). Inactive parts left by the merge are reported apart and excluded.
+- **Sizes** are allocated blocks of every file the engine needs to reopen the table: every file in columnardb's directory; DuckDB's and SQLite's database files with their WALs; chDB's table metadata file (`metadata/default/e.sql`), the files in the table's data directory (`format_version.txt`) and its active parts (`system.parts`, `active = 1`). Inactive parts left by the merge are reported apart and excluded.
 - **Open + first query** starts a new process that opens the store and runs Q3, best of 5. The OS file cache is warm from the earlier queries.
 - **Inserts.**
   - Rows per engine: 100,000 without a sync, 3,000 with one; chDB is capped at 2,000.
