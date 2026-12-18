@@ -2,8 +2,14 @@ package format
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"math/rand/v2"
+	"runtime"
 	"testing"
+
+	"github.com/IzaanAnwar/columnardb/internal/schema"
+	"github.com/IzaanAnwar/columnardb/internal/vector"
 )
 
 // Encoding columns concurrently must not change a single byte of the file:
@@ -27,15 +33,42 @@ func TestWrite_ParallelMatchesSequential(t *testing.T) {
 			vecs := generate(rand.New(rand.NewPCG(1, 2)), tt.cfg)
 			opts := WriteOptions{BlockRows: 1024}
 			var seq, par bytes.Buffer
-			if _, _, err := write(&seq, allTypes, vecs, opts, false); err != nil {
+			if _, _, err := write(&seq, allTypes, vecs, opts, 1); err != nil {
 				t.Fatal(err)
 			}
-			if _, _, err := write(&par, allTypes, vecs, opts, true); err != nil {
+			if _, _, err := write(&par, allTypes, vecs, opts, 3); err != nil {
 				t.Fatal(err)
 			}
 			if !bytes.Equal(seq.Bytes(), par.Bytes()) {
 				t.Fatalf("parallel encoding wrote %d bytes that differ from the sequential %d", par.Len(), seq.Len())
 			}
 		})
+	}
+}
+
+// With one worker, columns stream through the writer as they always did
+// instead of being buffered whole. Not parallel: it sets GOMAXPROCS.
+func TestWrite_OneWorkerStreams(t *testing.T) {
+	const cols, rows = 32, 64 * 1024
+	specs := make([]ColumnSpec, cols)
+	vecs := make([]*vector.Vector, cols)
+	rng := rand.New(rand.NewPCG(5, 6))
+	for c := range specs {
+		specs[c] = ColumnSpec{Name: fmt.Sprintf("f%d", c), Type: schema.TypeFloat64}
+		vecs[c] = vector.New(schema.TypeFloat64, rows)
+		for range rows {
+			vecs[c].AppendFloat(rng.Float64())
+		}
+	}
+	defer runtime.GOMAXPROCS(runtime.GOMAXPROCS(1))
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+	_, size, err := Write(io.Discard, specs, vecs, WriteOptions{})
+	runtime.ReadMemStats(&after)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > uint64(size)/4 {
+		t.Fatalf("writing a %d-byte segment allocated %d bytes", size, allocated)
 	}
 }

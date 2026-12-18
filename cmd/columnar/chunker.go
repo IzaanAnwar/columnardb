@@ -29,6 +29,7 @@ type chunker struct {
 	scan    recordScanner
 	pending []byte
 	isEOF   bool
+	readErr error
 	line    int
 	estSize int
 	free    chan []byte
@@ -39,7 +40,9 @@ func newChunker(r io.Reader, scan recordScanner, buffers int) *chunker {
 }
 
 // next returns the next chunk of up to want records, or io.EOF. The chunk's
-// data belongs to the caller until it hands it back with release.
+// data belongs to the caller until it hands it back with release. After a
+// read error, the complete records read before it come first, then the
+// error.
 func (c *chunker) next(want int) (chunk, error) {
 	for {
 		end, n := c.scan(c.pending, want, c.isEOF)
@@ -49,9 +52,13 @@ func (c *chunker) next(want int) (chunk, error) {
 			}
 			return c.cut(end, n), nil
 		}
-		if err := c.fill(); err != nil {
-			return chunk{}, err
+		if c.readErr != nil {
+			if n > 0 {
+				return c.cut(end, n), nil
+			}
+			return chunk{}, c.readErr
 		}
+		c.readErr = c.fill()
 	}
 }
 
@@ -65,7 +72,7 @@ func (c *chunker) cut(end, rows int) chunk {
 	return out
 }
 
-// fill reads about one more chunk's worth of input, doubling the target
+// fill reads up to about one more chunk's worth of input, doubling the target
 // when the pending bytes already hold that much without a full chunk.
 func (c *chunker) fill() error {
 	want := max(len(c.pending)+c.estSize/4, c.estSize)
@@ -77,9 +84,11 @@ func (c *chunker) fill() error {
 		copy(grown, c.pending)
 		c.pending = grown
 	}
-	n, err := io.ReadFull(c.r, c.pending[len(c.pending):want])
+	// One Read, not ReadFull: a pipe's records are cut as they arrive
+	// instead of waiting for a buffer's worth.
+	n, err := c.r.Read(c.pending[len(c.pending):want])
 	c.pending = c.pending[:len(c.pending)+n]
-	if errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) {
+	if errors.Is(err, io.EOF) {
 		c.isEOF = true
 		return nil
 	}

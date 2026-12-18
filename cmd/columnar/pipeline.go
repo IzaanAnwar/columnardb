@@ -38,12 +38,22 @@ func forEachChunk[R any](ctx context.Context, c *chunker, limit int, work func(c
 	var wg sync.WaitGroup
 	for range workers {
 		wg.Go(func() {
-			for job := range jobs {
-				job()
+			for {
+				select {
+				case job, ok := <-jobs:
+					if !ok {
+						return
+					}
+					job()
+				case <-ctx.Done():
+					return
+				}
 			}
 		})
 	}
-	wg.Go(func() {
+	// The splitter is not waited for: it may be blocked reading input that
+	// only closing the source ends, which the caller does after we return.
+	go func() {
 		defer close(order)
 		defer close(jobs)
 		split(ctx, c, limit, inflight, func(ch chunk, err error) bool {
@@ -70,7 +80,7 @@ func forEachChunk[R any](ctx context.Context, c *chunker, limit int, work func(c
 				return false
 			}
 		})
-	})
+	}()
 	err := drain(ctx, order, inflight, consume)
 	cancel()
 	wg.Wait()
@@ -102,7 +112,17 @@ func split(ctx context.Context, c *chunker, limit int, inflight chan struct{}, e
 }
 
 func drain[R any](ctx context.Context, order <-chan *result[R], inflight <-chan struct{}, consume func(R) error) error {
-	for r := range order {
+	for {
+		var r *result[R]
+		select {
+		case next, ok := <-order:
+			if !ok {
+				return ctx.Err()
+			}
+			r = next
+		case <-ctx.Done():
+			return ctx.Err()
+		}
 		select {
 		case <-r.done:
 		case <-ctx.Done():
@@ -116,5 +136,4 @@ func drain[R any](ctx context.Context, order <-chan *result[R], inflight <-chan 
 			return err
 		}
 	}
-	return ctx.Err()
 }

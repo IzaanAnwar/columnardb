@@ -8,7 +8,6 @@ import (
 	"hash/crc32"
 	"io"
 	"runtime"
-	"sync"
 
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/vector"
@@ -73,14 +72,14 @@ const parallelRows = 8192
 // Write encodes vecs as one segment into w and returns its footer and size.
 // Every vector must hold the same number of values.
 func Write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions) (*Footer, int64, error) {
-	rows := 0
-	if len(vecs) > 0 {
-		rows = vecs[0].N
+	workers := 1
+	if len(vecs) > 0 && vecs[0].N >= parallelRows {
+		workers = runtime.GOMAXPROCS(0)
 	}
-	return write(w, cols, vecs, opts, rows >= parallelRows)
+	return write(w, cols, vecs, opts, workers)
 }
 
-func write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions, parallel bool) (*Footer, int64, error) {
+func write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions, workers int) (*Footer, int64, error) {
 	if len(cols) != len(vecs) {
 		return nil, 0, fmt.Errorf("format: %d columns but %d vectors", len(cols), len(vecs))
 	}
@@ -107,8 +106,8 @@ func write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOpti
 	rw := &regionWriter{w: bw}
 	rw.raw(headerMagic[:])
 	f := &Footer{Version: FormatVersion, Rows: uint64(rows), BlockRows: uint32(opts.BlockRows), SortedBy: opts.SortedBy}
-	if parallel {
-		f.Columns = encodeColumnsParallel(rw, cols, vecs, f)
+	if workers > 1 && len(cols) > 1 {
+		f.Columns = encodeColumnsParallel(rw, cols, vecs, f, workers)
 	} else {
 		f.Columns = make([]Column, len(cols))
 		for i := range cols {
@@ -147,30 +146,42 @@ func Marshal(cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions) ([]byt
 // and moves every column's regions to where its buffer landed. Regions are
 // padded to regionAlign and every buffer starts at an aligned offset, so
 // the output is byte for byte what encoding one column after another
-// writes.
-func encodeColumnsParallel(rw *regionWriter, cols []ColumnSpec, vecs []*vector.Vector, f *Footer) []Column {
-	out := make([]Column, len(cols))
-	bufs := make([]bytes.Buffer, len(cols))
-	errs := make([]error, len(cols))
-	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
-	var wg sync.WaitGroup
-	for i := range cols {
-		sem <- struct{}{}
-		wg.Go(func() {
-			defer func() { <-sem }()
-			crw := &regionWriter{w: &bufs[i]}
-			out[i] = encodeColumn(crw, cols[i], vecs[i], f)
-			errs[i] = crw.err
-		})
+// writes. At most workers columns are encoded or waiting to be written at
+// a time, which bounds the memory held in buffers.
+func encodeColumnsParallel(rw *regionWriter, cols []ColumnSpec, vecs []*vector.Vector, f *Footer, workers int) []Column {
+	type encoded struct {
+		buf  bytes.Buffer
+		err  error
+		done chan struct{}
 	}
-	wg.Wait()
-	for i := range out {
-		if errs[i] != nil {
-			rw.fail(errs[i])
-			return out
+	out := make([]Column, len(cols))
+	enc := make([]encoded, len(cols))
+	for i := range enc {
+		enc[i].done = make(chan struct{})
+	}
+	slots := make(chan struct{}, workers)
+	go func() {
+		for i := range cols {
+			slots <- struct{}{}
+			go func() {
+				defer close(enc[i].done)
+				crw := &regionWriter{w: &enc[i].buf}
+				out[i] = encodeColumn(crw, cols[i], vecs[i], f)
+				enc[i].err = crw.err
+			}()
 		}
-		out[i].relocate(rw.off)
-		rw.raw(bufs[i].Bytes())
+	}()
+	for i := range enc {
+		<-enc[i].done
+		if enc[i].err != nil {
+			rw.fail(enc[i].err)
+		}
+		if rw.err == nil {
+			out[i].relocate(rw.off)
+			rw.raw(enc[i].buf.Bytes())
+		}
+		enc[i].buf = bytes.Buffer{}
+		<-slots
 	}
 	return out
 }

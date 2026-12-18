@@ -218,7 +218,7 @@ func TestImport_Errors(t *testing.T) {
 			name:    "bad quoting",
 			first:   "n,s\n1,a\n",
 			second:  "n,s\n2,b\"c\n",
-			wantErr: `second.csv: line 2: bare " in a field that is not quoted`,
+			wantErr: `second.csv: line 2, column 4: bare " in a field that is not quoted`,
 		},
 		{
 			name:    "sort-by on an existing datastore",

@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 )
 
@@ -26,13 +27,7 @@ type csvParser struct {
 // the offset after it. Blank lines are skipped; ok is false when only
 // blank lines remain.
 func (p *csvParser) record(s string, pos int) (next int, ok bool, err error) {
-	for pos < len(s) && (s[pos] == '\n' || s[pos] == '\r' && pos+1 < len(s) && s[pos+1] == '\n') {
-		if s[pos] == '\r' {
-			pos++
-		}
-		pos++
-		p.line++
-	}
+	pos = p.skipBlankLines(s, pos)
 	if pos == len(s) {
 		return pos, false, nil
 	}
@@ -60,6 +55,25 @@ func (p *csvParser) record(s string, pos int) (next int, ok bool, err error) {
 	}
 }
 
+// skipBlankLines steps over empty lines, and over a lone CR ending the
+// input, which encoding/csv drops too.
+func (p *csvParser) skipBlankLines(s string, pos int) int {
+	for pos < len(s) {
+		switch {
+		case s[pos] == '\n':
+			pos++
+		case s[pos] == '\r' && pos+1 == len(s):
+			return len(s)
+		case s[pos] == '\r' && s[pos+1] == '\n':
+			pos += 2
+		default:
+			return pos
+		}
+		p.line++
+	}
+	return pos
+}
+
 // unquoted returns the field at s[pos:] and the offset of the delimiter
 // or line end after it.
 func (p *csvParser) unquoted(s string, pos int) (string, int, error) {
@@ -70,7 +84,7 @@ func (p *csvParser) unquoted(s string, pos int) (string, int, error) {
 			break
 		}
 		if c == '"' && !p.lenient {
-			return "", 0, errBareQuote
+			return "", 0, p.errorAt(s, pos, i, errBareQuote)
 		}
 	}
 	f := s[pos:i]
@@ -88,7 +102,7 @@ func (p *csvParser) quoted(s string, pos int) (string, int, error) {
 		q := strings.IndexByte(s[i:], '"')
 		if q < 0 {
 			if !p.lenient {
-				return "", 0, errQuote
+				return "", 0, p.errorAt(s, pos, len(s), errQuote)
 			}
 			p.line += strings.Count(s[pos:], "\n")
 			return p.unescape(s[pos:], escaped), len(s), nil
@@ -107,7 +121,7 @@ func (p *csvParser) quoted(s string, pos int) (string, int, error) {
 			i = end
 			continue
 		default:
-			return "", 0, errQuote
+			return "", 0, p.errorAt(s, pos, q, errQuote)
 		}
 		p.line += strings.Count(s[pos:q], "\n")
 		return p.unescape(s[pos:q], escaped), end, nil
@@ -124,4 +138,31 @@ func (p *csvParser) unescape(f string, escaped bool) string {
 		f = strings.ReplaceAll(f, "\r\n", "\n")
 	}
 	return f
+}
+
+// parseError places malformed input at its line and column, which can be
+// past the line its record starts on when quoted fields span lines.
+type parseError struct {
+	start, line, column int
+	err                 error
+}
+
+func (e *parseError) Error() string {
+	if e.line == e.start {
+		return fmt.Sprintf("line %d, column %d: %v", e.line, e.column, e.err)
+	}
+	return fmt.Sprintf("line %d, column %d (record from line %d): %v", e.line, e.column, e.start, e.err)
+}
+
+func (e *parseError) Unwrap() error { return e.err }
+
+// errorAt reports err at offset at of s; from is an offset of the same
+// record at or before it that lies on line p.line.
+func (p *csvParser) errorAt(s string, from, at int, err error) error {
+	return &parseError{
+		start:  p.start,
+		line:   p.line + strings.Count(s[from:at], "\n"),
+		column: at - strings.LastIndexByte(s[:at], '\n'),
+		err:    err,
+	}
 }

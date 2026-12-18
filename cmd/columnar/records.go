@@ -63,7 +63,7 @@ func (it *csvIter) line() int { return it.p.start }
 func (it *csvIter) next() ([]cell, bool, error) {
 	next, ok, err := it.p.record(it.text, it.pos)
 	if err != nil {
-		return nil, false, fmt.Errorf("line %d: %w", it.p.start, err)
+		return nil, false, err
 	}
 	if !ok {
 		return nil, false, nil
@@ -91,7 +91,7 @@ func readHeader(c *chunker, comma byte) ([]string, error) {
 	p := csvParser{comma: comma, lenient: comma != ',', line: 1}
 	_, ok, err := p.record(string(ch.data), 0)
 	if err != nil {
-		return nil, fmt.Errorf("line %d: %w", p.start, err)
+		return nil, err
 	}
 	if !ok {
 		return nil, fmt.Errorf("the input is empty")

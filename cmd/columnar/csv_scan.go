@@ -13,12 +13,14 @@ import "bytes"
 func csvScanner(comma byte) recordScanner {
 	return func(buf []byte, want int, atEOF bool) (end, records int) {
 		start, pos := 0, 0
-		quote := nextIndex(buf, 0, '"')
+		quote, nl := nextIndex(buf, 0, '"'), -1
 		for records < want {
 			if quote < pos {
 				quote = nextIndex(buf, pos, '"')
 			}
-			nl := nextIndex(buf, pos, '\n')
+			if nl < pos {
+				nl = nextIndex(buf, pos, '\n')
+			}
 			if nl < quote {
 				if !isEmptyLine(buf[start:nl]) {
 					records++
@@ -73,8 +75,16 @@ func skipQuoted(buf []byte, i int, comma byte, atEOF bool) (int, bool) {
 		switch buf[q+1] {
 		case '"':
 			i = q + 2
-		case comma, '\n', '\r':
+		case comma, '\n':
 			return q + 1, true
+		case '\r':
+			if q+2 == len(buf) {
+				return q + 1, atEOF
+			}
+			if buf[q+2] == '\n' {
+				return q + 1, true
+			}
+			i = q + 1
 		default:
 			i = q + 1
 		}

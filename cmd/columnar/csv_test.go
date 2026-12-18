@@ -6,10 +6,12 @@ import (
 	"errors"
 	"io"
 	"math/rand/v2"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 )
 
 // splitCSV cuts input into chunks of want records, reading through r, and
@@ -83,6 +85,8 @@ func TestCSVParser_MatchesEncodingCSV(t *testing.T) {
 		{"tsv stray quotes", "a\"b\tc\n\"a\"b\"\td\n", '\t'},
 		{"tsv quoted tab", "\"a\tb\"\tc\n", '\t'},
 		{"tsv unterminated", "\"abc\td\n", '\t'},
+		{"tsv cr after quote", "\"a\"\rb\nc\"\n7\n", '\t'},
+		{"lone cr at eof", "n\n1\n\r", ','},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -143,5 +147,37 @@ func TestCSVParser_RandomRoundTrip(t *testing.T) {
 				t.Fatalf("comma %q, chunks of %d: records differ from encoding/csv", comma, chunkRows)
 			}
 		}
+	}
+}
+
+// A bad quote on a later line of a multi-line record is reported where it
+// is, as encoding/csv does, not only where the record starts.
+func TestImport_QuoteErrorPosition(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	_, err := runCLI(t, "", "import", filepath.Join(tmp, "db"), writeFile(t, tmp, "in.csv", "a,b\n\"one\ntwo\"oops,3\n"))
+	want := `in.csv: line 3, column 4 (record from line 2): extraneous or missing " in a quoted field`
+	if err == nil || !strings.HasSuffix(err.Error(), want) {
+		t.Fatalf("got error %v, want one ending %q", err, want)
+	}
+}
+
+// Many short quoted fields ahead of one long field on the same line must
+// not search the long field for a newline once per short field.
+func TestCSVScanner_WideQuotedLineIsLinear(t *testing.T) {
+	t.Parallel()
+	var b strings.Builder
+	for range 8192 {
+		b.WriteString(`"x",`)
+	}
+	b.WriteString(`"` + strings.Repeat("y", 2<<20) + "\"\n")
+	buf := []byte(b.String())
+	start := time.Now()
+	end, n := csvScanner(',')(buf, 1, false)
+	if end != len(buf) || n != 1 {
+		t.Fatalf("got end %d and %d records, want %d and 1", end, n, len(buf))
+	}
+	if d := time.Since(start); d > 100*time.Millisecond {
+		t.Fatalf("scanning one %d-byte line took %s", len(buf), d)
 	}
 }
