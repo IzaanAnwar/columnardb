@@ -116,6 +116,19 @@ def environment(args):
     }
 
 
+def work_relative(value, work):
+    """value with every path under the work directory written as <work>/...,
+    so recorded results name no machine's directories."""
+    if isinstance(value, dict):
+        return {k: work_relative(v, work) for k, v in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [work_relative(v, work) for v in value]
+    if isinstance(value, str):
+        for prefix in sorted({os.path.abspath(work), os.path.realpath(work)}, key=len, reverse=True):
+            value = value.replace(prefix, "<work>")
+    return value
+
+
 def remove(*paths):
     for p in paths:
         if os.path.isdir(p):
@@ -570,7 +583,7 @@ try:
         e.query(con, compare.CONCURRENT_SQL)
         times.append((time.perf_counter() - s) * 1000)
 except Exception as ex:
-    print(json.dumps({"error": str(ex).splitlines()[0][:160]}))
+    print(json.dumps({"error": str(ex).splitlines()[0]}))
     sys.exit(0)
 print(json.dumps({"queries": len(times), "median_ms": statistics.median(times), "start": start, "end": time.time()}))
 """
@@ -580,7 +593,7 @@ STORE_FILES = {"columnardb": "cdb", "duckdb": "duck.db", "chdb": "chdb", "sqlite
 
 def last_line(text):
     lines = text.strip().splitlines()
-    return lines[-1][:160] if lines else ""
+    return lines[-1] if lines else ""
 
 
 def last_json(text):
@@ -779,7 +792,7 @@ def main():
 
     check_results(results["engines"])
     results["loadavg_after"] = os.getloadavg()
-    json.dump(results, open(args.out, "w"), indent=1, default=str)
+    json.dump(work_relative(results, args.work), open(args.out, "w"), indent=1, default=str)
     print(f"wrote {args.out}", file=sys.stderr)
 
 
