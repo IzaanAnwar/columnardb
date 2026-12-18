@@ -13,12 +13,12 @@ type shortFile struct {
 	isArmed bool
 }
 
-func (s *shortFile) Write(b []byte) (int, error) {
+func (s *shortFile) WriteAt(b []byte, off int64) (int, error) {
 	if !s.isArmed {
-		return s.File.Write(b)
+		return s.File.WriteAt(b, off)
 	}
 	s.isArmed = false
-	n, _ := s.File.Write(b[:len(b)/2])
+	n, _ := s.File.WriteAt(b[:len(b)/2], off)
 	return n, errors.New("no space left on device")
 }
 
