@@ -1,7 +1,12 @@
 #!/bin/sh
 # Measures where columnardb's load time goes: bench/loadcost.sh [rows] [workdir]
-# Uses the venv and CSV that bench/run.sh leaves in the work directory.
+# Uses the venv and CSV that bench/run.sh leaves in the work directory; macOS
+# only, like bench/run.sh.
 set -eu
+if [ "$(uname -s)" != Darwin ]; then
+	echo "bench runs on macOS only: its durability levels are macOS's (F_FULLFSYNC, and fsync(2) that does not flush the drive cache) and it reads the CPU with sysctl" >&2
+	exit 1
+fi
 rows=${1:-5000000}
 work=${2:-${TMPDIR:-/tmp}/columnardb-bench}
 here=$(cd "$(dirname "$0")" && pwd)

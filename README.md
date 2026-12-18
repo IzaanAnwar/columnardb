@@ -182,7 +182,10 @@ true) and `path` (5,000 distinct). The generator is deterministic:
 
 **Reproduce.** From the tree above, run
 `BENCH_ARGS="--reps 15" sh bench/run.sh 5000000 <workdir>`, then
-`sh bench/loadcost.sh 5000000 <workdir>`. They need Go, sqlite3 and
+`sh bench/loadcost.sh 5000000 <workdir>`. Both run on macOS only and
+refuse any other system. The durability levels they compare are macOS's:
+F_FULLFSYNC, which Go's `File.Sync` issues there, and fsync(2), which
+there does not flush the drive's cache. They need Go, sqlite3 and
 Python 3.12 or newer (the pinned NumPy 2.5.5 requires 3.12). They install
 the pinned packages into a virtualenv in the work directory. These runs
 used Python 3.13.7 on macOS 27.2.1.

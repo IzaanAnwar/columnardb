@@ -1,9 +1,16 @@
 #!/bin/sh
 # Reproduces the README benchmark: bench/run.sh [rows] [workdir]
+# macOS only: the durability levels it compares are macOS's (F_FULLFSYNC,
+# which Go's File.Sync issues there, and fsync(2), which there does not flush
+# the drive's cache), and it reads the CPU's name with sysctl.
 # Needs Go, sqlite3 and Python 3.12 or newer, the floor of the pinned NumPy;
 # installs the pinned engines from requirements.txt into a venv in the work
 # directory.
 set -eu
+if [ "$(uname -s)" != Darwin ]; then
+	echo "bench runs on macOS only: its durability levels are macOS's (F_FULLFSYNC, and fsync(2) that does not flush the drive cache) and it reads the CPU with sysctl" >&2
+	exit 1
+fi
 rows=${1:-5000000}
 work=${2:-${TMPDIR:-/tmp}/columnardb-bench}
 here=$(cd "$(dirname "$0")" && pwd)
