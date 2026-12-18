@@ -75,10 +75,11 @@ def main(path):
         print("| another process reads during writes | " + " | ".join(cells) + " |")
     print()
     print(
-        "columnardb runs its queries in-process through the Go bench binary (bench/cdbbench); DuckDB, chDB and SQLite "
-        "run in-process through their Python bindings. The binding floor is each binding's cost for a query that does "
-        "no work; it is included in, not subtracted from, that engine's query times, so read sub-millisecond rows "
-        "against it. Loads alternate between engines each round and start from an empty store every time."
+        "Every query time ends when the whole result is materialised in the host language: columnardb as Go values "
+        "for every row in its bench binary (bench/cdbbench); DuckDB and SQLite as Python tuples from fetchall(); chDB "
+        "as Python lists parsed from its JSONCompact output. The SELECT 1 row is a reference for each Python driver's "
+        "cost on a query that does no work; it is part of, not subtracted from, that engine's times. Loads alternate "
+        "between engines each round and start from an empty store every time."
     )
     before, after = r["loadavg_before"], r["loadavg_after"]
     print(f"\nLoad average (1, 5, 15 min): {before[0]:.2f} {before[1]:.2f} {before[2]:.2f} before, {after[0]:.2f} {after[1]:.2f} {after[2]:.2f} after.")

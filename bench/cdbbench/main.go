@@ -134,7 +134,7 @@ func runQueries(ctx context.Context, enc *json.Encoder, dir, path string, reps i
 	defer db.Close()
 	for _, q := range qs {
 		m := queryResult{Engine: "columnardb", Kind: "query", ID: q.id, Result: [][]any{}}
-		res, err := db.SQL(ctx, q.sql)
+		rows, err := run(ctx, db, q.sql)
 		if err != nil {
 			m.Error = err.Error()
 			_ = enc.Encode(m)
@@ -143,21 +143,35 @@ func runQueries(ctx context.Context, enc *json.Encoder, dir, path string, reps i
 		times := make([]time.Duration, reps)
 		for i := range times {
 			start := time.Now()
-			if res, err = db.SQL(ctx, q.sql); err != nil {
+			if rows, err = run(ctx, db, q.sql); err != nil {
 				return fmt.Errorf("%s: %w", q.id, err)
 			}
 			times[i] = time.Since(start)
 		}
 		m.BestMS, m.MedMS = ms(slices.Min(times)), ms(median(times))
-		m.Rows = res.Len()
-		for i := 0; i < res.Len(); i++ {
-			m.Result = append(m.Result, jsonRow(res.Row(i)))
+		m.Rows = len(rows)
+		for _, row := range rows {
+			m.Result = append(m.Result, jsonRow(row))
 		}
 		if err := enc.Encode(m); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// run executes a query and materialises every value as a Go value, the
+// same end point as the Python drivers' fetchall.
+func run(ctx context.Context, db *columnardb.DB, sql string) ([][]any, error) {
+	res, err := db.SQL(ctx, sql)
+	if err != nil {
+		return nil, err
+	}
+	rows := make([][]any, res.Len())
+	for i := range rows {
+		rows[i] = res.Row(i)
+	}
+	return rows, nil
 }
 
 func jsonRow(row []any) []any {
@@ -208,7 +222,7 @@ func runOpen(ctx context.Context, enc *json.Encoder, dir, sql string) error {
 		return err
 	}
 	defer db.Close()
-	if _, err := db.SQL(ctx, sql); err != nil {
+	if _, err := run(ctx, db, sql); err != nil {
 		return err
 	}
 	return enc.Encode(measurement{Engine: "columnardb", Kind: "open", BestMS: ms(time.Since(start))})
