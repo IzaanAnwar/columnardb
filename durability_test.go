@@ -2,10 +2,13 @@ package columnardb
 
 import (
 	"context"
+	"errors"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
+	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
 // countSyncs counts the full syncs and barriers that fn issues.
@@ -85,5 +88,71 @@ func TestCommit_SyncsOtherDevicesFully(t *testing.T) {
 	// segments and log directories, then the manifest's
 	if full, barriers := countSyncs(t, db.Flush); full != 3 || barriers != 4 {
 		t.Fatalf("flush: %d full syncs and %d barriers, want 3 and 4", full, barriers)
+	}
+}
+
+// Recovery removes logs, segments and temporary files by what the manifest
+// on disk says; the manifest must be durable first, or a power loss could
+// bring back the old one with its log already gone.
+func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	retired := wal.Path(filepath.Join(dir, walDir), db.log.Seq())
+	data, err := os.ReadFile(retired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	crash(t, db)
+	// a crash between the commit and the removal of the log it retired
+	if err := os.WriteFile(retired, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	open := func(opts ...Option) (full, barriers int, syncedBeforeRemoval bool) {
+		oldFull, oldBarrier := fsutil.Full, fsutil.Barrier
+		defer func() { fsutil.Full, fsutil.Barrier = oldFull, oldBarrier }()
+		fsutil.Full = func(f *os.File) error {
+			full++
+			if filepath.Clean(f.Name()) == filepath.Clean(dir) {
+				_, err := os.Stat(retired)
+				syncedBeforeRemoval = syncedBeforeRemoval || err == nil
+			}
+			return oldFull(f)
+		}
+		fsutil.Barrier = func(f *os.File) error { barriers++; return oldBarrier(f) }
+		db, err := Open(dir, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return full, barriers, syncedBeforeRemoval
+	}
+
+	if full, barriers, _ := open(ReadOnly()); full != 0 || barriers != 0 {
+		t.Errorf("read-only open: %d full syncs and %d barriers, want none", full, barriers)
+	}
+	if _, err := os.Stat(retired); err != nil {
+		t.Fatalf("read-only open touched the retired log: %v", err)
+	}
+	full, barriers, synced := open()
+	if !synced {
+		t.Error("the retired log was removed before the datastore directory was fully synced")
+	}
+	if full != 1 || barriers != 0 {
+		t.Errorf("open: %d full syncs and %d barriers, want 1 and 0", full, barriers)
+	}
+	if _, err := os.Stat(retired); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("retired log after open: %v, want it removed", err)
 	}
 }

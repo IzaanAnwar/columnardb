@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
@@ -14,6 +15,11 @@ import (
 // files the manifest does not name (an interrupted flush or compaction)
 // and replays write-ahead logs whose rows are not yet in segments.
 func (db *DB) recover() error {
+	// A crash may have left the manifest renamed into place but not yet
+	// durable; cleaning up after it would then lose what the old one names.
+	if err := fsutil.SyncDir(db.dir); err != nil {
+		return fmt.Errorf("columnardb: %w", err)
+	}
 	if err := db.removeOrphans(); err != nil {
 		return err
 	}
