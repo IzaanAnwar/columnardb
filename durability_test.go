@@ -5,9 +5,12 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"runtime"
+	"syscall"
 	"testing"
 
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
@@ -94,6 +97,7 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 	if err := os.WriteFile(retired, data, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	orphans := seedOrphans(t, dir)
 
 	open := func(opts ...Option) (full, barriers int, syncedBeforeRemoval bool) {
 		oldFull, oldBarrier := fsutil.Full, fsutil.Barrier
@@ -101,8 +105,7 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 		fsutil.Full = func(f *os.File) error {
 			full++
 			if filepath.Clean(f.Name()) == filepath.Clean(dir) {
-				_, err := os.Stat(retired)
-				syncedBeforeRemoval = syncedBeforeRemoval || err == nil
+				syncedBeforeRemoval = syncedBeforeRemoval || allExist(append(orphans, retired)...)
 			}
 			return oldFull(f)
 		}
@@ -125,12 +128,113 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 	}
 	full, barriers, synced := open()
 	if !synced {
-		t.Error("the retired log was removed before the datastore directory was fully synced")
+		t.Error("the retired log or an orphan was removed before the datastore directory was fully synced")
 	}
 	if full != 1 || barriers != 0 {
 		t.Errorf("open: %d full syncs and %d barriers, want 1 and 0", full, barriers)
 	}
 	if _, err := os.Stat(retired); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("retired log after open: %v, want it removed", err)
+	}
+}
+
+// seedOrphans leaves a segment and a segment temporary file that no
+// manifest names, as a crash in a flush would.
+func seedOrphans(t *testing.T, dir string) []string {
+	t.Helper()
+	seg := filepath.Join(dir, manifest.SegmentFile(999))
+	paths := []string{seg, seg + ".tmp"}
+	for _, p := range paths {
+		if err := os.WriteFile(p, []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return paths
+}
+
+func allExist(paths ...string) bool {
+	for _, p := range paths {
+		if _, err := os.Stat(p); err != nil {
+			return false
+		}
+	}
+	return true
+}
+
+// Where a directory cannot be synced, nothing the old manifest needs is
+// removed: not by recovery, not after a commit. A later open that can sync
+// removes it.
+func TestCleanup_KeepsFilesWhenTheDirectorySyncFails(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("directories cannot be synced on Windows; cleanup keeps its old behaviour")
+	}
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	logDir := filepath.Join(dir, walDir)
+	retired := wal.Path(logDir, db.log.Seq())
+	data, err := os.ReadFile(retired)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	crash(t, db)
+	if err := os.WriteFile(retired, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	orphans := seedOrphans(t, dir)
+
+	old := fsutil.Full
+	t.Cleanup(func() { fsutil.Full = old })
+	fsutil.Full = func(f *os.File) error {
+		if filepath.Clean(f.Name()) == filepath.Clean(dir) {
+			return syscall.EINVAL
+		}
+		return old(f)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !allExist(retired, orphans[0]) {
+		t.Fatal("recovery removed files after the datastore directory failed to sync")
+	}
+	if n := countRows(t, db); n != 1 {
+		t.Fatalf("rows = %d, want 1: the retired log was replayed", n)
+	}
+	if err := db.InsertRow(int64(2), "y"); err != nil {
+		t.Fatal(err)
+	}
+	current := wal.Path(logDir, db.log.Seq())
+	if err := db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if !allExist(current) {
+		t.Fatal("a commit removed the log it retired after the directory failed to sync")
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	fsutil.Full = old
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for _, p := range []string{retired, current, orphans[0]} {
+		if allExist(p) {
+			t.Errorf("%s survived an open that synced the directory", p)
+		}
+	}
+	if n := countRows(t, db); n != 2 {
+		t.Fatalf("rows after reopen = %d, want 2", n)
 	}
 }

@@ -114,7 +114,7 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 		}
 	}
 	m := &manifest.Manifest{Format: manifest.CurrentFormat, Generation: 1, Schema: s, NextSegmentID: 1}
-	if err := manifest.Save(dir, m); err != nil {
+	if _, err := manifest.Save(dir, m); err != nil {
 		_ = lock.Unlock()
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}

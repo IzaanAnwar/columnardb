@@ -105,14 +105,18 @@ func (db *DB) commitDeletes(snap *snapshot, tasks []blockTask, hits []bitset.Bit
 		kept = append(kept, seg)
 	}
 	m.Segments = kept
-	if err := db.commitManifest(m, written); err != nil {
+	synced, err := db.commitManifest(m, written)
+	if err != nil {
 		return 0, err
 	}
-	db.removeObsolete(obsolete)
+	if synced {
+		db.removeObsolete(obsolete)
+	}
 	return removed, nil
 }
 
-// removeObsolete deletes files the manifest no longer names. On Unix a
+// removeObsolete deletes files the manifest no longer names; recovery
+// deletes any it skips. On Unix a
 // file stays readable through existing mappings after removal, so queries
 // running on older snapshots are unaffected.
 func (db *DB) removeObsolete(names []string) {

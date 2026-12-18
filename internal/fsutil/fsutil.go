@@ -22,31 +22,39 @@ var (
 )
 
 // SyncDir fsyncs a directory so that entries created, renamed or removed
-// in it survive a crash.
-func SyncDir(dir string) error { return syncDir(dir, Full) }
+// in it survive a crash. It reports whether the directory was synced: a
+// Unix file system that cannot sync directories is no error, but leaves
+// nothing safe to remove on the strength of those entries.
+func SyncDir(dir string) (synced bool, err error) { return syncDir(dir, Full) }
 
 // OrderDir puts a barrier after the entries created, renamed or removed in
 // a directory: they reach the disk before any later write, and are durable
 // once a later SyncDir or Full on the same device returns.
-func OrderDir(dir string) error { return syncDir(dir, Barrier) }
+func OrderDir(dir string) error {
+	_, err := syncDir(dir, Barrier)
+	return err
+}
 
-func syncDir(dir string, sync func(*os.File) error) error {
+func syncDir(dir string, sync func(*os.File) error) (bool, error) {
 	d, err := os.Open(dir)
 	if err != nil {
-		return fmt.Errorf("open dir for sync: %w", err)
+		return false, fmt.Errorf("open dir for sync: %w", err)
 	}
 	defer d.Close()
-	if err := sync(d); err != nil && !isUnsupported(err) {
-		return fmt.Errorf("sync dir: %w", err)
+	if err := sync(d); err != nil {
+		if !isUnsupported(err) {
+			return false, fmt.Errorf("sync dir: %w", err)
+		}
+		return noDirSync, nil
 	}
-	return nil
+	return true, nil
 }
 
 // WriteFileAtomic writes data to path so that a reader sees either the old
 // file or the complete new one, and makes it durable: it writes a temporary
 // file, puts a barrier after it, renames it over path and fsyncs the
-// directory.
-func WriteFileAtomic(path string, data []byte) error {
+// directory. It reports whether the directory was synced, as SyncDir does.
+func WriteFileAtomic(path string, data []byte) (synced bool, err error) {
 	return writeFile(path, data, SyncDir)
 }
 
@@ -54,36 +62,38 @@ func WriteFileAtomic(path string, data []byte) error {
 // directory fsync: the file reaches the disk before any later write, and is
 // durable once a later SyncDir or Full on the same device returns.
 func WriteFileOrdered(path string, data []byte) error {
-	return writeFile(path, data, OrderDir)
+	_, err := writeFile(path, data, func(dir string) (bool, error) { return false, OrderDir(dir) })
+	return err
 }
 
-func writeFile(path string, data []byte, syncDir func(string) error) error {
+func writeFile(path string, data []byte, syncDir func(string) (bool, error)) (bool, error) {
 	dir := filepath.Dir(path)
 	tmp, err := os.CreateTemp(dir, "."+filepath.Base(path)+".tmp-*")
 	if err != nil {
-		return fmt.Errorf("create temp file: %w", err)
+		return false, fmt.Errorf("create temp file: %w", err)
 	}
 	name := tmp.Name()
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(name)
-		return fmt.Errorf("write temp file: %w", err)
+		return false, fmt.Errorf("write temp file: %w", err)
 	}
 	if err := Barrier(tmp); err != nil {
 		_ = tmp.Close()
 		_ = os.Remove(name)
-		return fmt.Errorf("sync temp file: %w", err)
+		return false, fmt.Errorf("sync temp file: %w", err)
 	}
 	if err := tmp.Close(); err != nil {
 		_ = os.Remove(name)
-		return fmt.Errorf("close temp file: %w", err)
+		return false, fmt.Errorf("close temp file: %w", err)
 	}
 	if err := os.Rename(name, path); err != nil {
 		_ = os.Remove(name)
-		return fmt.Errorf("rename into place: %w", err)
+		return false, fmt.Errorf("rename into place: %w", err)
 	}
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("%w: %w", ErrUnsynced, err)
+	synced, err := syncDir(dir)
+	if err != nil {
+		return false, fmt.Errorf("%w: %w", ErrUnsynced, err)
 	}
-	return nil
+	return synced, nil
 }
