@@ -131,8 +131,12 @@ This is by design.
 
 ## Performance
 
-Every number below comes from two recorded runs on one tree, compared with
-DuckDB, chDB (embedded ClickHouse) and SQLite:
+Every benchmark result below comes from the two recorded runs on one
+tree, compared with DuckDB, chDB (embedded ClickHouse) and SQLite. The
+hardware and the CSV's size are not in those records; each gives the
+command it was read with.
+
+The runs:
 
 - `bench/run.sh`: queries, loads, sizes, inserts and concurrent reads.
   Recorded in `bench/results/compare.json`, rendered by `bench/report.py`
@@ -156,8 +160,9 @@ git merge 629c3b0                  # import-allocations; recover_test.go
 git merge 8f1ae3c                  # perf-benchmarks, the harness
 ```
 
-**Machine.** Apple M4 (4 performance and 6 efficiency cores), 16 GB,
-macOS 27.2.1. The machine was shared with other work. The 1-minute load
+**Machine.** Apple M4 with 4 performance and 6 efficiency cores
+(`sysctl hw.perflevel0.physicalcpu hw.perflevel1.physicalcpu`) and 16 GiB
+(`sysctl hw.memsize`: 17179869184). The runs record macOS 27.2.1. The machine was shared with other work. The 1-minute load
 average was 2.48 before `bench/run.sh` and 5.31 after; 5.31 before
 `bench/loadcost.sh` and 12.26 after.
 
@@ -167,8 +172,9 @@ and Python's `sqlite3` module, which links SQLite 3.50.4, runs queries,
 inserts and the concurrent writer. `bench/requirements.txt` pins the Python
 packages.
 
-**Dataset.** 5,000,000 generated web events, a 325 MB CSV with nine
-columns: `ts` (millisecond timestamps), `user_id` (200,000 distinct),
+**Dataset.** 5,000,000 generated web events (the runs record the row
+count), a CSV of 325,440,545 bytes (`stat -f %z`) with nine columns, as
+`bench/gen` writes them: `ts` (millisecond timestamps), `user_id` (200,000 distinct),
 `country` (12 values, skewed), `event` (6 values, skewed), `device` (4),
 `amount` (a float, set only on purchases), `latency_ms`, `is_bot` (2%
 true) and `path` (5,000 distinct). The generator is deterministic:
