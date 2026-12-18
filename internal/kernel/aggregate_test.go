@@ -43,3 +43,31 @@ func TestSumSelected(t *testing.T) {
 		t.Fatalf("selected sum %d count %d", v, n)
 	}
 }
+
+func TestInt128_Float64(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name string
+		adds []int64
+		want float64
+	}{
+		{name: "minus one", adds: []int64{-1}, want: -1},
+		{name: "small negative", adds: []int64{5, -12}, want: -7},
+		{name: "min int64", adds: []int64{math.MinInt64}, want: math.MinInt64},
+		{name: "below min int64", adds: []int64{math.MinInt64, math.MinInt64}, want: 2 * math.MinInt64},
+		{name: "above max int64", adds: []int64{math.MaxInt64, math.MaxInt64}, want: 2 * math.MaxInt64},
+		{name: "zero", adds: []int64{3, -3}, want: 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var s Int128
+			for _, x := range tt.adds {
+				s.Add(x)
+			}
+			if got := s.Float64(); got != tt.want {
+				t.Fatalf("Float64() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

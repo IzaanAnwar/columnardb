@@ -65,7 +65,18 @@ func (s Int128) Int64() (int64, bool) {
 
 // Float64 returns the sum as a float64.
 func (s Int128) Float64() float64 {
-	return float64(s.Hi)*math.Exp2(64) + float64(s.Lo)
+	if s.Hi >= 0 {
+		return unsignedFloat(uint64(s.Hi), s.Lo)
+	}
+	// Converting the two words of a negative value separately loses the
+	// result to cancellation (-1 is Hi=-1, Lo=MaxUint64), so negate first.
+	lo, borrow := bits.Sub64(0, s.Lo, 0)
+	hi := -uint64(s.Hi) - borrow
+	return -unsignedFloat(hi, lo)
+}
+
+func unsignedFloat(hi, lo uint64) float64 {
+	return float64(hi)*math.Exp2(64) + float64(lo)
 }
 
 // SumSelected returns the sum of the offsets d[i] at selected rows, and
