@@ -15,7 +15,7 @@ Columnar is:
 
 - Local and embedded (no server, no network)
 - Column-oriented (not row-based)
-- Append-only with immutable segments
+- Append-only with immutable segments (a delete marks rows in a deletion vector; data is never rewritten in place)
 - Schema-driven and strongly typed
 - Optimized for scans, filters, and aggregations
 
@@ -33,18 +33,27 @@ Typical use cases:
 
 Columnar is **not**:
 
-- A SQL database
-- A transactional system
+- A server: it is a Go library and a command-line tool over one directory
+- A full SQL database: SQL is a subset, one `SELECT` over one table with
+  `WHERE`, `GROUP BY`, `ORDER BY`, `LIMIT` and `OFFSET`, and the aggregates
+  `COUNT`, `SUM`, `AVG`, `MIN` and `MAX`. There are no joins, subqueries,
+  `DISTINCT`, `HAVING`, or expressions such as `a + b`, and no `INSERT`,
+  `UPDATE` or `DELETE` statements: rows are inserted and deleted through
+  the Go API or the CLI
+- A transactional system: one `InsertBatch` call is atomic, but there are
+  no transactions across calls
+- A multi-writer store: one process writes at a time (a second writer gets
+  `ErrLocked`); any number of read-only processes can query alongside it
 - A key-value store
 - A distributed system
 - A general-purpose OLTP engine
 
 If you need:
-- frequent updates
+- updates to existing rows
 - random writes
 - joins
-- transactions
-- multi-user concurrency
+- transactions across statements
+- more than one writing process
 
 You should use an existing database instead.
 
@@ -59,7 +68,11 @@ You should use an existing database instead.
   Columnar storage is chosen because most queries touch few fields across many rows.
 
 - **Predictability over cleverness**  
-  No hidden planners, no background magic, no adaptive heuristics.
+  No cost-based planner and no background work: queries skip segments and
+  blocks by their min/max statistics and otherwise run as written, flushes
+  happen inside inserts, and compaction runs only when asked. Choices that
+  depend on the data, such as whether a string column gets a dictionary or
+  how `GROUP BY` holds its groups, follow fixed rules.
 
 - **Explicit trade-offs**  
   Missing features are intentional, not “not yet implemented”.
@@ -71,20 +84,19 @@ You should use an existing database instead.
 ```
 
 datastore/
-├── schema.json
-├── manifest.json
+├── LOCK                          held by the one writing process
+├── manifest.json                 schema and the list of live segments
 ├── segments/
-│   ├── seg_000001/
-│   │   ├── metadata.json
-│   │   ├── col_<name>.bin
-│   │   └── ...
+│   ├── 000000000001.seg          one file per segment, all columns
+│   ├── 000000000001.2.del        deletion vector, if rows were deleted
 │   └── ...
+└── wal/                          log of inserts not yet in a segment
 
 ```
 
 - Data is written in **immutable segments**
-- Each segment contains **one file per column**
-- Metadata enables segment pruning before data is read
+- Each segment is **one file**, holding every column in blocks of rows
+- Per-block min/max statistics let queries skip segments and blocks before data is read
 
 ---
 
@@ -109,7 +121,7 @@ Supported operations:
 
 Not supported:
 - Joins
-- Updates or deletes
+- Updates (rows can be deleted by a filter, not changed)
 - Arbitrary expressions
 - User-defined functions
 
