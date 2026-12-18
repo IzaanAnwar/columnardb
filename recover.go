@@ -17,7 +17,7 @@ func (db *DB) recover() error {
 	if err := db.removeOrphans(); err != nil {
 		return err
 	}
-	db.mem = newMemtable(db.man.Schema)
+	db.mem = newMemtable(db.man.Schema, db.opts.segmentRows)
 	dir := filepath.Join(db.dir, walDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("columnardb: %w", err)

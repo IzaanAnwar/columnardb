@@ -64,7 +64,13 @@ func (db *DB) flushRows() error {
 		}
 		return err
 	}
-	db.mem.reset(m.Schema)
+	// A full buffer means rows are arriving in bulk, so the next segment's
+	// rows reuse its arrays; a partial one is released.
+	if db.mem.rows >= db.opts.segmentRows {
+		db.mem.clear()
+	} else {
+		db.mem.reset(m.Schema)
+	}
 	old := db.log
 	db.log = next
 	// Recovery deletes logs the manifest has retired, so a failure here

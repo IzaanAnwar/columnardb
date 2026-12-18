@@ -5,6 +5,7 @@ package vector
 import (
 	"fmt"
 	"math"
+	"slices"
 	"time"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
@@ -162,6 +163,29 @@ func (v *Vector) AppendVector(src *Vector) {
 		v.Strs = append(v.Strs, src.Strs[:src.N]...)
 	}
 	v.N += src.N
+}
+
+// Reserve makes room for n values in all, so appends up to that many
+// copy nothing.
+func (v *Vector) Reserve(n int) {
+	switch v.Type {
+	case schema.TypeInt64, schema.TypeTimestamp:
+		v.Ints = slices.Grow(v.Ints, n-len(v.Ints))
+	case schema.TypeFloat64:
+		v.Floats = slices.Grow(v.Floats, n-len(v.Floats))
+	case schema.TypeBool:
+		v.Bools = slices.Grow(v.Bools, bitset.Words(n)-len(v.Bools))
+	case schema.TypeString:
+		v.Strs = slices.Grow(v.Strs, n-len(v.Strs))
+	}
+}
+
+// Clear empties v but keeps its arrays for the values appended next. The
+// strings it held are dropped, so it does not keep them alive.
+func (v *Vector) Clear() {
+	clear(v.Strs)
+	v.N, v.Valid = 0, nil
+	v.Ints, v.Floats, v.Bools, v.Strs = v.Ints[:0], v.Floats[:0], v.Bools[:0], v.Strs[:0]
 }
 
 // Value returns value i boxed: int64, float64, bool, string, time.Time
