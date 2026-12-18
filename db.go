@@ -47,9 +47,6 @@ type DB struct {
 	// flushAt is the buffered row count at which a failed automatic flush
 	// is retried.
 	flushAt int
-	// oneDevice is set when the datastore's directories share a device, so
-	// the barriers before a commit order its files against the manifest.
-	oneDevice bool
 
 	// nextSegID hands out segment ids to flushes and compactions, which
 	// may run at the same time.
@@ -177,7 +174,6 @@ func open(dir string, o options, lock *fsutil.Lock) (*DB, error) {
 		if err := db.recover(); err != nil {
 			return fail(err)
 		}
-		db.oneDevice = fsutil.BarrierSpans(dir, filepath.Join(dir, segmentsDir), filepath.Join(dir, walDir))
 	}
 	return db, nil
 }

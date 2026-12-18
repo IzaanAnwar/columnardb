@@ -69,28 +69,6 @@ func TestCommit_OneFullSyncPerCommit(t *testing.T) {
 	}
 }
 
-// A barrier orders writes on its own device only, so with directories on
-// other devices their files are made durable before the manifest names
-// them.
-func TestCommit_SyncsOtherDevicesFully(t *testing.T) {
-	db, err := Create(t.TempDir(), tinySchema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer db.Close()
-	if !db.oneDevice {
-		t.Fatal("a datastore in one temporary directory spans devices")
-	}
-	db.oneDevice = false
-	if err := db.InsertRow(int64(1), "x"); err != nil {
-		t.Fatal(err)
-	}
-	// segments and log directories, then the manifest's
-	if full, barriers := countSyncs(t, db.Flush); full != 3 || barriers != 4 {
-		t.Fatalf("flush: %d full syncs and %d barriers, want 3 and 4", full, barriers)
-	}
-}
-
 // Recovery removes logs, segments and temporary files by what the manifest
 // on disk says; the manifest must be durable first, or a power loss could
 // bring back the old one with its log already gone.

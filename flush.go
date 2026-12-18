@@ -147,14 +147,9 @@ func writeSegmentFile(path string, specs []format.ColumnSpec, vecs []*vector.Vec
 // be in place, they are kept, since it names them, and the handle is broken
 // until reopened.
 func (db *DB) commitManifest(m *manifest.Manifest, written []string) error {
-	if !db.oneDevice {
-		// A barrier orders writes on its own device only.
-		for _, d := range []string{segmentsDir, walDir} {
-			if err := fsutil.SyncDir(filepath.Join(db.dir, d)); err != nil {
-				removeFiles(db, written)
-				return fmt.Errorf("columnardb: %w", err)
-			}
-		}
+	if err := fsutil.SyncOtherDevices(db.dir, filepath.Join(db.dir, segmentsDir), filepath.Join(db.dir, walDir)); err != nil {
+		removeFiles(db, written)
+		return fmt.Errorf("columnardb: %w", err)
 	}
 	m.Generation++
 	if err := manifest.Save(db.dir, m); err != nil {

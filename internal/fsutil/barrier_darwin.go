@@ -1,6 +1,7 @@
 package fsutil
 
 import (
+	"fmt"
 	"os"
 	"syscall"
 )
@@ -73,22 +74,29 @@ func withFd(f *os.File, fn func(fd int) error) error {
 	return ferr
 }
 
-// BarrierSpans reports whether a barrier on any of paths orders writes to
-// all of them: they are on one device. It reports false if one cannot be
-// opened.
-func BarrierSpans(paths ...string) bool {
-	var dev int32
-	for i, p := range paths {
-		f, err := os.Open(p)
-		if err != nil {
-			return false
-		}
-		d, err := Device(f)
-		_ = f.Close()
-		if err != nil || (i > 0 && d != dev) {
-			return false
-		}
-		dev = d
+// SyncOtherDevices fully syncs each of dirs that is not on root's device,
+// which also makes the writes barriers ordered there durable: a barrier
+// orders writes on its own device only.
+func SyncOtherDevices(root string, dirs ...string) error {
+	r, err := os.Open(root)
+	if err != nil {
+		return fmt.Errorf("open dir for sync: %w", err)
 	}
-	return true
+	rootDev, rootErr := Device(r)
+	_ = r.Close()
+	for _, dir := range dirs {
+		d, err := os.Open(dir)
+		if err != nil {
+			return fmt.Errorf("open dir for sync: %w", err)
+		}
+		dev, err := Device(d)
+		if err != nil || rootErr != nil || dev != rootDev {
+			err = Full(d)
+		}
+		_ = d.Close()
+		if err != nil && !isUnsupported(err) {
+			return fmt.Errorf("sync dir: %w", err)
+		}
+	}
+	return nil
 }
