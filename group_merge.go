@@ -14,22 +14,42 @@ const serialMergeBelow = 1 << 14
 // groupRef names group g of worker w.
 type groupRef struct{ w, g uint32 }
 
-// groupPartition holds the merged groups whose key hashes fall in one
-// range. Each merged group keeps a reference to the first worker group it
-// came from, which supplies its key.
+// groupPartition holds the merged groups of one part of the key space: a
+// range of key hashes or of packed keys. Each merged group keeps a
+// reference to the first worker group it came from, which supplies its
+// key.
 type groupPartition struct {
 	refs   []groupRef
 	hashes []uint64
 	slots  []uint32
-	aggs   []*aggState
+	states *groupStates
 }
 
-// workerBuckets lists a worker's groups by partition, with each group's
-// key hash.
+// workerBuckets lists a worker's groups by partition: partition p's are
+// order[starts[p]:starts[p+1]], in ascending id order so that their state
+// is read front to back.
 type workerBuckets struct {
-	hashes []uint64
 	order  []uint32
 	starts []int
+	// hashes holds each group's key hash, for hash partitioning.
+	hashes []uint64
+}
+
+func bucketGroups(n, parts int, partOf func(g int) int) workerBuckets {
+	b := workerBuckets{order: make([]uint32, n), starts: make([]int, parts+1)}
+	for g := range n {
+		b.starts[partOf(g)+1]++
+	}
+	for p := range parts {
+		b.starts[p+1] += b.starts[p]
+	}
+	next := append([]int(nil), b.starts[:parts]...)
+	for g := range n {
+		p := partOf(g)
+		b.order[next[p]] = uint32(g)
+		next[p]++
+	}
+	return b
 }
 
 // mergeGroups combines the workers' groups. The groups are split by key
@@ -79,24 +99,15 @@ func (w *groupWorker) isNullKey(key []uint64, c int) bool {
 	return key[len(w.keys)+k.maskWord]&k.bit != 0
 }
 
-// bucket sorts the worker's groups by partition.
+// bucket sorts the worker's groups by hash partition.
 func (w *groupWorker) bucket(parts int) workerBuckets {
-	b := workerBuckets{hashes: make([]uint64, w.groups), order: make([]uint32, w.groups), starts: make([]int, parts+1)}
+	hashes := make([]uint64, w.groups)
 	tmp := make([]uint64, w.width)
-	for g := range b.hashes {
-		h := w.keyHash(uint32(g), tmp)
-		b.hashes[g] = h
-		b.starts[partitionOf(h, parts)+1]++
+	for g := range hashes {
+		hashes[g] = w.keyHash(uint32(g), tmp)
 	}
-	for p := range parts {
-		b.starts[p+1] += b.starts[p]
-	}
-	next := append([]int(nil), b.starts[:parts]...)
-	for g, h := range b.hashes {
-		p := partitionOf(h, parts)
-		b.order[next[p]] = uint32(g)
-		next[p]++
-	}
+	b := bucketGroups(w.groups, parts, func(g int) int { return partitionOf(hashes[g], parts) })
+	b.hashes = hashes
 	return b
 }
 
@@ -105,55 +116,18 @@ func partitionOf(h uint64, parts int) int {
 	return int((h >> 32) * uint64(parts) >> 32)
 }
 
-func newGroupPartition(aggs []*aggState) *groupPartition {
-	gp := &groupPartition{aggs: make([]*aggState, len(aggs))}
-	for i, a := range aggs {
-		gp.aggs[i] = newAggState(a.agg)
-	}
-	return gp
+func newGroupPartition(like *groupStates) *groupPartition {
+	return &groupPartition{states: like.emptyLike()}
 }
 
 func (gp *groupPartition) add(ref groupRef) uint32 {
 	gp.refs = append(gp.refs, ref)
-	for _, a := range gp.aggs {
-		a.grow(1)
-	}
+	gp.states.grow(1)
 	return uint32(len(gp.refs) - 1)
 }
 
 func (gp *groupPartition) mergeFrom(id uint32, w *groupWorker, g uint32) {
-	for i, a := range gp.aggs {
-		a.merge(id, w.aggs[i], g)
-	}
-}
-
-// mergeDense combines the workers' groups under a global key layout,
-// where a packed key indexes every worker's group array alike: partitions
-// are ranges of packed keys, merged with no hashing at all.
-func mergeDense(workers []*groupWorker, parallelism, size int) []*groupPartition {
-	parts := 1
-	if totalGroups(workers) >= serialMergeBelow {
-		parts = max(1, parallelism)
-	}
-	out := make([]*groupPartition, parts)
-	forEach(parts, parts > 1, func(p int) {
-		gp := newGroupPartition(workers[0].aggs)
-		for pk := size * p / parts; pk < size*(p+1)/parts; pk++ {
-			id := -1
-			for wi, w := range workers {
-				if w.dense == nil || w.dense[pk] == 0 {
-					continue
-				}
-				g := w.dense[pk] - 1
-				if id < 0 {
-					id = int(gp.add(groupRef{uint32(wi), g}))
-				}
-				gp.mergeFrom(uint32(id), w, g)
-			}
-		}
-		out[p] = gp
-	})
-	return out
+	gp.states.merge(id, w.states, g)
 }
 
 func totalGroups(workers []*groupWorker) int {
@@ -165,7 +139,7 @@ func totalGroups(workers []*groupWorker) int {
 }
 
 func mergePartition(workers []*groupWorker, buckets []workerBuckets, p int) *groupPartition {
-	gp := newGroupPartition(workers[0].aggs)
+	gp := newGroupPartition(workers[0].states)
 	for wi, w := range workers {
 		b := &buckets[wi]
 		for _, g := range b.order[b.starts[p]:b.starts[p+1]] {

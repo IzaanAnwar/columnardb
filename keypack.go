@@ -14,12 +14,14 @@ import (
 // of a few bits then indexes an array directly, with no hashing.
 type keyLayout struct {
 	shifts    []uint
+	widths    []uint
 	bases     []int64
 	totalBits uint
 }
 
 func (l *keyLayout) add(width uint, base int64) bool {
 	l.shifts = append(l.shifts, l.totalBits)
+	l.widths = append(l.widths, width)
 	l.bases = append(l.bases, base)
 	l.totalBits += width
 	return l.totalBits <= 64
@@ -166,4 +168,21 @@ func (p *keyPacker) fill(blk int, rows []int32, dst, tmp []uint64) error {
 		}
 	}
 	return nil
+}
+
+// decode sets key to the key words and null mask words (see keyColumn) of
+// packed key pk of a global layout, which holds no strings or floats.
+func (l *keyLayout) decode(pk uint64, cols []schema.Column, key []uint64) {
+	clear(key)
+	for c, col := range cols {
+		comp := pk >> l.shifts[c] & (1<<l.widths[c] - 1)
+		switch {
+		case comp == 0:
+			key[len(cols)+c>>6] |= 1 << (uint(c) & 63)
+		case col.Type == schema.TypeBool:
+			key[c] = comp - 1
+		default:
+			key[c] = uint64(l.bases[c]) + comp - 1
+		}
+	}
 }

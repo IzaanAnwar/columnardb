@@ -7,21 +7,42 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/vector"
 )
 
-// groupResult builds the result rows of the merged groups.
+// groupResult builds the result rows of the merged groups, each partition
+// on its own goroutine when there are several.
 func groupResult(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, parts []*groupPartition) (*Result, error) {
+	if len(parts) == 1 {
+		return partitionResult(keys, aggs, workers, parts[0])
+	}
+	results := make([]*Result, len(parts))
+	errs := make([]error, len(parts))
+	forEach(len(parts), true, func(p int) {
+		results[p], errs[p] = partitionResult(keys, aggs, workers, parts[p])
+	})
 	res := aggResult(keys, aggs)
-	for _, gp := range parts {
-		for id, ref := range gp.refs {
-			w := workers[ref.w]
-			key := w.key(ref.g)
-			for c := range keys {
-				w.appendKey(res.vecs[c], key, c)
-			}
-			for i := range aggs {
-				acc := gp.aggs[i].accumulator(uint32(id))
-				if err := aggs[i].appendResult(res.vecs[len(keys)+i], &acc); err != nil {
-					return nil, err
-				}
+	for p, r := range results {
+		if errs[p] != nil {
+			return nil, errs[p]
+		}
+		for i, v := range res.vecs {
+			v.AppendVector(r.vecs[i])
+		}
+	}
+	return res, nil
+}
+
+func partitionResult(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *groupPartition) (*Result, error) {
+	res := aggResult(keys, aggs)
+	buf := make([]uint64, workers[0].width)
+	for id, ref := range gp.refs {
+		w := workers[ref.w]
+		key := w.groupKey(ref.g, buf)
+		for c := range keys {
+			w.appendKey(res.vecs[c], key, c)
+		}
+		for i := range aggs {
+			acc := gp.states.accumulator(i, uint32(id))
+			if err := aggs[i].appendResult(res.vecs[len(keys)+i], &acc); err != nil {
+				return nil, err
 			}
 		}
 	}
