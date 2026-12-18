@@ -81,6 +81,20 @@ def insert_rate(n, secs, setting):
     return {"per_s": n / secs, "rows": n, "setting": setting}
 
 
+def sql_string(s):
+    return "'" + s.replace("'", "''") + "'"
+
+
+def clickhouse_string(s):
+    return "'" + s.replace("\\", "\\\\").replace("'", "\\'") + "'"
+
+
+def dot_command_arg(s):
+    """Quotes s for an sqlite3 shell dot-command, whose double-quoted
+    arguments take C-style escapes."""
+    return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
 def remove(*paths):
     for p in paths:
         if os.path.isdir(p):
@@ -196,7 +210,7 @@ class DuckDB:
     def load(self, csv):
         con = self.duckdb.connect(self.path)
         con.execute("SET TimeZone = 'UTC'")
-        con.execute(f"CREATE TABLE e AS SELECT * FROM read_csv('{csv}', timestampformat = '%Y-%m-%dT%H:%M:%S.%gZ')")
+        con.execute(f"CREATE TABLE e AS SELECT * FROM read_csv({sql_string(csv)}, timestampformat = '%Y-%m-%dT%H:%M:%S.%gZ')")
         con.execute("CHECKPOINT")
         con.close()
         return self.path
@@ -254,7 +268,7 @@ class ChDB:
             "amount Nullable(Float64), latency_ms Int64, is_bot Bool, path String) ENGINE = MergeTree ORDER BY tuple()"
         )
         s.query(
-            f"INSERT INTO e SELECT * FROM file('{csv}', CSVWithNames, "
+            f"INSERT INTO e SELECT * FROM file({clickhouse_string(csv)}, CSVWithNames, "
             "'ts DateTime64(3, \\'UTC\\'), user_id Int64, country String, event String, device String, "
             "amount Nullable(Float64), latency_ms Int64, is_bot Bool, path String') "
             "SETTINGS date_time_input_format = 'best_effort'"
@@ -325,7 +339,7 @@ class SQLite:
     def load(self, csv):
         script = (
             "CREATE TABLE e (ts TEXT, user_id INTEGER, country TEXT, event TEXT, device TEXT, amount REAL, latency_ms INTEGER, is_bot INTEGER, path TEXT);\n"
-            f".import --csv --skip 1 {csv} e\n"
+            f".import --csv --skip 1 {dot_command_arg(csv)} e\n"
             "UPDATE e SET amount = NULL WHERE amount = '';\n"
             "UPDATE e SET is_bot = (is_bot = 'true');\n"
         )
