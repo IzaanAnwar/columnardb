@@ -438,70 +438,136 @@ print((time.perf_counter() - start) * 1000)
     return min(times)
 
 
+CONCURRENT_SQL = "SELECT count(*) FROM e WHERE event = 'view'"
+CONCURRENT_BATCHES = (1, 1000)
+CONCURRENT_SECS = 4
+CONCURRENT_DURABILITY = {
+    "columnardb": "InsertBatch then Flush: a segment synced with F_FULLFSYNC, the only commit other processes see",
+    "duckdb": "fsync_mode = FULL (F_FULLFSYNC)",
+    "chdb": "fsync_after_insert = 1, fsync_part_directory = 1 (no F_FULLFSYNC setting)",
+    "sqlite": "WAL, synchronous = FULL, fullfsync = ON (F_FULLFSYNC)",
+}
+
+# Every writer appends the same rows, batch rows per commit, prints "ready"
+# once it can commit, and finally the wall-clock time of every commit.
 WRITER = """
-import sys, time
-kind, path = sys.argv[1], sys.argv[2]
-deadline = time.time() + float(sys.argv[3])
+import datetime, json, sys, time
+kind, path, batch, secs = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4])
+base = datetime.datetime(2026, 2, 1)
+utc = datetime.timezone.utc
+def rows(k):
+    return [(base + datetime.timedelta(milliseconds=k + i), (k + i) % 200000, "US", "view", "web", None, 42, False, "/p/1") for i in range(batch)]
 if kind == "duckdb":
     import duckdb
     con = duckdb.connect(path)
-    while time.time() < deadline:
-        con.execute("INSERT INTO e (user_id, event, latency_ms) VALUES (1, 'view', 1)")
+    con.execute("SET fsync_mode = 'FULL'")
+    def commit(rs):
+        con.execute("BEGIN")
+        con.executemany("INSERT INTO e VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)", rs)
+        con.execute("COMMIT")
 elif kind == "sqlite":
     import sqlite3
     con = sqlite3.connect(path, isolation_level=None)
-    con.execute("PRAGMA journal_mode = WAL")
-    while time.time() < deadline:
-        con.execute("INSERT INTO e (user_id, event, latency_ms) VALUES (1, 'view', 1)")
+    for pragma in ("journal_mode = WAL", "synchronous = FULL", "fullfsync = ON"):
+        con.execute("PRAGMA " + pragma)
+    def commit(rs):
+        con.execute("BEGIN")
+        con.executemany("INSERT INTO e VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            [(r[0].strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z", *r[1:7], int(r[7]), r[8]) for r in rs])
+        con.execute("COMMIT")
+elif kind == "chdb":
+    from chdb import session
+    con = session.Session(path)
+    con.query("ALTER TABLE e MODIFY SETTING fsync_after_insert = 1, fsync_part_directory = 1")
+    def commit(rs):
+        values = ", ".join(f"({r[0].replace(tzinfo=utc).timestamp():.3f}, {r[1]}, 'US', 'view', 'web', NULL, 42, false, '/p/1')" for r in rs)
+        con.query("INSERT INTO e VALUES " + values)
+print("ready", flush=True)
+times, k = [], 0
+deadline = time.time() + secs
+while time.time() < deadline:
+    commit(rows(k))
+    k += batch
+    times.append(time.time())
+print(json.dumps({"commit_times": times}))
 """
 
 READER = """
-import statistics, sys, time, json
+import json, statistics, sys, time
 sys.path.insert(0, sys.argv[4])
 import compare
-kind, work, secs = sys.argv[1], sys.argv[2], float(sys.argv[3])
-e = {"duckdb": compare.DuckDB, "sqlite": compare.SQLite}[kind](work)
+kind, store, secs = sys.argv[1], sys.argv[2], float(sys.argv[3])
+e = {"duckdb": compare.DuckDB, "chdb": compare.ChDB, "sqlite": compare.SQLite}[kind](store)
+start = time.time()
 try:
     con = e.connect()
+    times = []
+    deadline = start + secs
+    while time.time() < deadline:
+        s = time.perf_counter()
+        e.query(con, compare.CONCURRENT_SQL)
+        times.append((time.perf_counter() - s) * 1000)
 except Exception as ex:
     print(json.dumps({"error": str(ex).splitlines()[0][:160]}))
     sys.exit(0)
-times = []
-deadline = time.time() + secs
-while time.time() < deadline:
-    s = time.perf_counter()
-    try:
-        e.query(con, "SELECT count(*) FROM e WHERE event = 'view'")
-    except Exception as ex:
-        print(json.dumps({"error": str(ex).splitlines()[0][:160]}))
-        sys.exit(0)
-    times.append((time.perf_counter() - s) * 1000)
-print(json.dumps({"queries": len(times), "median_ms": statistics.median(times)}))
+print(json.dumps({"queries": len(times), "median_ms": statistics.median(times), "start": start, "end": time.time()}))
 """
+
+STORE_FILES = {"columnardb": "cdb", "duckdb": "duck.db", "chdb": "chdb", "sqlite": "lite.db"}
+
+
+def last_json(text):
+    lines = text.strip().splitlines()
+    return json.loads(lines[-1]) if lines else None
+
+
+def read_during_writes(args, work, name, batch, source):
+    """One process commits batch rows at a time to a copy of the store while
+    a second process queries it. A writer that fails, or commits nothing
+    while the reader runs, makes the result a failure, never a timing."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    d = os.path.join(work, "concurrent", name)
+    remove(d)
+    os.makedirs(d)
+    store = os.path.join(d, STORE_FILES[name])
+    try:
+        (shutil.copytree if os.path.isdir(source) else shutil.copyfile)(source, store)
+        if name == "columnardb":
+            writer = [args.cdbbench, "append", "-d", store, "-batch", str(batch), "-for", f"{CONCURRENT_SECS + 2}s"]
+            reader = [args.cdbbench, "reader", "-d", store, "-sql", CONCURRENT_SQL, "-for", f"{CONCURRENT_SECS}s"]
+        else:
+            writer = [sys.executable, "-c", WRITER, name, store, str(batch), str(CONCURRENT_SECS + 2)]
+            reader = [sys.executable, "-c", READER, name, d, str(CONCURRENT_SECS), here]
+        w = subprocess.Popen(writer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        if w.stdout.readline().strip() != "ready":
+            _, err = w.communicate()
+            return {"error": f"writer exited with status {w.returncode} before it was ready: {err.strip()[-120:]}"}
+        r = subprocess.run(reader, capture_output=True, text=True)
+        out, err = w.communicate()
+        if w.returncode != 0:
+            return {"error": f"writer exited with status {w.returncode}: {err.strip()[-120:]}"}
+        m = last_json(r.stdout)
+        if r.returncode != 0 or m is None:
+            return {"error": f"reader exited with status {r.returncode}: {r.stderr.strip()[-120:]}"}
+        if "error" in m:
+            return {"error": m["error"]}
+        commits = [t for t in last_json(out)["commit_times"] if m["start"] <= t <= m["end"]]
+        if not commits:
+            return {"error": "the writer committed nothing while the reader ran"}
+        return {"queries": m["queries"], "median_ms": m["median_ms"], "commits": len(commits), "rows": len(commits) * batch}
+    finally:
+        remove(d)
 
 
 def concurrent(args, work, cdb_dir):
-    """A second process reads while the first one writes."""
+    """A second process reads while the first one writes, for every engine
+    and batch size; keys are "engine/batch"."""
+    sources = {"columnardb": cdb_dir, "duckdb": os.path.join(work, "duck.db"), "chdb": os.path.join(work, "chdb"), "sqlite": os.path.join(work, "lite.db")}
     out = {}
-    here = os.path.dirname(os.path.abspath(__file__))
-    secs = 4
-    for kind, path in (("duckdb", os.path.join(work, "duck.db")), ("sqlite", os.path.join(work, "lite.db"))):
-        w = subprocess.Popen([sys.executable, "-c", WRITER, kind, path, str(secs + 2)])
-        time.sleep(1)
-        r = subprocess.run([sys.executable, "-c", READER, kind, work, str(secs), here], capture_output=True, text=True)
-        w.wait()
-        out[kind] = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"error": r.stderr.strip()[-160:]}
-    ins = os.path.join(work, "cdb-concurrent")
-    shutil.rmtree(ins, ignore_errors=True)
-    shutil.copytree(cdb_dir, ins)
-    wr = subprocess.Popen([args.cdbbench, "append", "-d", ins, "-for", f"{secs + 2}s"], stdout=subprocess.PIPE, text=True)
-    time.sleep(1)
-    r = subprocess.run([args.cdbbench, "reader", "-d", ins, "-sql", "SELECT count(*) FROM e WHERE event = 'view'", "-for", f"{secs}s"], capture_output=True, text=True)
-    wout, _ = wr.communicate()
-    m = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"error": r.stderr.strip()[-160:]}
-    out["columnardb"] = {"queries": m.get("rows"), "median_ms": m.get("median_ms"), "error": m.get("error"), "note": m.get("comment")}
-    if wout.strip():
-        out["columnardb"]["writer"] = json.loads(wout.strip().splitlines()[-1])
+    for name in ("columnardb", "duckdb", "chdb", "sqlite"):
+        for batch in CONCURRENT_BATCHES:
+            print(f"concurrent: {name}, {batch} rows per commit", file=sys.stderr)
+            out[f"{name}/{batch}"] = read_during_writes(args, work, name, batch, sources[name])
     return out
 
 
@@ -565,6 +631,7 @@ def main():
 
     if "columnardb" in engines:
         results["concurrent"] = concurrent(args, args.work, cdb_dir)
+        results.update(concurrent_sql=CONCURRENT_SQL, concurrent_secs=CONCURRENT_SECS, concurrent_batches=CONCURRENT_BATCHES, concurrent_durability=CONCURRENT_DURABILITY)
 
     check_results(results["engines"])
     results["loadavg_after"] = os.getloadavg()

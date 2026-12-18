@@ -64,17 +64,6 @@ def main(path):
         floors.append(f"{x['floor_best_ms']:.3f}" if "floor_best_ms" in x else "none: Go call")
     print("| binding floor: SELECT 1, best of 50 (ms) | " + " | ".join(floors) + " |")
     print("| open + first query (ms) | " + " | ".join(f"{r['engines'][e]['open_ms']:.1f}" for e in engines) + " |")
-    if "concurrent" in r:
-        cells = []
-        for e in engines:
-            c = r["concurrent"].get(e)
-            if c is None:
-                cells.append("n/a")
-            elif c.get("error"):
-                cells.append("fails: " + c["error"][:60])
-            else:
-                cells.append(f"{c['queries']} queries, median {c['median_ms']:.2f} ms")
-        print("| another process reads during writes | " + " | ".join(cells) + " |")
     print()
     print(
         "Every query time ends when the whole result is materialised in the host language: columnardb as Go values "
@@ -90,6 +79,8 @@ def main(path):
     print(f"\nLoad average (1, 5, 15 min): {before[0]:.2f} {before[1]:.2f} {before[2]:.2f} before, {after[0]:.2f} {after[1]:.2f} {after[2]:.2f} after.")
 
     insert_tables(r, engines)
+    if "concurrent" in r:
+        concurrent_table(r, engines)
 
 
 LEVEL_TITLES = {
@@ -122,6 +113,24 @@ def insert_tables(r, engines):
         print("| inserts per second | " + " | ".join(rates) + " |")
         print("| inserts timed | " + " | ".join(rows) + " |")
         print("| setting | " + " | ".join(settings) + " |")
+
+
+def concurrent_cell(c):
+    if c is None:
+        return "not run"
+    if c.get("error"):
+        return "fails: " + c["error"][:80].replace("|", "/")
+    return f"{c['queries']:,} queries, median {c['median_ms']:.2f} ms, while {c['commits']:,} commits added {c['rows']:,} rows"
+
+
+def concurrent_table(r, engines):
+    print(f"\nA second process runs `{r['concurrent_sql']}` for {r['concurrent_secs']} s while the first commits rows, each commit as durable as the last row says.\n")
+    print("| | " + " | ".join(engines) + " |")
+    print("|---|" + "---|" * len(engines))
+    for batch in r["concurrent_batches"]:
+        label = "1 row per commit" if batch == 1 else f"{batch:,} rows per commit"
+        print(f"| {label} | " + " | ".join(concurrent_cell(r["concurrent"].get(f"{e}/{batch}")) for e in engines) + " |")
+    print("| writer's commit | " + " | ".join(r["concurrent_durability"][e] for e in engines) + " |")
 
 
 if __name__ == "__main__":

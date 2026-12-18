@@ -60,7 +60,8 @@ func main() {
 	n := fs.Int("n", 100000, "rows to insert")
 	durability := fs.String("durability", "process", "process or sync")
 	sql := fs.String("sql", "", "query")
-	dur := fs.Duration("for", 5*time.Second, "how long the reader runs")
+	dur := fs.Duration("for", 5*time.Second, "how long the reader or writer runs")
+	batch := fs.Int("batch", 1000, "rows per commit for append")
 	_ = fs.Parse(os.Args[2:])
 	ctx := context.Background()
 	enc := json.NewEncoder(os.Stdout)
@@ -75,7 +76,7 @@ func main() {
 	case "reader":
 		err = runReader(ctx, enc, *dir, *sql, *dur)
 	case "append":
-		err = runAppend(enc, *dir, *dur)
+		err = runAppend(enc, *dir, *batch, *dur)
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -228,45 +229,59 @@ func runOpen(ctx context.Context, enc *json.Encoder, dir, sql string) error {
 	return enc.Encode(measurement{Engine: "columnardb", Kind: "open", BestMS: ms(time.Since(start))})
 }
 
-// runReader queries in a loop from its own process while another process
-// writes, and reports how many queries succeeded and their latency.
+func unixSeconds(t time.Time) float64 { return float64(t.UnixNano()) / 1e9 }
+
+type readerResult struct {
+	Queries  int     `json:"queries"`
+	MedianMS float64 `json:"median_ms"`
+	Start    float64 `json:"start"`
+	End      float64 `json:"end"`
+	Error    string  `json:"error,omitempty"`
+}
+
+// runReader reports its window in wall-clock time so compare.py can count
+// the writer's commits that landed while it ran.
 func runReader(ctx context.Context, enc *json.Encoder, dir, sql string, d time.Duration) error {
+	start := time.Now()
 	db, err := columnardb.Open(dir, columnardb.ReadOnly())
 	if err != nil {
-		return enc.Encode(measurement{Engine: "columnardb", Kind: "reader", Error: err.Error()})
+		return enc.Encode(readerResult{Error: err.Error()})
 	}
 	defer db.Close()
 	var times []time.Duration
-	var last int64
-	deadline := time.Now().Add(d)
+	deadline := start.Add(d)
 	for time.Now().Before(deadline) {
-		start := time.Now()
-		res, err := db.SQL(ctx, sql)
-		if err != nil {
-			return enc.Encode(measurement{Engine: "columnardb", Kind: "reader", Error: err.Error()})
+		qs := time.Now()
+		if _, err := run(ctx, db, sql); err != nil {
+			return enc.Encode(readerResult{Error: err.Error()})
 		}
-		times = append(times, time.Since(start))
-		last, _ = res.Int64(0, 0)
+		times = append(times, time.Since(qs))
 	}
-	return enc.Encode(measurement{Engine: "columnardb", Kind: "reader", Rows: len(times), MedMS: ms(median(times)), Comment: fmt.Sprintf("last count %d", last)})
+	if len(times) == 0 {
+		return enc.Encode(readerResult{Error: "no query finished"})
+	}
+	return enc.Encode(readerResult{Queries: len(times), MedianMS: ms(median(times)), Start: unixSeconds(start), End: unixSeconds(time.Now())})
 }
 
-// runAppend writes small batches into an existing events store and makes
-// each one visible to other processes, until the duration ends.
-func runAppend(enc *json.Encoder, dir string, d time.Duration) error {
+// runAppend commits batch rows at a time, each made visible to other
+// processes by a flush, the only commit a read-only process sees. It
+// prints "ready" once it can commit and then the time of every commit.
+func runAppend(enc *json.Encoder, dir string, batch int, d time.Duration) error {
 	db, err := columnardb.Open(dir)
 	if err != nil {
 		return err
 	}
+	fmt.Println("ready")
 	b := db.NewBatch()
 	base := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
-	rows, commits := 0, 0
+	var commits []float64
+	k := 0
 	deadline := time.Now().Add(d)
 	for time.Now().Before(deadline) {
 		b.Reset()
-		for i := 0; i < 1000; i++ {
-			b.Column("ts").Time(base.Add(time.Duration(rows+i) * time.Millisecond))
-			b.Column("user_id").Int64(int64(i))
+		for i := range batch {
+			b.Column("ts").Time(base.Add(time.Duration(k+i) * time.Millisecond))
+			b.Column("user_id").Int64(int64((k + i) % 200000))
 			b.Column("country").String("US")
 			b.Column("event").String("view")
 			b.Column("device").String("web")
@@ -281,11 +296,13 @@ func runAppend(enc *json.Encoder, dir string, d time.Duration) error {
 		if err := db.Flush(); err != nil {
 			return err
 		}
-		rows += 1000
-		commits++
+		k += batch
+		commits = append(commits, unixSeconds(time.Now()))
 	}
 	if err := db.Close(); err != nil {
 		return err
 	}
-	return enc.Encode(measurement{Engine: "columnardb", Kind: "append", Rows: rows, Comment: fmt.Sprintf("%d committed flushes", commits)})
+	return enc.Encode(struct {
+		CommitTimes []float64 `json:"commit_times"`
+	}{commits})
 }
