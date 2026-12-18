@@ -282,7 +282,7 @@ writer appends the same nine-column rows.
   - Every query time ends when the whole result is materialised in the host language:
     - columnardb as Go values for every row, in its bench binary (`bench/cdbbench`);
     - DuckDB and SQLite as Python tuples from `fetchall()`;
-    - chDB as its `JSONCompact` output, parsed and converted to a list of Python tuples; that conversion is inside chDB's timing. For a Q3-sized result, that path measured as fast as its Arrow and DataFrame outputs.
+    - chDB as its `JSONCompact` output, parsed and converted to a list of Python tuples; that conversion is inside chDB's timing.
   - Each store is opened read-only: columnardb `ReadOnly()`, DuckDB `read_only=True`, chDB `mode=ro` and SQLite `mode=ro`.
   - Each result is compared in full with DuckDB's. Row counts must match. Integers must match exactly, floats to a relative 1e-9, and NULL matches only NULL.
 - **The `SELECT 1` row** is a reference measurement of each Python driver on a query that does no work. It is part of, not subtracted from, that engine's times.
@@ -292,7 +292,7 @@ writer appends the same nine-column rows.
     - DuckDB: `read_csv`, then `CHECKPOINT`;
     - chDB: `INSERT ... SELECT` from `file()` into MergeTree, then `OPTIMIZE TABLE ... FINAL`;
     - SQLite: `.import`, then two `UPDATE`s that turn empty amounts into NULL and booleans into integers.
-  - SQLite runs no `VACUUM`. On this file it added 1.3 s (11.6 s to 13.0 s) and shrank the file from 336 to 310 MiB.
+  - SQLite runs no `VACUUM`.
   - Loads run in 5 rounds. Round i starts with the i-th engine of columnardb, duckdb, chdb, sqlite, wrapping around, and continues in that order.
   - Each load starts from an empty store, removed before its timer starts.
   - Load CPU time is the user and system time of the loading process.
