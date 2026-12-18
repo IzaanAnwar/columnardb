@@ -130,9 +130,15 @@ def local_prefixes(work):
     return sorted(out.items(), key=lambda kv: len(kv[0]), reverse=True)
 
 
+# What may follow a directory's name where it ends: a separator, a quote,
+# punctuation or the end of the text. A space is not among them, since it
+# may continue a sibling's name, such as "/data" in "/data backup".
+PATH_END = r"(?=[/\"'`:;,)\]}]|$)"
+
+
 def replace_prefixes(text, prefixes):
     for path, label in prefixes:
-        text = text.replace(path, label)
+        text = re.sub(re.escape(path) + PATH_END, lambda _: label, text)
     return text
 
 
