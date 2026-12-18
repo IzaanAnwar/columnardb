@@ -6,6 +6,7 @@ import (
 	"math"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
+	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/vector"
 )
@@ -98,6 +99,27 @@ func (r *reader) take(n uint64) []byte {
 	return b
 }
 
+// minColumnBytes is the least a column of n values occupies: a string
+// takes at least its one-byte length.
+func minColumnBytes(t schema.ColumnType, n int) int {
+	switch t {
+	case schema.TypeBool:
+		return 8 * bitset.Words(n)
+	case schema.TypeString:
+		return n
+	}
+	return 8 * n
+}
+
+// fits checks that n more bytes exist before anything is allocated for
+// them, so a corrupt count cannot demand more memory than the record holds.
+func (r *reader) fits(n int) bool {
+	if r.err == nil && n > len(r.b) {
+		r.err = fmt.Errorf("%w: wal batch needs %d more bytes, has %d", format.ErrCorrupt, n, len(r.b))
+	}
+	return r.err == nil
+}
+
 func (r *reader) words(n int) bitset.Bits {
 	w := make(bitset.Bits, bitset.Words(n))
 	for i := range w {
@@ -122,8 +144,11 @@ func DecodeBatch(payload []byte, types []schema.ColumnType) ([]*vector.Vector, e
 	vecs := make([]*vector.Vector, len(types))
 	for c, t := range types {
 		v := &vector.Vector{Type: t, N: n}
-		if flag := r.take(1); flag != nil && flag[0] == 1 {
+		if flag := r.take(1); flag != nil && flag[0] == 1 && r.fits(8*bitset.Words(n)) {
 			v.Valid = r.words(n)
+		}
+		if !r.fits(minColumnBytes(t, n)) {
+			return nil, r.err
 		}
 		switch t {
 		case schema.TypeInt64, schema.TypeTimestamp:

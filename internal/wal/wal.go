@@ -4,10 +4,13 @@
 // segment once there are enough of them.
 //
 // A log file is a sequence of records: length uint32 | crc32c uint32 |
-// payload. A crash can leave a torn last record; replay stops there.
+// payload, with a non-empty payload. A crash can leave a torn last record;
+// replay stops there. A damaged record with intact data after it is
+// corruption, never silently cut off.
 package wal
 
 import (
+	"bufio"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -18,23 +21,36 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+
+	"github.com/IzaanAnwar/columnardb/internal/format"
+	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 )
 
 const (
 	fileSuffix   = ".wal"
 	recordHeader = 8
-	// maxRecord rejects corrupt lengths before allocating for them.
-	maxRecord = 1 << 31
+	// MaxRecord bounds one record, for the writer and the reader alike.
+	MaxRecord = 1 << 30
 )
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
+type file interface {
+	io.Writer
+	Truncate(size int64) error
+	Sync() error
+	Close() error
+}
+
 // Writer appends records to one log file.
 type Writer struct {
-	f    *os.File
+	f    file
 	seq  uint64
 	buf  []byte
 	size int64
+	// err is set when a failed append could not be undone; the log may
+	// then hold a partial record that would hide every later one.
+	err error
 }
 
 // Path returns the file name of log seq in dir.
@@ -42,10 +58,15 @@ func Path(dir string, seq uint64) string {
 	return filepath.Join(dir, fmt.Sprintf("%020d%s", seq, fileSuffix))
 }
 
-// Create starts log seq in dir, truncating any leftover with that number.
+// Create starts log seq in dir, truncating any leftover with that number,
+// and makes the new file's directory entry durable.
 func Create(dir string, seq uint64) (*Writer, error) {
 	f, err := os.OpenFile(Path(dir, seq), os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_APPEND, 0o644)
 	if err != nil {
+		return nil, fmt.Errorf("wal: create: %w", err)
+	}
+	if err := fsutil.SyncDir(dir); err != nil {
+		_ = f.Close()
 		return nil, fmt.Errorf("wal: create: %w", err)
 	}
 	return &Writer{f: f, seq: seq}, nil
@@ -72,8 +93,16 @@ func (w *Writer) Seq() uint64 { return w.seq }
 func (w *Writer) Size() int64 { return w.size }
 
 // Append writes one record with a single write call, and fsyncs it when
-// sync is set.
+// sync is set. If the write fails, the partial record is cut off so the
+// next append is still recoverable; if that fails too, the writer refuses
+// further appends.
 func (w *Writer) Append(payload []byte, sync bool) error {
+	if w.err != nil {
+		return w.err
+	}
+	if len(payload) == 0 || len(payload) > MaxRecord {
+		return fmt.Errorf("wal: record of %d bytes, want 1 to %d", len(payload), MaxRecord)
+	}
 	n := recordHeader + len(payload)
 	if cap(w.buf) < n {
 		w.buf = make([]byte, n)
@@ -83,6 +112,10 @@ func (w *Writer) Append(payload []byte, sync bool) error {
 	binary.LittleEndian.PutUint32(b[4:], crc32.Checksum(payload, castagnoli))
 	copy(b[recordHeader:], payload)
 	if _, err := w.f.Write(b); err != nil {
+		if terr := w.f.Truncate(w.size); terr != nil {
+			w.err = fmt.Errorf("wal: unusable after a failed append (%w), cutting it off failed: %v", err, terr)
+			return w.err
+		}
 		return fmt.Errorf("wal: append: %w", err)
 	}
 	w.size += int64(n)
@@ -103,39 +136,73 @@ func (w *Writer) Sync() error {
 // Close closes the file.
 func (w *Writer) Close() error { return w.f.Close() }
 
-// Replay calls fn with each intact record of log file path, in order. It
-// returns the length of the intact prefix; anything after it is a torn or
-// corrupt tail.
+// Replay calls fn with each intact record of log file path, in order, and
+// returns the length of the intact prefix. A torn last record (incomplete,
+// or failing its checksum with nothing but zeros after it) ends the log;
+// a damaged record followed by more data is ErrCorrupt.
 func Replay(path string, fn func(payload []byte) error) (validBytes int64, err error) {
 	f, err := os.Open(path)
 	if err != nil {
 		return 0, fmt.Errorf("wal: open for replay: %w", err)
 	}
 	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return 0, fmt.Errorf("wal: stat for replay: %w", err)
+	}
+	r := bufio.NewReaderSize(f, 1<<16)
 	var hdr [recordHeader]byte
 	var payload []byte
 	for {
-		if _, err := io.ReadFull(f, hdr[:]); err != nil {
+		remaining := info.Size() - validBytes
+		if remaining < recordHeader {
 			return validBytes, nil
 		}
-		n := binary.LittleEndian.Uint32(hdr[:])
-		if n > maxRecord {
+		if _, err := io.ReadFull(r, hdr[:]); err != nil {
+			return validBytes, fmt.Errorf("wal: read %s: %w", path, err)
+		}
+		n := int64(binary.LittleEndian.Uint32(hdr[:]))
+		if n > remaining-recordHeader {
 			return validBytes, nil
 		}
-		if cap(payload) < int(n) {
+		if n == 0 || n > MaxRecord {
+			return validBytes, damaged(r, path, validBytes)
+		}
+		if int64(cap(payload)) < n {
 			payload = make([]byte, n)
 		}
 		payload = payload[:n]
-		if _, err := io.ReadFull(f, payload); err != nil {
-			return validBytes, nil
+		if _, err := io.ReadFull(r, payload); err != nil {
+			return validBytes, fmt.Errorf("wal: read %s: %w", path, err)
 		}
 		if crc32.Checksum(payload, castagnoli) != binary.LittleEndian.Uint32(hdr[4:]) {
-			return validBytes, nil
+			return validBytes, damaged(r, path, validBytes)
 		}
 		if err := fn(payload); err != nil {
 			return validBytes, err
 		}
-		validBytes += int64(recordHeader + n)
+		validBytes += recordHeader + n
+	}
+}
+
+// damaged decides what a bad record at offset means. Only zeros after it
+// (a crash after the file grew but before its data reached the disk) make
+// it a torn tail; anything else would be acknowledged records lost.
+func damaged(r io.Reader, path string, offset int64) error {
+	var buf [4096]byte
+	for {
+		n, err := r.Read(buf[:])
+		for _, b := range buf[:n] {
+			if b != 0 {
+				return fmt.Errorf("%w: wal %s has a damaged record at byte %d followed by more data", format.ErrCorrupt, path, offset)
+			}
+		}
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("wal: read %s: %w", path, err)
+		}
 	}
 }
 
