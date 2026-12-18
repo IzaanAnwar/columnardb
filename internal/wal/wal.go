@@ -35,8 +35,12 @@ const (
 
 var castagnoli = crc32.MakeTable(crc32.Castagnoli)
 
+// file is written at explicit offsets, never in append mode: Windows
+// emulates append mode with an access right that cannot cut a partial
+// record off, and an explicit offset puts the next record right after the
+// last good one whatever a failed write left behind.
 type file interface {
-	io.Writer
+	io.WriterAt
 	Truncate(size int64) error
 	Sync() error
 	Close() error
@@ -61,7 +65,7 @@ func Path(dir string, seq uint64) string {
 // Create starts log seq in dir, truncating any leftover with that number,
 // and makes the new file's directory entry durable.
 func Create(dir string, seq uint64) (*Writer, error) {
-	f, err := os.OpenFile(Path(dir, seq), os.O_CREATE|os.O_TRUNC|os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(Path(dir, seq), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("wal: create: %w", err)
 	}
@@ -79,7 +83,7 @@ func OpenAppend(dir string, seq uint64, validBytes int64) (*Writer, error) {
 	if err := os.Truncate(path, validBytes); err != nil {
 		return nil, fmt.Errorf("wal: truncate torn tail: %w", err)
 	}
-	f, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0o644)
+	f, err := os.OpenFile(path, os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("wal: open: %w", err)
 	}
@@ -111,7 +115,7 @@ func (w *Writer) Append(payload []byte, sync bool) error {
 	binary.LittleEndian.PutUint32(b, uint32(len(payload)))
 	binary.LittleEndian.PutUint32(b[4:], crc32.Checksum(payload, castagnoli))
 	copy(b[recordHeader:], payload)
-	if _, err := w.f.Write(b); err != nil {
+	if _, err := w.f.WriteAt(b, w.size); err != nil {
 		if terr := w.f.Truncate(w.size); terr != nil {
 			w.err = fmt.Errorf("wal: unusable after a failed append (%w), cutting it off failed: %v", err, terr)
 			return w.err
