@@ -37,13 +37,15 @@ def read_queries():
     return out
 
 
-def dir_size(path):
-    if os.path.isfile(path):
-        return os.path.getsize(path)
+def allocated(*paths):
+    """Bytes the file system allocated for the files at paths, walking
+    directories; missing paths count as zero."""
     total = 0
-    for root, _, files in os.walk(path):
-        for f in files:
-            total += os.path.getsize(os.path.join(root, f))
+    for path in paths:
+        if os.path.isfile(path):
+            total += os.stat(path).st_blocks * 512
+        for root, _, files in os.walk(path):
+            total += sum(os.stat(os.path.join(root, f)).st_blocks * 512 for f in files)
     return total
 
 
@@ -184,6 +186,9 @@ class DuckDB:
         con.close()
         return self.path
 
+    def store_bytes(self):
+        return {"bytes": allocated(self.path, self.path + ".wal")}
+
     def load_durability(self):
         mode = self.duckdb.connect().execute("SELECT current_setting('fsync_mode')").fetchone()[0]
         how = {"STANDARD": "fsync(2)", "FULL": "F_FULLFSYNC", "NONE": "no sync"}.get(mode, "see DuckDB docs")
@@ -238,6 +243,17 @@ class ChDB:
         s.close()
         return self.path
 
+    def store_bytes(self):
+        """Only the table's active parts: inactive parts left behind by the
+        merge are excluded and reported apart."""
+        s = self.connect()
+        parts = self.query(s, "SELECT path, active FROM system.parts WHERE database = currentDatabase() AND table = 'e'")
+        s.close()
+        return {
+            "bytes": allocated(*(p for p, active in parts if active)),
+            "inactive_bytes": allocated(*(p for p, active in parts if not active)),
+        }
+
     def load_durability(self):
         s = self.connect()
         rows = self.query(s, "SELECT name, value FROM system.merge_tree_settings WHERE name IN ('fsync_after_insert', 'fsync_part_directory') ORDER BY name")
@@ -284,6 +300,9 @@ class SQLite:
         )
         subprocess.run(["sqlite3", self.path], input=script, text=True, check=True)
         return self.path
+
+    def store_bytes(self):
+        return {"bytes": allocated(self.path, self.path + "-wal", self.path + "-shm")}
 
     def load_durability(self):
         probe = self.path + ".pragmas"
@@ -472,7 +491,7 @@ def main():
             loaders[name] = (instances[name].clear, lambda e=instances[name]: e.load(args.csv))
     results["engines"] = timed_loads(loaders, args.load_reps)
     for name, r in results["engines"].items():
-        r["bytes"] = dir_size(r.pop("path"))
+        r.update({"bytes": allocated(r.pop("path"))} if name == "columnardb" else instances[name].store_bytes())
         r["load_durability"] = COLUMNARDB_LOAD_DURABILITY if name == "columnardb" else instances[name].load_durability()
         print(f"querying {name}", file=sys.stderr)
         if name == "columnardb":
