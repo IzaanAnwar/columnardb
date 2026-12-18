@@ -85,6 +85,9 @@ def main(path):
     print(f"\nLoad average (1, 5, 15 min): {before[0]:.2f} {before[1]:.2f} {before[2]:.2f} before, {after[0]:.2f} {after[1]:.2f} {after[2]:.2f} after.")
 
     insert_tables(r, engines)
+    if "fsync_probe" in r:
+        rates = "; ".join(f"{p['sync']}: {p['per_sec']:,.0f} per second ({p['ms_each']:.3f} ms each)" for p in r["fsync_probe"])
+        print(f"\nbench/fsyncprobe, {r['fsync_probe'][0]['syncs']} rounds of a 64-byte append and a sync in the work directory, measured: {rates}.")
     if "concurrent" in r:
         concurrent_table(r, engines)
 

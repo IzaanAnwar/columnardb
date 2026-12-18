@@ -620,6 +620,7 @@ def main():
     p.add_argument("--chdb-inserts", type=int, default=2000)
     p.add_argument("--engines", default="columnardb,duckdb,chdb,sqlite")
     p.add_argument("--out", required=True)
+    p.add_argument("--fsyncprobe", help="the bench/fsyncprobe binary; measured when given")
     p.add_argument("--revision", default="unknown", help="the columnardb revision that was built")
     args = p.parse_args()
     os.makedirs(args.work, exist_ok=True)
@@ -651,6 +652,10 @@ def main():
             r.update(query_columnardb(args, cdb_dir))
         else:
             r.update(query_engine(instances[name], args))
+
+    if args.fsyncprobe:
+        probe = subprocess.run([args.fsyncprobe, "-path", os.path.join(args.work, "fsyncprobe.bin")], check=True, capture_output=True, text=True)
+        results["fsync_probe"] = [json.loads(line) for line in probe.stdout.splitlines()]
 
     results["inserts"] = {level: {} for level in INSERT_LEVELS}
     for level in INSERT_LEVELS:
