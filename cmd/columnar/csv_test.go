@@ -87,6 +87,7 @@ func TestCSVParser_MatchesEncodingCSV(t *testing.T) {
 		{"tsv unterminated", "\"abc\td\n", '\t'},
 		{"tsv cr after quote", "\"a\"\rb\nc\"\n7\n", '\t'},
 		{"lone cr at eof", "n\n1\n\r", ','},
+		{"tsv open quote then cr at eof", "v\n\"\r", '\t'},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -150,15 +151,28 @@ func TestCSVParser_RandomRoundTrip(t *testing.T) {
 	}
 }
 
-// A bad quote on a later line of a multi-line record is reported where it
-// is, as encoding/csv does, not only where the record starts.
+// Quote errors are reported where encoding/csv reports them: on the line
+// the bad quote is on, and an unterminated quote at the end of the line
+// its field ends on.
 func TestImport_QuoteErrorPosition(t *testing.T) {
 	t.Parallel()
-	tmp := t.TempDir()
-	_, err := runCLI(t, "", "import", filepath.Join(tmp, "db"), writeFile(t, tmp, "in.csv", "a,b\n\"one\ntwo\"oops,3\n"))
-	want := `in.csv: line 3, column 4 (record from line 2): extraneous or missing " in a quoted field`
-	if err == nil || !strings.HasSuffix(err.Error(), want) {
-		t.Fatalf("got error %v, want one ending %q", err, want)
+	tests := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{"bad quote on a later line", "a,b\n\"one\ntwo\"oops,3\n", `line 3, column 4 (record from line 2): extraneous or missing " in a quoted field`},
+		{"unterminated at eof", "a\n\"abc\n", `line 2, column 6: extraneous or missing " in a quoted field`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			_, err := runCLI(t, "", "import", filepath.Join(tmp, "db"), writeFile(t, tmp, "in.csv", tt.in))
+			if err == nil || !strings.HasSuffix(err.Error(), "in.csv: "+tt.want) {
+				t.Fatalf("got error %v, want one ending %q", err, tt.want)
+			}
+		})
 	}
 }
 

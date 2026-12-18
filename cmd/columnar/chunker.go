@@ -30,6 +30,7 @@ type chunker struct {
 	pending []byte
 	isEOF   bool
 	readErr error
+	scanned int // len(pending) when a scan last found too few records
 	line    int
 	estSize int
 	free    chan []byte
@@ -45,18 +46,23 @@ func newChunker(r io.Reader, scan recordScanner, buffers int) *chunker {
 // error.
 func (c *chunker) next(want int) (chunk, error) {
 	for {
-		end, n := c.scan(c.pending, want, c.isEOF)
-		if n == want || c.isEOF {
-			if c.isEOF && len(c.pending) == 0 {
-				return chunk{}, io.EOF
-			}
-			return c.cut(end, n), nil
-		}
-		if c.readErr != nil {
-			if n > 0 {
+		// Rescanning only once the pending bytes have doubled keeps the
+		// scanning of a record longer than many reads linear in its size.
+		if c.isEOF || c.readErr != nil || len(c.pending) >= 2*c.scanned {
+			end, n := c.scan(c.pending, want, c.isEOF)
+			if n == want || c.isEOF {
+				if c.isEOF && len(c.pending) == 0 {
+					return chunk{}, io.EOF
+				}
 				return c.cut(end, n), nil
 			}
-			return chunk{}, c.readErr
+			if c.readErr != nil {
+				if n > 0 {
+					return c.cut(end, n), nil
+				}
+				return chunk{}, c.readErr
+			}
+			c.scanned = len(c.pending)
 		}
 		c.readErr = c.fill()
 	}
@@ -64,6 +70,7 @@ func (c *chunker) next(want int) (chunk, error) {
 
 func (c *chunker) cut(end, rows int) chunk {
 	out := chunk{data: c.pending[:end], line: c.line, rows: rows}
+	c.scanned = 0
 	c.line += bytes.Count(out.data, []byte{'\n'})
 	c.estSize = max(minChunkBytes, end+end/8)
 	tail := c.pending[end:]
@@ -72,15 +79,12 @@ func (c *chunker) cut(end, rows int) chunk {
 	return out
 }
 
-// fill reads up to about one more chunk's worth of input, doubling the target
-// when the pending bytes already hold that much without a full chunk.
+// fill reads up to about one more chunk's worth of input, doubling the
+// buffer when it is too small.
 func (c *chunker) fill() error {
 	want := max(len(c.pending)+c.estSize/4, c.estSize)
-	if len(c.pending) >= c.estSize {
-		want = 2 * len(c.pending)
-	}
 	if want > cap(c.pending) {
-		grown := make([]byte, len(c.pending), want)
+		grown := make([]byte, len(c.pending), max(want, 2*cap(c.pending)))
 		copy(grown, c.pending)
 		c.pending = grown
 	}

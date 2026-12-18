@@ -105,7 +105,8 @@ func (p *csvParser) quoted(s string, pos int) (string, int, error) {
 				return "", 0, p.errorAt(s, pos, len(s), errQuote)
 			}
 			p.line += strings.Count(s[pos:], "\n")
-			return p.unescape(s[pos:], escaped), len(s), nil
+			// Only the input's end can end s in a CR; encoding/csv drops it.
+			return p.unescape(strings.TrimSuffix(s[pos:], "\r"), escaped), len(s), nil
 		}
 		q += i
 		end := q + 1
@@ -157,12 +158,18 @@ func (e *parseError) Error() string {
 func (e *parseError) Unwrap() error { return e.err }
 
 // errorAt reports err at offset at of s; from is an offset of the same
-// record at or before it that lies on line p.line.
+// record at or before it that lies on line p.line. An error at the end of
+// input that ends in a newline belongs to the line that newline ends, as
+// encoding/csv reports it.
 func (p *csvParser) errorAt(s string, from, at int, err error) error {
+	lineEnd := at
+	if at == len(s) && at > from && s[at-1] == '\n' {
+		lineEnd--
+	}
 	return &parseError{
 		start:  p.start,
-		line:   p.line + strings.Count(s[from:at], "\n"),
-		column: at - strings.LastIndexByte(s[:at], '\n'),
+		line:   p.line + strings.Count(s[from:lineEnd], "\n"),
+		column: at - strings.LastIndexByte(s[:lineEnd], '\n'),
 		err:    err,
 	}
 }
