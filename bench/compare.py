@@ -1,0 +1,395 @@
+"""Cross-engine benchmark: columnardb, DuckDB, chDB (ClickHouse) and SQLite.
+
+Every engine loads the same CSV with its own fastest loader, then runs the
+same SQL in-process. Results are cross-checked so no engine wins by
+computing something different. Run through bench/run.sh.
+"""
+
+import argparse
+import json
+import math
+import os
+import shutil
+import sqlite3
+import statistics
+import subprocess
+import sys
+import time
+
+QUERIES_FILE = os.path.join(os.path.dirname(__file__), "queries.txt")
+
+
+def read_queries():
+    out = []
+    for line in open(QUERIES_FILE):
+        line = line.strip()
+        if not line or line.startswith("#"):
+            continue
+        qid, what, sql = line.split("|", 2)
+        out.append((qid, what, sql))
+    return out
+
+
+def dir_size(path):
+    if os.path.isfile(path):
+        return os.path.getsize(path)
+    total = 0
+    for root, _, files in os.walk(path):
+        for f in files:
+            total += os.path.getsize(os.path.join(root, f))
+    return total
+
+
+def timed_runs(run, reps):
+    run()
+    times = []
+    for _ in range(reps):
+        start = time.perf_counter()
+        result = run()
+        times.append((time.perf_counter() - start) * 1000)
+    times.sort()
+    return times[0], times[len(times) // 2], result
+
+
+def normalize(v):
+    if v is None:
+        return None
+    if hasattr(v, "isoformat"):
+        s = v.isoformat()
+        s = s.replace("+00:00", "")
+        if "." in s:
+            head, frac = s.split(".", 1)
+            s = head + "." + (frac + "000")[:3]
+        else:
+            s += ".000"
+        return s.rstrip("Z") + "Z"
+    if isinstance(v, bool):
+        return int(v)
+    if isinstance(v, (int, float)):
+        return float(v)
+    if isinstance(v, str) and len(v) >= 19 and v[4] == "-" and v[10] in "T ":
+        return v.replace(" ", "T").rstrip("Z") + "Z"
+    return v
+
+
+def same(a, b):
+    if len(a) != len(b):
+        return False
+    for ra, rb in zip(a, b):
+        if len(ra) != len(rb):
+            return False
+        for x, y in zip(ra, rb):
+            x, y = normalize(x), normalize(y)
+            if isinstance(x, float) and isinstance(y, float):
+                if not math.isclose(x, y, rel_tol=1e-9, abs_tol=1e-9):
+                    return False
+            elif x != y:
+                return False
+    return True
+
+
+class DuckDB:
+    name = "duckdb"
+
+    def __init__(self, work):
+        import duckdb
+
+        self.duckdb = duckdb
+        self.path = os.path.join(work, "duck.db")
+
+    def load(self, csv):
+        if os.path.exists(self.path):
+            os.remove(self.path)
+        con = self.duckdb.connect(self.path)
+        con.execute("SET TimeZone = 'UTC'")
+        con.execute(f"CREATE TABLE e AS SELECT * FROM read_csv('{csv}', timestampformat = '%Y-%m-%dT%H:%M:%S.%gZ')")
+        con.execute("CHECKPOINT")
+        con.close()
+        return self.path
+
+    def connect(self):
+        con = self.duckdb.connect(self.path, read_only=True)
+        con.execute("SET TimeZone = 'UTC'")
+        return con
+
+    def query(self, con, sql):
+        return con.execute(sql).fetchall()
+
+    def inserts(self, work, n):
+        path = os.path.join(work, "duck-inserts.db")
+        if os.path.exists(path):
+            os.remove(path)
+        con = self.duckdb.connect(path)
+        con.execute("CREATE TABLE t (ts TIMESTAMP, user_id BIGINT, event VARCHAR, latency_ms BIGINT)")
+        start = time.perf_counter()
+        for i in range(n):
+            con.execute("INSERT INTO t VALUES (to_timestamp(?), ?, 'view', ?)", [1767225600 + i / 1000, i % 1000, i % 200])
+        con.close()
+        return time.perf_counter() - start
+
+
+class ChDB:
+    name = "chdb"
+
+    def __init__(self, work):
+        from chdb import session
+
+        self.session = session
+        self.path = os.path.join(work, "chdb")
+
+    def load(self, csv):
+        shutil.rmtree(self.path, ignore_errors=True)
+        s = self.session.Session(self.path)
+        s.query(
+            "CREATE TABLE e (ts DateTime64(3, 'UTC'), user_id Int64, country String, event String, device String, "
+            "amount Nullable(Float64), latency_ms Int64, is_bot Bool, path String) ENGINE = MergeTree ORDER BY tuple()"
+        )
+        s.query(
+            f"INSERT INTO e SELECT * FROM file('{csv}', CSVWithNames, "
+            "'ts DateTime64(3, \\'UTC\\'), user_id Int64, country String, event String, device String, "
+            "amount Nullable(Float64), latency_ms Int64, is_bot Bool, path String') "
+            "SETTINGS date_time_input_format = 'best_effort'"
+        )
+        s.query("OPTIMIZE TABLE e FINAL")
+        s.close()
+        return self.path
+
+    def connect(self):
+        return self.session.Session(self.path)
+
+    def query(self, s, sql):
+        res = s.query(sql + " SETTINGS session_timezone = 'UTC'", "JSONCompact")
+        return [tuple(r) for r in json.loads(res.bytes())["data"]]
+
+    def inserts(self, work, n):
+        path = os.path.join(work, "chdb-inserts")
+        shutil.rmtree(path, ignore_errors=True)
+        s = self.session.Session(path)
+        s.query("CREATE TABLE t (ts DateTime64(3), user_id Int64, event String, latency_ms Int64) ENGINE = MergeTree ORDER BY tuple()")
+        start = time.perf_counter()
+        for i in range(n):
+            s.query(f"INSERT INTO t VALUES ({1767225600 + i / 1000}, {i % 1000}, 'view', {i % 200})")
+        s.close()
+        return time.perf_counter() - start
+
+
+class SQLite:
+    name = "sqlite"
+
+    def __init__(self, work):
+        self.path = os.path.join(work, "lite.db")
+
+    def load(self, csv):
+        if os.path.exists(self.path):
+            os.remove(self.path)
+        script = (
+            "CREATE TABLE e (ts TEXT, user_id INTEGER, country TEXT, event TEXT, device TEXT, amount REAL, latency_ms INTEGER, is_bot INTEGER, path TEXT);\n"
+            f".import --csv --skip 1 {csv} e\n"
+            "UPDATE e SET amount = NULL WHERE amount = '';\n"
+            "UPDATE e SET is_bot = (is_bot = 'true');\n"
+            "VACUUM;\n"
+        )
+        subprocess.run(["sqlite3", self.path], input=script, text=True, check=True)
+        return self.path
+
+    def connect(self):
+        return sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
+
+    def query(self, con, sql):
+        return con.execute(sql).fetchall()
+
+    def inserts(self, work, n):
+        path = os.path.join(work, "lite-inserts.db")
+        for suffix in ("", "-wal", "-shm"):
+            if os.path.exists(path + suffix):
+                os.remove(path + suffix)
+        con = sqlite3.connect(path, isolation_level=None)
+        con.execute("PRAGMA journal_mode = WAL")
+        con.execute("PRAGMA synchronous = NORMAL")
+        con.execute("CREATE TABLE t (ts INTEGER, user_id INTEGER, event TEXT, latency_ms INTEGER)")
+        start = time.perf_counter()
+        for i in range(n):
+            con.execute("INSERT INTO t VALUES (?, ?, 'view', ?)", (1767225600000 + i, i % 1000, i % 200))
+        con.close()
+        return time.perf_counter() - start
+
+
+def run_columnardb(args, work):
+    out = {}
+    cdb_dir = os.path.join(work, "cdb")
+    shutil.rmtree(cdb_dir, ignore_errors=True)
+    start = time.perf_counter()
+    subprocess.run([args.columnar, "import", cdb_dir, args.csv], check=True, stdout=subprocess.DEVNULL)
+    out["load_s"] = time.perf_counter() - start
+    out["bytes"] = dir_size(cdb_dir)
+    res = subprocess.run([args.cdbbench, "query", "-d", cdb_dir, "-q", QUERIES_FILE, "-reps", str(args.reps)], check=True, capture_output=True, text=True)
+    out["queries"] = {}
+    for line in res.stdout.splitlines():
+        m = json.loads(line)
+        out["queries"][m["id"]] = m
+    return cdb_dir, out
+
+
+def bench_engine(engine, args, work):
+    out = {}
+    start = time.perf_counter()
+    path = engine.load(args.csv)
+    out["load_s"] = time.perf_counter() - start
+    out["bytes"] = dir_size(path)
+    con = engine.connect()
+    out["queries"] = {}
+    for qid, _, sql in read_queries():
+        try:
+            best, med, rows = timed_runs(lambda: engine.query(con, sql), args.reps)
+            out["queries"][qid] = {"best_ms": best, "median_ms": med, "result": [list(r) for r in rows[:5]], "rows": len(rows)}
+        except Exception as e:
+            out["queries"][qid] = {"error": str(e).splitlines()[0][:200]}
+    return out
+
+
+def cold_open(engine_name, args, work, cdb_dir):
+    sql = "SELECT event, count(*), avg(latency_ms) FROM e GROUP BY event ORDER BY event"
+    if engine_name == "columnardb":
+        times = []
+        for _ in range(5):
+            r = subprocess.run([args.cdbbench, "open", "-d", cdb_dir, "-sql", sql], check=True, capture_output=True, text=True)
+            times.append(json.loads(r.stdout)["best_ms"])
+        return min(times)
+    code = f"""
+import sys, time, json
+sys.path.insert(0, {os.path.dirname(os.path.abspath(__file__))!r})
+import compare
+e = compare.{ {'duckdb': 'DuckDB', 'chdb': 'ChDB', 'sqlite': 'SQLite'}[engine_name] }({work!r})
+start = time.perf_counter()
+con = e.connect()
+e.query(con, {sql!r})
+print((time.perf_counter() - start) * 1000)
+"""
+    times = []
+    for _ in range(5):
+        r = subprocess.run([sys.executable, "-c", code], check=True, capture_output=True, text=True)
+        times.append(float(r.stdout.strip().splitlines()[-1]))
+    return min(times)
+
+
+WRITER = """
+import sys, time
+kind, path = sys.argv[1], sys.argv[2]
+deadline = time.time() + float(sys.argv[3])
+if kind == "duckdb":
+    import duckdb
+    con = duckdb.connect(path)
+    while time.time() < deadline:
+        con.execute("INSERT INTO e (user_id, event, latency_ms) VALUES (1, 'view', 1)")
+elif kind == "sqlite":
+    import sqlite3
+    con = sqlite3.connect(path, isolation_level=None)
+    con.execute("PRAGMA journal_mode = WAL")
+    while time.time() < deadline:
+        con.execute("INSERT INTO e (user_id, event, latency_ms) VALUES (1, 'view', 1)")
+"""
+
+READER = """
+import sys, time, json
+sys.path.insert(0, sys.argv[4])
+import compare
+kind, work, secs = sys.argv[1], sys.argv[2], float(sys.argv[3])
+e = {"duckdb": compare.DuckDB, "sqlite": compare.SQLite}[kind](work)
+try:
+    con = e.connect()
+except Exception as ex:
+    print(json.dumps({"error": str(ex).splitlines()[0][:160]}))
+    sys.exit(0)
+times = []
+deadline = time.time() + secs
+while time.time() < deadline:
+    s = time.perf_counter()
+    try:
+        e.query(con, "SELECT count(*) FROM e WHERE event = 'view'")
+    except Exception as ex:
+        print(json.dumps({"error": str(ex).splitlines()[0][:160]}))
+        sys.exit(0)
+    times.append((time.perf_counter() - s) * 1000)
+times.sort()
+print(json.dumps({"queries": len(times), "median_ms": times[len(times) // 2]}))
+"""
+
+
+def concurrent(args, work, cdb_dir):
+    """A second process reads while the first one writes."""
+    out = {}
+    here = os.path.dirname(os.path.abspath(__file__))
+    secs = 4
+    for kind, path in (("duckdb", os.path.join(work, "duck.db")), ("sqlite", os.path.join(work, "lite.db"))):
+        w = subprocess.Popen([sys.executable, "-c", WRITER, kind, path, str(secs + 2)])
+        time.sleep(1)
+        r = subprocess.run([sys.executable, "-c", READER, kind, work, str(secs), here], capture_output=True, text=True)
+        w.wait()
+        out[kind] = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"error": r.stderr.strip()[-160:]}
+    ins = os.path.join(work, "cdb-concurrent")
+    shutil.rmtree(ins, ignore_errors=True)
+    shutil.copytree(cdb_dir, ins)
+    wr = subprocess.Popen([args.cdbbench, "append", "-d", ins, "-for", f"{secs + 2}s"], stdout=subprocess.PIPE, text=True)
+    time.sleep(1)
+    r = subprocess.run([args.cdbbench, "reader", "-d", ins, "-sql", "SELECT count(*) FROM e WHERE event = 'view'", "-for", f"{secs}s"], capture_output=True, text=True)
+    wout, _ = wr.communicate()
+    m = json.loads(r.stdout.strip().splitlines()[-1]) if r.stdout.strip() else {"error": r.stderr.strip()[-160:]}
+    out["columnardb"] = {"queries": m.get("rows"), "median_ms": m.get("median_ms"), "error": m.get("error"), "note": m.get("comment")}
+    if wout.strip():
+        out["columnardb"]["writer"] = json.loads(wout.strip().splitlines()[-1])
+    return out
+
+
+def main():
+    p = argparse.ArgumentParser()
+    p.add_argument("--csv", required=True)
+    p.add_argument("--work", required=True)
+    p.add_argument("--columnar", required=True)
+    p.add_argument("--cdbbench", required=True)
+    p.add_argument("--reps", type=int, default=5)
+    p.add_argument("--inserts", type=int, default=100000)
+    p.add_argument("--chdb-inserts", type=int, default=2000)
+    p.add_argument("--engines", default="columnardb,duckdb,chdb,sqlite")
+    p.add_argument("--out", required=True)
+    args = p.parse_args()
+    os.makedirs(args.work, exist_ok=True)
+    engines = args.engines.split(",")
+    results = {"rows": sum(1 for _ in open(args.csv)) - 1, "engines": {}}
+
+    cdb_dir = None
+    if "columnardb" in engines:
+        cdb_dir, results["engines"]["columnardb"] = run_columnardb(args, args.work)
+    classes = {"duckdb": DuckDB, "chdb": ChDB, "sqlite": SQLite}
+    for name in engines:
+        if name in classes:
+            print(f"benchmarking {name}", file=sys.stderr)
+            results["engines"][name] = bench_engine(classes[name](args.work), args, args.work)
+
+    for name in engines:
+        if name == "columnardb":
+            d = os.path.join(args.work, "cdb-inserts")
+            for mode in ("process", "sync"):
+                shutil.rmtree(d, ignore_errors=True)
+                r = subprocess.run([args.cdbbench, "inserts", "-d", d, "-n", str(args.inserts), "-durability", mode], check=True, capture_output=True, text=True)
+                results["engines"][name][f"inserts_{mode}_per_s"] = json.loads(r.stdout)["per_sec"]
+        else:
+            n = args.chdb_inserts if name == "chdb" else args.inserts
+            secs = classes[name](args.work).inserts(args.work, n)
+            results["engines"][name]["inserts_per_s"] = n / secs
+        results["engines"][name]["open_ms"] = cold_open(name, args, args.work, cdb_dir)
+
+    if "columnardb" in engines:
+        results["concurrent"] = concurrent(args, args.work, cdb_dir)
+
+    reference = results["engines"].get("duckdb", {}).get("queries", {})
+    for name, r in results["engines"].items():
+        for qid, q in r["queries"].items():
+            ref = reference.get(qid)
+            if ref and "result" in ref and "result" in q:
+                q["matches_duckdb"] = same(q["result"], ref["result"])
+    json.dump(results, open(args.out, "w"), indent=1, default=str)
+    print(f"wrote {args.out}", file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

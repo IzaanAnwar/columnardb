@@ -1,0 +1,256 @@
+// Command cdbbench measures columnardb for the cross-engine benchmarks. It
+// prints one JSON object per measurement, the format bench/compare.py reads
+// for every engine.
+//
+//	cdbbench query   -d dir -q queries.txt [-reps 5]
+//	cdbbench inserts -d dir -n rows [-durability process|sync]
+//	cdbbench open    -d dir -sql "<query>"
+//	cdbbench reader  -d dir -sql "<query>" -for 5s
+//	cdbbench append  -d dir -for 5s
+package main
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"flag"
+	"fmt"
+	"os"
+	"slices"
+	"strings"
+	"time"
+
+	columnardb "github.com/IzaanAnwar/columnardb"
+)
+
+type measurement struct {
+	Engine  string  `json:"engine"`
+	Kind    string  `json:"kind"`
+	ID      string  `json:"id,omitempty"`
+	BestMS  float64 `json:"best_ms,omitempty"`
+	MedMS   float64 `json:"median_ms,omitempty"`
+	Rows    int     `json:"rows,omitempty"`
+	PerSec  float64 `json:"per_sec,omitempty"`
+	Result  [][]any `json:"result,omitempty"`
+	Error   string  `json:"error,omitempty"`
+	Comment string  `json:"comment,omitempty"`
+}
+
+func main() {
+	if len(os.Args) < 2 {
+		fmt.Fprintln(os.Stderr, "usage: cdbbench query|inserts|open|reader [flags]")
+		os.Exit(2)
+	}
+	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
+	dir := fs.String("d", "", "datastore directory")
+	queries := fs.String("q", "", "queries file")
+	reps := fs.Int("reps", 5, "timed runs per query, after one warm-up")
+	n := fs.Int("n", 100000, "rows to insert")
+	durability := fs.String("durability", "process", "process or sync")
+	sql := fs.String("sql", "", "query")
+	dur := fs.Duration("for", 5*time.Second, "how long the reader runs")
+	_ = fs.Parse(os.Args[2:])
+	ctx := context.Background()
+	enc := json.NewEncoder(os.Stdout)
+	var err error
+	switch os.Args[1] {
+	case "query":
+		err = runQueries(ctx, enc, *dir, *queries, *reps)
+	case "inserts":
+		err = runInserts(enc, *dir, *n, *durability)
+	case "open":
+		err = runOpen(ctx, enc, *dir, *sql)
+	case "reader":
+		err = runReader(ctx, enc, *dir, *sql, *dur)
+	case "append":
+		err = runAppend(enc, *dir, *dur)
+	default:
+		err = fmt.Errorf("unknown command %q", os.Args[1])
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cdbbench:", err)
+		os.Exit(1)
+	}
+}
+
+type query struct{ id, sql string }
+
+func readQueries(path string) ([]query, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	var qs []query
+	sc := bufio.NewScanner(f)
+	for sc.Scan() {
+		line := strings.TrimSpace(sc.Text())
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		parts := strings.SplitN(line, "|", 3)
+		if len(parts) != 3 {
+			return nil, fmt.Errorf("bad query line %q", line)
+		}
+		qs = append(qs, query{parts[0], parts[2]})
+	}
+	return qs, sc.Err()
+}
+
+func ms(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+func runQueries(ctx context.Context, enc *json.Encoder, dir, path string, reps int) error {
+	qs, err := readQueries(path)
+	if err != nil {
+		return err
+	}
+	db, err := columnardb.Open(dir, columnardb.ReadOnly())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	for _, q := range qs {
+		m := measurement{Engine: "columnardb", Kind: "query", ID: q.id}
+		res, err := db.SQL(ctx, q.sql)
+		if err != nil {
+			m.Error = err.Error()
+			_ = enc.Encode(m)
+			continue
+		}
+		times := make([]time.Duration, reps)
+		for i := range times {
+			start := time.Now()
+			if res, err = db.SQL(ctx, q.sql); err != nil {
+				return fmt.Errorf("%s: %w", q.id, err)
+			}
+			times[i] = time.Since(start)
+		}
+		slices.Sort(times)
+		m.BestMS, m.MedMS = ms(times[0]), ms(times[len(times)/2])
+		m.Rows = res.Len()
+		for i := 0; i < min(res.Len(), 5); i++ {
+			m.Result = append(m.Result, jsonRow(res.Row(i)))
+		}
+		if err := enc.Encode(m); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func jsonRow(row []any) []any {
+	for i, v := range row {
+		if t, ok := v.(time.Time); ok {
+			row[i] = t.UTC().Format("2006-01-02T15:04:05.000Z")
+		}
+	}
+	return row
+}
+
+var insertSchema = &columnardb.Schema{Version: 1, Columns: []columnardb.Column{
+	{Name: "ts", Type: columnardb.Timestamp},
+	{Name: "user_id", Type: columnardb.Int64},
+	{Name: "event", Type: columnardb.String},
+	{Name: "latency_ms", Type: columnardb.Int64},
+}}
+
+// runInserts appends rows one call at a time, the pattern of an application
+// logging events as they happen.
+func runInserts(enc *json.Encoder, dir string, n int, durability string) error {
+	d := columnardb.DurabilityProcess
+	if durability == "sync" {
+		d = columnardb.DurabilitySync
+	}
+	db, err := columnardb.Create(dir, insertSchema, columnardb.WithDurability(d))
+	if err != nil {
+		return err
+	}
+	base := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	start := time.Now()
+	for i := 0; i < n; i++ {
+		if err := db.InsertRow(base.Add(time.Duration(i)*time.Millisecond), int64(i%1000), "view", int64(i%200)); err != nil {
+			return err
+		}
+	}
+	if err := db.Close(); err != nil {
+		return err
+	}
+	elapsed := time.Since(start)
+	return enc.Encode(measurement{Engine: "columnardb", Kind: "inserts", ID: durability, Rows: n, BestMS: ms(elapsed), PerSec: float64(n) / elapsed.Seconds()})
+}
+
+func runOpen(ctx context.Context, enc *json.Encoder, dir, sql string) error {
+	start := time.Now()
+	db, err := columnardb.Open(dir, columnardb.ReadOnly())
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if _, err := db.SQL(ctx, sql); err != nil {
+		return err
+	}
+	return enc.Encode(measurement{Engine: "columnardb", Kind: "open", BestMS: ms(time.Since(start))})
+}
+
+// runReader queries in a loop from its own process while another process
+// writes, and reports how many queries succeeded and their latency.
+func runReader(ctx context.Context, enc *json.Encoder, dir, sql string, d time.Duration) error {
+	db, err := columnardb.Open(dir, columnardb.ReadOnly())
+	if err != nil {
+		return enc.Encode(measurement{Engine: "columnardb", Kind: "reader", Error: err.Error()})
+	}
+	defer db.Close()
+	var times []time.Duration
+	var last int64
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		start := time.Now()
+		res, err := db.SQL(ctx, sql)
+		if err != nil {
+			return enc.Encode(measurement{Engine: "columnardb", Kind: "reader", Error: err.Error()})
+		}
+		times = append(times, time.Since(start))
+		last, _ = res.Int64(0, 0)
+	}
+	slices.Sort(times)
+	return enc.Encode(measurement{Engine: "columnardb", Kind: "reader", Rows: len(times), MedMS: ms(times[len(times)/2]), Comment: fmt.Sprintf("last count %d", last)})
+}
+
+// runAppend writes small batches into an existing events store and makes
+// each one visible to other processes, until the duration ends.
+func runAppend(enc *json.Encoder, dir string, d time.Duration) error {
+	db, err := columnardb.Open(dir)
+	if err != nil {
+		return err
+	}
+	b := db.NewBatch()
+	base := time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC)
+	rows, commits := 0, 0
+	deadline := time.Now().Add(d)
+	for time.Now().Before(deadline) {
+		b.Reset()
+		for i := 0; i < 1000; i++ {
+			b.Column("ts").Time(base.Add(time.Duration(rows+i) * time.Millisecond))
+			b.Column("user_id").Int64(int64(i))
+			b.Column("country").String("US")
+			b.Column("event").String("view")
+			b.Column("device").String("web")
+			b.Column("amount").Null(1)
+			b.Column("latency_ms").Int64(42)
+			b.Column("is_bot").Bool(false)
+			b.Column("path").String("/p/1")
+		}
+		if err := db.InsertBatch(b); err != nil {
+			return err
+		}
+		if err := db.Flush(); err != nil {
+			return err
+		}
+		rows += 1000
+		commits++
+	}
+	if err := db.Close(); err != nil {
+		return err
+	}
+	return enc.Encode(measurement{Engine: "columnardb", Kind: "append", Rows: rows, Comment: fmt.Sprintf("%d committed flushes", commits)})
+}
