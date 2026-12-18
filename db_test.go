@@ -161,3 +161,27 @@ func TestReadOnly_SeesCommittedWrites(t *testing.T) {
 		t.Fatalf("read-only insert: err = %v", err)
 	}
 }
+
+func TestBatch_BuildersSurviveReset(t *testing.T) {
+	t.Parallel()
+	db, err := Create(t.TempDir(), tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	b := db.NewBatch()
+	ids, names := b.Column("id"), b.Column("name")
+	for round := 0; round < 3; round++ {
+		for i := 0; i < 10; i++ {
+			ids.Int64(int64(round*10 + i))
+			names.String("x")
+		}
+		if err := db.InsertBatch(b); err != nil {
+			t.Fatal(err)
+		}
+		b.Reset()
+	}
+	if n := countRows(t, db); n != 30 {
+		t.Fatalf("rows = %d, want 30", n)
+	}
+}

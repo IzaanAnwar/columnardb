@@ -21,12 +21,17 @@ type Batch struct {
 	err    error
 }
 
-// ColumnBuilder appends values to one column of a Batch.
+// ColumnBuilder appends values to one column of a Batch. It stays valid
+// across Reset.
 type ColumnBuilder struct {
-	b   *Batch
-	col schema.Column
-	vec *vector.Vector
+	b       *Batch
+	col     schema.Column
+	isKnown bool
 }
+
+// vec is looked up on every call because InsertBatch hands the batch's
+// vectors to the buffer and Reset replaces them.
+func (c *ColumnBuilder) vec() *vector.Vector { return c.b.vecs[c.col.Index] }
 
 // NewBatch returns an empty batch for the current schema.
 func (db *DB) NewBatch() *Batch { return newBatch(db.Schema()) }
@@ -68,7 +73,7 @@ func (b *Batch) Column(name string) *ColumnBuilder {
 		b.setErr(fmt.Errorf("%w: %q", ErrUnknownColumn, name))
 		return &ColumnBuilder{b: b}
 	}
-	return &ColumnBuilder{b: b, col: c, vec: b.vecs[c.Index]}
+	return &ColumnBuilder{b: b, col: c, isKnown: true}
 }
 
 func (b *Batch) setErr(err error) {
@@ -78,7 +83,7 @@ func (b *Batch) setErr(err error) {
 }
 
 func (c *ColumnBuilder) check(t ...schema.ColumnType) bool {
-	if c.vec == nil {
+	if !c.isKnown {
 		return false
 	}
 	for _, want := range t {
@@ -93,8 +98,9 @@ func (c *ColumnBuilder) check(t ...schema.ColumnType) bool {
 // Int64 appends values to an int64 column.
 func (c *ColumnBuilder) Int64(values ...int64) *ColumnBuilder {
 	if c.check(schema.TypeInt64) {
+		v := c.vec()
 		for _, x := range values {
-			c.vec.AppendInt(x)
+			v.AppendInt(x)
 		}
 	}
 	return c
@@ -108,7 +114,7 @@ func (c *ColumnBuilder) Float64(values ...float64) *ColumnBuilder {
 				c.b.setErr(fmt.Errorf("column %q: NaN is not allowed", c.col.Name))
 				return c
 			}
-			c.vec.AppendFloat(x)
+			c.vec().AppendFloat(x)
 		}
 	}
 	return c
@@ -117,8 +123,9 @@ func (c *ColumnBuilder) Float64(values ...float64) *ColumnBuilder {
 // Bool appends values to a bool column.
 func (c *ColumnBuilder) Bool(values ...bool) *ColumnBuilder {
 	if c.check(schema.TypeBool) {
+		v := c.vec()
 		for _, x := range values {
-			c.vec.AppendBool(x)
+			v.AppendBool(x)
 		}
 	}
 	return c
@@ -127,8 +134,9 @@ func (c *ColumnBuilder) Bool(values ...bool) *ColumnBuilder {
 // String appends values to a string column.
 func (c *ColumnBuilder) String(values ...string) *ColumnBuilder {
 	if c.check(schema.TypeString) {
+		v := c.vec()
 		for _, x := range values {
-			c.vec.AppendString(x)
+			v.AppendString(x)
 		}
 	}
 	return c
@@ -137,8 +145,9 @@ func (c *ColumnBuilder) String(values ...string) *ColumnBuilder {
 // Time appends values to a timestamp column, at millisecond precision.
 func (c *ColumnBuilder) Time(values ...time.Time) *ColumnBuilder {
 	if c.check(schema.TypeTimestamp) {
+		v := c.vec()
 		for _, x := range values {
-			c.vec.AppendInt(x.UnixMilli())
+			v.AppendInt(x.UnixMilli())
 		}
 	}
 	return c
@@ -147,8 +156,9 @@ func (c *ColumnBuilder) Time(values ...time.Time) *ColumnBuilder {
 // UnixMilli appends epoch milliseconds to a timestamp column.
 func (c *ColumnBuilder) UnixMilli(values ...int64) *ColumnBuilder {
 	if c.check(schema.TypeTimestamp) {
+		v := c.vec()
 		for _, x := range values {
-			c.vec.AppendInt(x)
+			v.AppendInt(x)
 		}
 	}
 	return c
@@ -156,9 +166,9 @@ func (c *ColumnBuilder) UnixMilli(values ...int64) *ColumnBuilder {
 
 // Null appends n nulls.
 func (c *ColumnBuilder) Null(n int) *ColumnBuilder {
-	if c.vec != nil {
+	if c.isKnown {
 		for i := 0; i < n; i++ {
-			c.vec.AppendNull()
+			c.vec().AppendNull()
 		}
 	}
 	return c
@@ -166,8 +176,8 @@ func (c *ColumnBuilder) Null(n int) *ColumnBuilder {
 
 // Any appends a boxed value, converting it where that loses nothing.
 func (c *ColumnBuilder) Any(value any) *ColumnBuilder {
-	if c.vec != nil {
-		if err := c.vec.AppendAny(value); err != nil {
+	if c.isKnown {
+		if err := c.vec().AppendAny(value); err != nil {
 			c.b.setErr(fmt.Errorf("column %q: %w", c.col.Name, err))
 		}
 	}

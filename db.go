@@ -112,6 +112,9 @@ func Open(dir string, opts ...Option) (*DB, error) {
 	if err != nil {
 		return nil, err
 	}
+	if _, err := os.Stat(filepath.Join(dir, manifest.FileName)); errors.Is(err, os.ErrNotExist) {
+		return nil, ErrNotFound
+	}
 	var lock *fsutil.Lock
 	if !o.isReadOnly {
 		if lock, err = fsutil.TryLock(filepath.Join(dir, lockFile)); err != nil {
