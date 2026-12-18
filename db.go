@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
@@ -40,6 +41,10 @@ type DB struct {
 	segs     []*liveSegment
 	mem      *memtable
 	log      *wal.Writer
+
+	// nextSegID hands out segment ids to flushes and compactions, which
+	// may run at the same time.
+	nextSegID atomic.Uint64
 }
 
 // Schema describes a datastore's columns.
@@ -145,6 +150,7 @@ func open(dir string, o options, lock *fsutil.Lock) (*DB, error) {
 	if err := db.applyManifest(m, info); err != nil {
 		return fail(err)
 	}
+	db.nextSegID.Store(m.NextSegmentID)
 	if !o.isReadOnly {
 		if err := db.recover(); err != nil {
 			return fail(err)

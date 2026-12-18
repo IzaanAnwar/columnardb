@@ -129,11 +129,44 @@ func MinMaxSelected[T format.Unsigned](d []T, sel []uint64) (lo, hi T, ok bool) 
 	return lo, hi, ok
 }
 
+// Float2 is a compensated float sum: Hi holds the running sum and Lo the
+// rounding error lost so far. Parallel scans merge partial sums in whatever
+// order workers finish; plain float addition would then give answers that
+// differ run to run in the last bits. Carrying the error term makes the
+// result the correctly rounded sum in practice, whatever the order.
+type Float2 struct {
+	Hi, Lo float64
+}
+
+func twoSum(a, b float64) (s, e float64) {
+	s = a + b
+	bb := s - a
+	e = (a - (s - bb)) + (b - bb)
+	return s, e
+}
+
+// Add adds x.
+func (f *Float2) Add(x float64) {
+	var e float64
+	f.Hi, e = twoSum(f.Hi, x)
+	f.Lo += e
+}
+
+// Merge adds o.
+func (f *Float2) Merge(o Float2) {
+	var e float64
+	f.Hi, e = twoSum(f.Hi, o.Hi)
+	f.Lo += o.Lo + e
+}
+
+// Value returns the sum.
+func (f Float2) Value() float64 { return f.Hi + f.Lo }
+
 // SumFloatSelected sums selected floats.
-func SumFloatSelected(d []float64, sel []uint64) (sum float64, count uint64) {
+func SumFloatSelected(d []float64, sel []uint64) (sum Float2, count uint64) {
 	if sel == nil {
 		for _, x := range d {
-			sum += x
+			sum.Add(x)
 		}
 		return sum, uint64(len(d))
 	}
@@ -141,7 +174,7 @@ func SumFloatSelected(d []float64, sel []uint64) (sum float64, count uint64) {
 		count += uint64(bits.OnesCount64(w))
 		base := wi << 6
 		for w != 0 {
-			sum += d[base+bits.TrailingZeros64(w)]
+			sum.Add(d[base+bits.TrailingZeros64(w)])
 			w &= w - 1
 		}
 	}

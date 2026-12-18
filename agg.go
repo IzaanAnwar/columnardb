@@ -121,7 +121,7 @@ func (b *boundAgg) setOutputType() error {
 type accumulator struct {
 	count     int64
 	isum      kernel.Int128
-	fsum      float64
+	fsum      kernel.Float2
 	hasMinMax bool
 	imin      int64
 	imax      int64
@@ -148,7 +148,7 @@ func (a *accumulator) mergeIntRange(lo, hi int64) {
 
 func (a *accumulator) addFloat(x float64) {
 	a.count++
-	a.fsum += x
+	a.fsum.Add(x)
 	a.mergeFloatRange(x, x)
 }
 
@@ -173,7 +173,7 @@ func (a *accumulator) mergeStringRange(lo, hi string) {
 func (a *accumulator) merge(t schema.ColumnType, o *accumulator) {
 	a.count += o.count
 	a.isum.Merge(o.isum)
-	a.fsum += o.fsum
+	a.fsum.Merge(o.fsum)
 	if !o.hasMinMax {
 		return
 	}
@@ -196,7 +196,7 @@ func (b *boundAgg) appendResult(v *vector.Vector, a *accumulator) error {
 		if a.count == 0 {
 			v.AppendNull()
 		} else if b.out == schema.TypeFloat64 {
-			v.AppendFloat(a.fsum)
+			v.AppendFloat(a.fsum.Value())
 		} else {
 			s, ok := a.isum.Int64()
 			if !ok {
@@ -208,7 +208,7 @@ func (b *boundAgg) appendResult(v *vector.Vector, a *accumulator) error {
 		if a.count == 0 {
 			v.AppendNull()
 		} else if b.col.Type == schema.TypeFloat64 {
-			v.AppendFloat(a.fsum / float64(a.count))
+			v.AppendFloat(a.fsum.Value() / float64(a.count))
 		} else {
 			v.AppendFloat(a.isum.Float64() / float64(a.count))
 		}

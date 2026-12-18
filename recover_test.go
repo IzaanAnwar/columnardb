@@ -1,0 +1,135 @@
+package columnardb
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/IzaanAnwar/columnardb/internal/wal"
+)
+
+// crash abandons a DB the way a killed process would: no flush, no close
+// of the log, the lock released by the kernel.
+func crash(t *testing.T, db *DB) {
+	t.Helper()
+	db.mu.Lock()
+	db.isClosed = true
+	db.releaseSegments()
+	_ = db.lock.Unlock()
+	db.mu.Unlock()
+}
+
+func TestRecover_ReplaysLog(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithSegmentRows(1000))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 1500; i++ {
+		if err := db.InsertRow(int64(i), "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	crash(t, db)
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if n := countRows(t, db); n != 1500 {
+		t.Fatalf("rows after crash = %d, want 1500", n)
+	}
+	if n := countRows(t, db, Ge("id", 1000)); n != 500 {
+		t.Fatalf("replayed rows = %d, want 500", n)
+	}
+}
+
+func TestRecover_DropsTornTailAndOrphans(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(1), "a"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(2), "b"); err != nil {
+		t.Fatal(err)
+	}
+	logPath := wal.Path(filepath.Join(dir, walDir), db.log.Seq())
+	crash(t, db)
+
+	info, err := os.Stat(logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(logPath, info.Size()-3); err != nil {
+		t.Fatal(err)
+	}
+	orphan := filepath.Join(dir, segmentsDir, "000000000099.seg")
+	if err := os.WriteFile(orphan, []byte("half written"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := countRows(t, db); n != 1 {
+		t.Fatalf("rows = %d, want 1 (torn second record dropped)", n)
+	}
+	if _, err := os.Stat(orphan); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("orphan segment not removed: %v", err)
+	}
+	if err := db.InsertRow(int64(3), "c"); err != nil {
+		t.Fatal(err)
+	}
+	crash(t, db)
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if n := countRows(t, db); n != 2 {
+		t.Fatalf("rows after second crash = %d, want 2", n)
+	}
+}
+
+func TestOpen_DetectsCorruptSegment(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 500; i++ {
+		if err := db.InsertRow(int64(i*7), "name"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, segmentFileName(1))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[20] ^= 0xff
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Query().Where(Gt("id", 10)).Count(context.Background())
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("query over corrupt data: err = %v, want ErrCorrupt", err)
+	}
+}
