@@ -9,6 +9,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"unsafe"
+
+	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
 // Segment is an open, read-only segment. Its bytes are memory-mapped when
@@ -126,7 +128,7 @@ func (s *Segment) checkBounds(limit uint64) error {
 			if !inBounds(k.Data) || !inBounds(k.Valid) || !inBounds(k.Aux) {
 				return fmt.Errorf("%w: column %q block %d out of bounds", ErrCorrupt, c.Name, b)
 			}
-			if err := checkChunkShape(&k); err != nil {
+			if err := checkChunkShape(c.Type, &k); err != nil {
 				return fmt.Errorf("%w: column %q block %d: %v", ErrCorrupt, c.Name, b, err)
 			}
 		}
@@ -134,16 +136,29 @@ func (s *Segment) checkBounds(limit uint64) error {
 	return nil
 }
 
-func checkChunkShape(k *Chunk) error {
+func checkChunkShape(t schema.ColumnType, k *Chunk) error {
 	rows := uint64(k.Rows)
 	if k.Valid.Len != 0 && k.Valid.Len != uint64(bitsetBytes(rows)) {
 		return fmt.Errorf("validity is %d bytes, want %d", k.Valid.Len, bitsetBytes(rows))
+	}
+	if err := checkFloatEncoding(t, k); err != nil {
+		return err
 	}
 	switch k.Enc {
 	case EncConst:
 	case EncFOR:
 		if k.Width != 1 && k.Width != 2 && k.Width != 4 && k.Width != 8 {
 			return fmt.Errorf("bad width %d", k.Width)
+		}
+		if k.Data.Len != rows*uint64(k.Width) {
+			return fmt.Errorf("data is %d bytes, want %d", k.Data.Len, rows*uint64(k.Width))
+		}
+	case EncDecimal:
+		if k.Width != 1 && k.Width != 2 && k.Width != 4 {
+			return fmt.Errorf("bad decimal width %d", k.Width)
+		}
+		if k.Exp > MaxDecimalExp || k.Base < -maxDecimal || k.Base > maxDecimal {
+			return fmt.Errorf("bad decimal exponent %d or base %d", k.Exp, k.Base)
 		}
 		if k.Data.Len != rows*uint64(k.Width) {
 			return fmt.Errorf("data is %d bytes, want %d", k.Data.Len, rows*uint64(k.Width))
@@ -161,6 +176,21 @@ func checkChunkShape(k *Chunk) error {
 		}
 	default:
 		return fmt.Errorf("unknown encoding %d", k.Enc)
+	}
+	return nil
+}
+
+// checkFloatEncoding keeps float readers, which index by encoding, from
+// meeting an encoding they cannot read.
+func checkFloatEncoding(t schema.ColumnType, k *Chunk) error {
+	isFloat := t == schema.TypeFloat64
+	switch {
+	case isFloat && k.Enc != EncConst && k.Enc != EncPlain && k.Enc != EncDecimal:
+		return fmt.Errorf("encoding %d on a float column", k.Enc)
+	case isFloat && k.Enc == EncPlain && k.Aux.Len != 0:
+		return fmt.Errorf("string offsets on a float column")
+	case !isFloat && k.Enc == EncDecimal:
+		return fmt.Errorf("decimal encoding on a %s column", t)
 	}
 	return nil
 }

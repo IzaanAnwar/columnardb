@@ -74,18 +74,23 @@ func encodeIntChunk(rw *regionWriter, k *Chunk, vals []int64, valid bitset.Bits)
 		if isValidAt(valid, i) {
 			d = uint64(x) - uint64(lo)
 		}
-		switch w {
-		case 1:
-			buf[i] = byte(d)
-		case 2:
-			binary.LittleEndian.PutUint16(buf[i*2:], uint16(d))
-		case 4:
-			binary.LittleEndian.PutUint32(buf[i*4:], uint32(d))
-		default:
-			binary.LittleEndian.PutUint64(buf[i*8:], d)
-		}
+		putOffset(buf, w, i, d)
 	}
 	k.Data = rw.region(buf)
+}
+
+// putOffset writes offset d of row i at width w.
+func putOffset(buf []byte, w, i int, d uint64) {
+	switch w {
+	case 1:
+		buf[i] = byte(d)
+	case 2:
+		binary.LittleEndian.PutUint16(buf[i*2:], uint16(d))
+	case 4:
+		binary.LittleEndian.PutUint32(buf[i*4:], uint32(d))
+	default:
+		binary.LittleEndian.PutUint64(buf[i*8:], d)
+	}
 }
 
 func encodeFloatChunk(rw *regionWriter, k *Chunk, vals []float64, valid bitset.Bits) {
@@ -102,9 +107,13 @@ func encodeFloatChunk(rw *regionWriter, k *Chunk, vals []float64, valid bitset.B
 		hi = math.Max(hi, x)
 	}
 	k.Min, k.Max = math.Float64bits(lo), math.Float64bits(hi)
-	if !k.HasStats || lo == hi {
+	// Bits, not ==: a block holding both 0.0 and -0.0 is not constant.
+	if !k.HasStats || k.Min == k.Max {
 		k.Enc = EncConst
 		k.Base = int64(math.Float64bits(lo))
+		return
+	}
+	if encodeDecimalChunk(rw, k, vals, valid) {
 		return
 	}
 	k.Enc = EncPlain

@@ -25,11 +25,7 @@ func matchChunk(sl *segLeaf, cv format.ChunkView, rows int, out bitset.Bits) {
 	l := sl.leaf
 	switch l.col.Type {
 	case schema.TypeFloat64:
-		if cv.Enc == format.EncConst {
-			fillIf(out, rows, rangeKind(l, l.col.Type, cv.Min, cv.Max) == selAll)
-			return
-		}
-		kernel.RangeFloat(format.View[float64](cv.Data)[:rows], l.flo, l.fhi, out)
+		matchFloatRange(l, cv, rows, out)
 	case schema.TypeBool:
 		matchBools(l, cv, rows, out)
 	case schema.TypeString:
@@ -61,8 +57,30 @@ func matchIntRange(cv format.ChunkView, lo, hi int64, rows int, out bitset.Bits)
 		fillIf(out, rows, lo <= hi)
 		return
 	}
-	dlo := uint64(lo) - uint64(cv.Base)
-	span := uint64(hi) - uint64(lo)
+	rangeOffsets(cv, uint64(lo)-uint64(cv.Base), uint64(hi)-uint64(lo), rows, out)
+}
+
+// matchFloatRange filters decimal chunks on their integers: the float
+// bounds become an exact offset interval once per chunk.
+func matchFloatRange(l *leaf, cv format.ChunkView, rows int, out bitset.Bits) {
+	switch cv.Enc {
+	case format.EncConst:
+		fillIf(out, rows, rangeKind(l, l.col.Type, cv.Min, cv.Max) == selAll)
+	case format.EncDecimal:
+		dlo, span, ok := format.DecimalRange(cv.Chunk, l.flo, l.fhi)
+		if !ok {
+			out.Reset()
+			return
+		}
+		rangeOffsets(cv, dlo, span, rows, out)
+	default:
+		kernel.RangeFloat(format.View[float64](cv.Data)[:rows], l.flo, l.fhi, out)
+	}
+}
+
+// rangeOffsets sets the rows whose stored offset lies in [dlo, dlo+span].
+// Both must fit the chunk's width.
+func rangeOffsets(cv format.ChunkView, dlo, span uint64, rows int, out bitset.Bits) {
 	switch cv.Width {
 	case 1:
 		kernel.Range(format.View[uint8](cv.Data)[:rows], uint8(dlo), uint8(span), out)

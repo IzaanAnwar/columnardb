@@ -145,10 +145,14 @@ func updateBools(acc *accumulator, cv format.ChunkView, rows int, eff bitset.Bit
 
 func updateFloats(acc *accumulator, cv format.ChunkView, rows int, eff bitset.Bits, cnt int64, needsSum bool) {
 	acc.count += cnt
-	if cv.Enc == format.EncConst {
+	switch cv.Enc {
+	case format.EncConst:
 		x := math.Float64frombits(uint64(cv.Base))
 		acc.fsum.AddMul(x, int64(cnt))
 		acc.mergeFloatRange(x, x)
+		return
+	case format.EncDecimal:
+		updateDecimals(acc, cv, rows, eff, cnt, needsSum)
 		return
 	}
 	d := format.View[float64](cv.Data)[:rows]

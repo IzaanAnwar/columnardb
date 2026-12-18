@@ -53,7 +53,7 @@ func encodeFooter(f *Footer) []byte {
 		for j := range c.Chunks {
 			k := &c.Chunks[j]
 			e.u8(k.Enc)
-			e.u8(k.Width)
+			e.u8(packWidth(k))
 			e.sv(k.Base)
 			e.uv(uint64(k.Rows))
 			e.uv(uint64(k.Nulls))
@@ -193,7 +193,7 @@ func decodeFooter(b []byte) (*Footer, error) {
 		for j := 0; j < nk && d.err == nil; j++ {
 			k := &c.Chunks[j]
 			k.Enc = d.u8()
-			k.Width = d.u8()
+			unpackWidth(k, d.u8())
 			k.Base = d.sv()
 			k.Rows = uint32(d.uv())
 			k.Nulls = uint32(d.uv())
@@ -226,4 +226,21 @@ func decodeFooter(b []byte) (*Footer, error) {
 		}
 	}
 	return f, nil
+}
+
+// packWidth stores a decimal chunk's exponent in the high nibble of its
+// width byte, so the footer layout stays the same for every encoding and
+// older readers fail on the unknown encoding rather than misparse.
+func packWidth(k *Chunk) uint8 {
+	if k.Enc == EncDecimal {
+		return k.Width | k.Exp<<4
+	}
+	return k.Width
+}
+
+func unpackWidth(k *Chunk, b uint8) {
+	k.Width = b
+	if k.Enc == EncDecimal {
+		k.Width, k.Exp = b&0x0f, b>>4
+	}
 }
