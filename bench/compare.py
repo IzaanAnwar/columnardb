@@ -129,6 +129,36 @@ def work_relative(value, work):
     return value
 
 
+# What an engine's error says about the process that holds a lock: its
+# executable, PID and user. Only the fact that another process holds it is
+# kept, as is the error's class and message.
+HOLDER = re.compile(r"\bheld in /\S.*? \(PID \d+\)(?: by user \S+?)?(?=[.;,]?(?:\s|$))")
+PID = re.compile(r"\s*\(PID \d+\)")
+USER = re.compile(r"\s*by user \S+?(?=[.;,]?(?:\s|$))")
+LOCAL_PATH = re.compile(r"(?<![\w<>])/(?:Users|Library|private|var|opt|home|tmp|System|Applications)/\S*")
+
+
+def clean_error(text):
+    """An error message with what it says about other processes and local
+    directories removed: run after work_relative, so <work> paths stay."""
+    text = HOLDER.sub("held by another process", text)
+    text = PID.sub("", text)
+    text = USER.sub("", text)
+    return LOCAL_PATH.sub("<path>", text)
+
+
+def recordable(results, work):
+    """results as they are written: paths under the work directory as
+    <work>/..., and every error message cleaned."""
+    def clean(value):
+        if isinstance(value, dict):
+            return {k: clean_error(v) if k == "error" and isinstance(v, str) else clean(v) for k, v in value.items()}
+        if isinstance(value, list):
+            return [clean(v) for v in value]
+        return value
+    return clean(work_relative(results, work))
+
+
 def remove(*paths):
     for p in paths:
         if os.path.isdir(p):
@@ -797,7 +827,7 @@ def main():
 
     check_results(results["engines"])
     results["loadavg_after"] = os.getloadavg()
-    json.dump(work_relative(results, args.work), open(args.out, "w"), indent=1, default=str)
+    json.dump(recordable(results, args.work), open(args.out, "w"), indent=1, default=str)
     print(f"wrote {args.out}", file=sys.stderr)
 
 

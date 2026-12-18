@@ -1818,10 +1818,10 @@
    ]
   },
   "duckdb/1": {
-   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held in /Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python (PID 50959) by user izaan. See also https://duckdb.org/docs/current/connect/concurrency"
+   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held by another process. See also https://duckdb.org/docs/current/connect/concurrency"
   },
   "duckdb/1000": {
-   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held in /Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python (PID 57090) by user izaan. See also https://duckdb.org/docs/current/connect/concurrency"
+   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held by another process. See also https://duckdb.org/docs/current/connect/concurrency"
   },
   "chdb/1": {
    "error": "Failed to create connection: Code: 36. DB::Exception: Error initializing EmbeddedServer: Code: 76. DB::Exception: Cannot lock file <work>/concurrent/chdb/chdb/status. Another server instance in same directory is already running. (CANNOT_OPEN_FILE)"
@@ -1876,10 +1876,10 @@
    ]
   },
   "duckdb/1": {
-   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held in /Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python (PID 4662) by user izaan. See also https://duckdb.org/docs/current/connect/concurrency"
+   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held by another process. See also https://duckdb.org/docs/current/connect/concurrency"
   },
   "duckdb/1000": {
-   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held in /Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python (PID 10546) by user izaan. See also https://duckdb.org/docs/current/connect/concurrency"
+   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held by another process. See also https://duckdb.org/docs/current/connect/concurrency"
   },
   "chdb/1": {
    "error": "Failed to create connection: Code: 36. DB::Exception: Error initializing EmbeddedServer: Code: 76. DB::Exception: Cannot lock file <work>/concurrent/chdb/chdb/status. Another server instance in same directory is already running. (CANNOT_OPEN_FILE)"
