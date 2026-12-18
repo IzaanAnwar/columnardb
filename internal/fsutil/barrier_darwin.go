@@ -31,20 +31,64 @@ func barrier(f *os.File) error {
 	return nil
 }
 
+// FSType and Device report the file system type and the device of an open
+// file; tests swap them.
+var (
+	FSType = fsType
+	Device = device
+)
+
+func fsType(f *os.File) (string, error) {
+	var st syscall.Statfs_t
+	if err := withFd(f, func(fd int) error { return syscall.Fstatfs(fd, &st) }); err != nil {
+		return "", err
+	}
+	var b []byte
+	for _, c := range st.Fstypename {
+		if c == 0 {
+			break
+		}
+		b = append(b, byte(c))
+	}
+	return string(b), nil
+}
+
+func device(f *os.File) (int32, error) {
+	var st syscall.Stat_t
+	if err := withFd(f, func(fd int) error { return syscall.Fstat(fd, &st) }); err != nil {
+		return 0, err
+	}
+	return st.Dev, nil
+}
+
+func withFd(f *os.File, fn func(fd int) error) error {
+	rc, err := f.SyscallConn()
+	if err != nil {
+		return err
+	}
+	var ferr error
+	if err := rc.Control(func(fd uintptr) { ferr = fn(int(fd)) }); err != nil {
+		return err
+	}
+	return ferr
+}
+
 // BarrierSpans reports whether a barrier on any of paths orders writes to
 // all of them: they are on one device. It reports false if one cannot be
-// statted.
+// opened.
 func BarrierSpans(paths ...string) bool {
 	var dev int32
 	for i, p := range paths {
-		var st syscall.Stat_t
-		if err := syscall.Stat(p, &st); err != nil {
+		f, err := os.Open(p)
+		if err != nil {
 			return false
 		}
-		if i > 0 && st.Dev != dev {
+		d, err := Device(f)
+		_ = f.Close()
+		if err != nil || (i > 0 && d != dev) {
 			return false
 		}
-		dev = st.Dev
+		dev = d
 	}
 	return true
 }
