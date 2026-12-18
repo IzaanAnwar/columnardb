@@ -234,6 +234,37 @@ func TestImport_EmptyInput(t *testing.T) {
 	}
 }
 
+// The eight-bytes-at-a-time field scan stops where a byte-by-byte scan
+// does, for every stop byte at every offset and in both modes.
+func TestCSVParser_FieldEndMatchesByteScan(t *testing.T) {
+	t.Parallel()
+	for _, comma := range []byte{',', '\t'} {
+		for _, lenient := range []bool{false, true} {
+			p := csvParser{comma: comma, lenient: lenient}
+			for _, stop := range []byte{comma, '\n', '"', '\r', 0x80, 0xff, 0} {
+				for n := range 40 {
+					for at := range n + 1 {
+						b := []byte(strings.Repeat("x", n))
+						if at < n {
+							b[at] = stop
+						}
+						s := string(b)
+						for pos := range min(n, 9) + 1 {
+							want := pos
+							for want < len(s) && s[want] != comma && s[want] != '\n' && (lenient || s[want] != '"') {
+								want++
+							}
+							if got := p.fieldEnd(s, pos); got != want {
+								t.Fatalf("comma %q lenient %v: fieldEnd(%q, %d) = %d, want %d", comma, lenient, s, pos, got, want)
+							}
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
 // Many short quoted fields ahead of one long field on the same line must
 // not search the long field for a newline once per short field.
 func TestCSVScanner_WideQuotedLineIsLinear(t *testing.T) {
