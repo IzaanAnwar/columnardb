@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
@@ -38,11 +39,20 @@ func formatValue(v any) string {
 	case nil:
 		return "NULL"
 	case float64:
-		return strconv.FormatFloat(x, 'g', -1, 64)
+		return formatFloat(x)
 	case time.Time:
 		return x.Format("2006-01-02T15:04:05.000Z07:00")
 	}
 	return fmt.Sprint(v)
+}
+
+// formatFloat prints plain decimals for the magnitudes people read as
+// amounts and exponents only for the very large or very small.
+func formatFloat(x float64) string {
+	if a := math.Abs(x); a == 0 || a >= 1e-6 && a < 1e15 {
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	}
+	return strconv.FormatFloat(x, 'g', -1, 64)
 }
 
 func isNumeric(t columnardb.ColumnType) bool {

@@ -1,0 +1,127 @@
+package main
+
+import (
+	"errors"
+	"strings"
+)
+
+var (
+	errBareQuote = errors.New(`bare " in a field that is not quoted`)
+	errQuote     = errors.New(`extraneous or missing " in a quoted field`)
+)
+
+// csvParser splits RFC 4180 records held in a string. Fields are substrings
+// of the input, so a record costs no allocation unless a quoted field
+// holds an escaped quote or a CRLF line break. Lenient mode, used for TSV,
+// takes stray quotes literally as encoding/csv's LazyQuotes does.
+type csvParser struct {
+	comma   byte
+	lenient bool
+	fields  []string
+	line    int // line number of the parse position
+	start   int // line number the last record started on
+}
+
+// record parses the record starting at s[pos:] into p.fields and returns
+// the offset after it. Blank lines are skipped; ok is false when only
+// blank lines remain.
+func (p *csvParser) record(s string, pos int) (next int, ok bool, err error) {
+	for pos < len(s) && (s[pos] == '\n' || s[pos] == '\r' && pos+1 < len(s) && s[pos+1] == '\n') {
+		if s[pos] == '\r' {
+			pos++
+		}
+		pos++
+		p.line++
+	}
+	if pos == len(s) {
+		return pos, false, nil
+	}
+	p.start = p.line
+	p.fields = p.fields[:0]
+	for {
+		var f string
+		if pos < len(s) && s[pos] == '"' {
+			f, pos, err = p.quoted(s, pos+1)
+		} else {
+			f, pos, err = p.unquoted(s, pos)
+		}
+		if err != nil {
+			return 0, false, err
+		}
+		p.fields = append(p.fields, f)
+		if pos == len(s) {
+			return pos, true, nil
+		}
+		if s[pos] == '\n' {
+			p.line++
+			return pos + 1, true, nil
+		}
+		pos++
+	}
+}
+
+// unquoted returns the field at s[pos:] and the offset of the delimiter
+// or line end after it.
+func (p *csvParser) unquoted(s string, pos int) (string, int, error) {
+	i := pos
+	for ; i < len(s); i++ {
+		c := s[i]
+		if c == p.comma || c == '\n' {
+			break
+		}
+		if c == '"' && !p.lenient {
+			return "", 0, errBareQuote
+		}
+	}
+	f := s[pos:i]
+	if (i == len(s) || s[i] == '\n') && strings.HasSuffix(f, "\r") {
+		f = f[:len(f)-1]
+	}
+	return f, i, nil
+}
+
+// quoted returns the field whose content starts at s[pos:], after its
+// opening quote, and the offset just past its closing quote.
+func (p *csvParser) quoted(s string, pos int) (string, int, error) {
+	escaped := false
+	for i := pos; ; {
+		q := strings.IndexByte(s[i:], '"')
+		if q < 0 {
+			if !p.lenient {
+				return "", 0, errQuote
+			}
+			p.line += strings.Count(s[pos:], "\n")
+			return p.unescape(s[pos:], escaped), len(s), nil
+		}
+		q += i
+		end := q + 1
+		switch {
+		case end < len(s) && s[end] == '"':
+			escaped = true
+			i = end + 1
+			continue
+		case end == len(s) || s[end] == p.comma || s[end] == '\n':
+		case s[end] == '\r' && (end+1 == len(s) || s[end+1] == '\n'):
+			end++
+		case p.lenient:
+			i = end
+			continue
+		default:
+			return "", 0, errQuote
+		}
+		p.line += strings.Count(s[pos:q], "\n")
+		return p.unescape(s[pos:q], escaped), end, nil
+	}
+}
+
+// unescape undoes doubled quotes and turns CRLF into LF inside a quoted
+// field, as encoding/csv does.
+func (p *csvParser) unescape(f string, escaped bool) string {
+	if escaped {
+		f = strings.ReplaceAll(f, `""`, `"`)
+	}
+	if strings.Contains(f, "\r\n") {
+		f = strings.ReplaceAll(f, "\r\n", "\n")
+	}
+	return f
+}

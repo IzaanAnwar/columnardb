@@ -1,0 +1,147 @@
+package main
+
+import (
+	"bytes"
+	"encoding/csv"
+	"errors"
+	"io"
+	"math/rand/v2"
+	"slices"
+	"strings"
+	"testing"
+	"testing/iotest"
+)
+
+// splitCSV cuts input into chunks of want records, reading through r, and
+// parses every chunk on its own, the way an import does.
+func splitCSV(r io.Reader, comma byte, want int) ([][]string, error) {
+	c := newChunker(r, csvScanner(comma), 2)
+	var out [][]string
+	for {
+		ch, err := c.next(want)
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		p := csvParser{comma: comma, lenient: comma != ',', line: ch.line}
+		text := string(ch.data)
+		rows := 0
+		for pos := 0; ; {
+			next, ok, err := p.record(text, pos)
+			if err != nil {
+				return nil, err
+			}
+			if !ok {
+				break
+			}
+			out = append(out, slices.Clone(p.fields))
+			rows++
+			pos = next
+		}
+		if rows != ch.rows {
+			return nil, errors.New("chunk record count disagrees with its parse")
+		}
+		c.release(ch)
+	}
+}
+
+func readStdlib(input string, comma byte) ([][]string, error) {
+	r := csv.NewReader(strings.NewReader(input))
+	r.Comma = rune(comma)
+	r.FieldsPerRecord = -1
+	r.LazyQuotes = comma != ','
+	return r.ReadAll()
+}
+
+func TestCSVParser_MatchesEncodingCSV(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		in    string
+		comma byte
+	}{
+		{"plain", "a,b\n1,2\n", ','},
+		{"crlf", "a,b\r\n1,2\r\n", ','},
+		{"blank lines", "a,b\n\n1,2\n\r\n\n3,4\n", ','},
+		{"no final newline", "a,b\n1,2", ','},
+		{"carriage return at eof", "a,b\n1,2\r", ','},
+		{"quoted comma", "a,b\n\"x,y\",z\n", ','},
+		{"quoted newline", "a,b\n\"line1\nline2\",2\n3,4\n", ','},
+		{"quoted crlf", "a,b\r\n\"line1\r\nline2\",2\r\n", ','},
+		{"escaped quotes", "a\n\"he said \"\"hi\"\"\"\n", ','},
+		{"empty quoted", "\"\",x\n", ','},
+		{"trailing comma", "a,\n,\n", ','},
+		{"quoted then crlf", "\"a\"\r\n\"b\"\r\n", ','},
+		{"utf8", "név,城市\nÅsa,東京\n", ','},
+		{"bare quote", "a\"b,c\n", ','},
+		{"space before quote", " \"a\",b\n", ','},
+		{"unterminated quote", "\"abc\n", ','},
+		{"text after quote", "\"abc\"d,e\n", ','},
+		{"tsv", "a\tb\n1\t2\n", '\t'},
+		{"tsv stray quotes", "a\"b\tc\n\"a\"b\"\td\n", '\t'},
+		{"tsv quoted tab", "\"a\tb\"\tc\n", '\t'},
+		{"tsv unterminated", "\"abc\td\n", '\t'},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			want, wantErr := readStdlib(tt.in, tt.comma)
+			for _, chunkRows := range []int{1, 2, 1000} {
+				got, err := splitCSV(iotest.OneByteReader(strings.NewReader(tt.in)), tt.comma, chunkRows)
+				if (err != nil) != (wantErr != nil) {
+					t.Fatalf("chunks of %d: error %v, encoding/csv error %v", chunkRows, err, wantErr)
+				}
+				if err == nil && !slices.EqualFunc(got, want, slices.Equal) {
+					t.Fatalf("chunks of %d: got %q, encoding/csv gives %q", chunkRows, got, want)
+				}
+			}
+		})
+	}
+}
+
+// Random fields full of delimiters, quotes and line breaks, written by
+// encoding/csv, must come back the same however the input is chunked.
+func TestCSVParser_RandomRoundTrip(t *testing.T) {
+	t.Parallel()
+	rng := rand.New(rand.NewPCG(3, 4))
+	alphabet := []string{"a", "b", ",", "\"", "\n", "\r\n", " ", "é", "\t"}
+	for _, comma := range []byte{',', '\t'} {
+		var buf bytes.Buffer
+		w := csv.NewWriter(&buf)
+		w.Comma = rune(comma)
+		w.UseCRLF = comma == '\t'
+		var want [][]string
+		for range 2000 {
+			row := make([]string, 4)
+			for i := range row {
+				var b strings.Builder
+				for range rng.IntN(6) {
+					b.WriteString(alphabet[rng.IntN(len(alphabet))])
+				}
+				row[i] = b.String()
+			}
+			if strings.Join(row, "") == "" {
+				row[0] = "x"
+			}
+			want = append(want, row)
+		}
+		if err := w.WriteAll(want); err != nil {
+			t.Fatal(err)
+		}
+		expected, err := readStdlib(buf.String(), comma)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, chunkRows := range []int{1, 7, 500} {
+			got, err := splitCSV(iotest.HalfReader(bytes.NewReader(buf.Bytes())), comma, chunkRows)
+			if err != nil {
+				t.Fatalf("comma %q, chunks of %d: %v", comma, chunkRows, err)
+			}
+			if !slices.EqualFunc(got, expected, slices.Equal) {
+				t.Fatalf("comma %q, chunks of %d: records differ from encoding/csv", comma, chunkRows)
+			}
+		}
+	}
+}

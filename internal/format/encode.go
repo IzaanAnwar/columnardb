@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"runtime"
+	"sync"
 
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/vector"
@@ -31,7 +33,7 @@ type WriteOptions struct {
 }
 
 type regionWriter struct {
-	w       *bufio.Writer
+	w       io.Writer
 	off     uint64
 	scratch []byte
 	err     error
@@ -64,9 +66,21 @@ func (rw *regionWriter) region(b []byte) Region {
 	return r
 }
 
+// parallelRows is the segment size from which columns are encoded
+// concurrently; below it, starting goroutines costs more than it saves.
+const parallelRows = 8192
+
 // Write encodes vecs as one segment into w and returns its footer and size.
 // Every vector must hold the same number of values.
 func Write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions) (*Footer, int64, error) {
+	rows := 0
+	if len(vecs) > 0 {
+		rows = vecs[0].N
+	}
+	return write(w, cols, vecs, opts, rows >= parallelRows)
+}
+
+func write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions, parallel bool) (*Footer, int64, error) {
 	if len(cols) != len(vecs) {
 		return nil, 0, fmt.Errorf("format: %d columns but %d vectors", len(cols), len(vecs))
 	}
@@ -89,12 +103,17 @@ func Write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOpti
 		}
 	}
 
-	rw := &regionWriter{w: bufio.NewWriterSize(w, 1<<20)}
+	bw := bufio.NewWriterSize(w, 1<<20)
+	rw := &regionWriter{w: bw}
 	rw.raw(headerMagic[:])
 	f := &Footer{Version: FormatVersion, Rows: uint64(rows), BlockRows: uint32(opts.BlockRows), SortedBy: opts.SortedBy}
-	f.Columns = make([]Column, len(cols))
-	for i := range cols {
-		f.Columns[i] = encodeColumn(rw, cols[i], vecs[i], f)
+	if parallel {
+		f.Columns = encodeColumnsParallel(rw, cols, vecs, f)
+	} else {
+		f.Columns = make([]Column, len(cols))
+		for i := range cols {
+			f.Columns[i] = encodeColumn(rw, cols[i], vecs[i], f)
+		}
 	}
 
 	footer := encodeFooter(f)
@@ -105,7 +124,7 @@ func Write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOpti
 	copy(trailer[8:], trailerMagic[:])
 	rw.raw(trailer[:])
 	if rw.err == nil {
-		rw.err = rw.w.Flush()
+		rw.err = bw.Flush()
 	}
 	if rw.err != nil {
 		return nil, 0, fmt.Errorf("format: write segment: %w", rw.err)
@@ -121,6 +140,56 @@ func Marshal(cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions) ([]byt
 		return nil, nil, err
 	}
 	return buf.Bytes(), f, nil
+}
+
+// encodeColumnsParallel encodes each column into its own buffer, with
+// offsets relative to that buffer, then appends the buffers in column order
+// and moves every column's regions to where its buffer landed. Regions are
+// padded to regionAlign and every buffer starts at an aligned offset, so
+// the output is byte for byte what encoding one column after another
+// writes.
+func encodeColumnsParallel(rw *regionWriter, cols []ColumnSpec, vecs []*vector.Vector, f *Footer) []Column {
+	out := make([]Column, len(cols))
+	bufs := make([]bytes.Buffer, len(cols))
+	errs := make([]error, len(cols))
+	sem := make(chan struct{}, runtime.GOMAXPROCS(0))
+	var wg sync.WaitGroup
+	for i := range cols {
+		sem <- struct{}{}
+		wg.Go(func() {
+			defer func() { <-sem }()
+			crw := &regionWriter{w: &bufs[i]}
+			out[i] = encodeColumn(crw, cols[i], vecs[i], f)
+			errs[i] = crw.err
+		})
+	}
+	wg.Wait()
+	for i := range out {
+		if errs[i] != nil {
+			rw.fail(errs[i])
+			return out
+		}
+		out[i].relocate(rw.off)
+		rw.raw(bufs[i].Bytes())
+	}
+	return out
+}
+
+// relocate moves every non-empty region of c by off bytes.
+func (c *Column) relocate(off uint64) {
+	move := func(r *Region) {
+		if r.Len > 0 {
+			r.Off += off
+		}
+	}
+	move(&c.DictOffs)
+	move(&c.DictData)
+	for i := range c.Chunks {
+		k := &c.Chunks[i]
+		move(&k.Data)
+		move(&k.Valid)
+		move(&k.Aux)
+	}
 }
 
 func encodeColumn(rw *regionWriter, spec ColumnSpec, v *vector.Vector, f *Footer) Column {
