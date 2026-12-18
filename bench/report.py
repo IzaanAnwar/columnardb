@@ -11,6 +11,10 @@ LEVEL_TITLES = {
     "fsync": "fsync(2) per commit (on macOS this does not force the drive's write cache)",
     "fullfsync": "F_FULLFSYNC per commit (survives a power loss on macOS)",
 }
+# Every engine at this level waits on one F_FULLFSYNC per commit, and that
+# sync's own rate varies within a run by more than the engines differ, so
+# one trial does not rank them.
+UNRANKED_LEVELS = {"fullfsync"}
 
 
 def header(engines, first=""):
@@ -78,7 +82,7 @@ def insert_tables(r, engines):
     level, never across."""
     for level, title in LEVEL_TITLES.items():
         cells = [r["inserts"][level].get(e) for e in engines]
-        best = max((c["per_s"] for c in cells if c and "per_s" in c), default=None)
+        best = None if level in UNRANKED_LEVELS else max((c["per_s"] for c in cells if c and "per_s" in c), default=None)
         rates, rows, settings = [], [], []
         for c in cells:
             if not c:
@@ -90,7 +94,8 @@ def insert_tables(r, engines):
                 rates.append(f"**{rate}**" if c["per_s"] == best else rate)
                 rows.append(f"{c['rows']:,}")
                 settings.append(c["setting"])
-        print(f"\nSingle-row inserts, each its own commit. {title}.\n")
+        unranked = " Not ranked: each commit waits on one F_FULLFSYNC." if level in UNRANKED_LEVELS else ""
+        print(f"\nSingle-row inserts, each its own commit. {title}.{unranked}\n")
         header(engines)
         print("| inserts per second | " + " | ".join(rates) + " |")
         print("| inserts timed | " + " | ".join(rows) + " |")

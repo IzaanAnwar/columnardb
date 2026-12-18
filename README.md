@@ -272,9 +272,14 @@ F_FULLFSYNC per commit: the insert survives a power loss on macOS.
 
 |  | columnardb | duckdb | chdb | sqlite |
 |---|---|---|---|---|
-| inserts per second | **266** | 235 | n/a | 255 |
+| inserts per second | 266 | 235 | n/a | 255 |
 | inserts timed | 3,000 | 3,000 |  | 3,000 |
 | setting | DurabilitySync | fsync_mode = FULL | no setting selects F_FULLFSYNC; the settings that mention fsync are fsync_after_insert, fsync_metadata, fsync_part_directory, min_compressed_bytes_to_fsync_after_fetch, min_compressed_bytes_to_fsync_after_merge, min_rows_to_fsync_after_merge | WAL, synchronous = FULL, fullfsync = ON |
+
+This table is not ranked. All three engines are bound by one F_FULLFSYNC
+per commit, and within this run that primitive ranged from 246 per second
+(the probe below) to 268 per second (SQLite's 1-row writer in the
+unthrottled concurrent test, with the same settings as here).
 
 `bench/fsyncprobe` times 500 rounds of a 64-byte append followed by a sync,
 in the work directory. In this run it measured:

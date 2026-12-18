@@ -41,11 +41,11 @@ Single-row inserts, each its own commit. fsync(2) per commit (on macOS this does
 | inserts timed |  | 3,000 | 2,000 | 3,000 |
 | setting | no fsync(2) mode: Go's File.Sync issues F_FULLFSYNC on macOS | fsync_mode = STANDARD | fsync_after_insert = 1, fsync_part_directory = 1 | WAL, synchronous = FULL, fullfsync = OFF |
 
-Single-row inserts, each its own commit. F_FULLFSYNC per commit (survives a power loss on macOS).
+Single-row inserts, each its own commit. F_FULLFSYNC per commit (survives a power loss on macOS). Not ranked: each commit waits on one F_FULLFSYNC.
 
 |  | columnardb | duckdb | chdb | sqlite |
 |---|---|---|---|---|
-| inserts per second | **266** | 235 | n/a | 255 |
+| inserts per second | 266 | 235 | n/a | 255 |
 | inserts timed | 3,000 | 3,000 |  | 3,000 |
 | setting | DurabilitySync | fsync_mode = FULL | no setting selects F_FULLFSYNC; the settings that mention fsync are fsync_after_insert, fsync_metadata, fsync_part_directory, min_compressed_bytes_to_fsync_after_fetch, min_compressed_bytes_to_fsync_after_merge, min_rows_to_fsync_after_merge | WAL, synchronous = FULL, fullfsync = ON |
 
