@@ -53,14 +53,7 @@ func (db *DB) Stats() (Stats, error) {
 		return Stats{}, err
 	}
 	defer snap.release()
-	db.mu.Lock()
-	metas := append(db.man.Segments[:0:0], db.man.Segments...)
-	buffered := int64(0)
-	if db.mem != nil {
-		buffered = int64(db.mem.rows)
-	}
-	db.mu.Unlock()
-
+	buffered := int64(snap.buffered)
 	st := Stats{BufferedRows: buffered}
 	cols := map[string]*ColumnStats{}
 	for _, c := range snap.schema.Columns {
@@ -69,10 +62,7 @@ func (db *DB) Stats() (Stats, error) {
 	for i := range st.Columns {
 		cols[st.Columns[i].Name] = &st.Columns[i]
 	}
-	for i, m := range metas {
-		if i >= len(snap.parts) {
-			break
-		}
+	for i, m := range snap.segments {
 		f := snap.parts[i].seg.Footer
 		st.Segments = append(st.Segments, SegmentStats{ID: m.ID, File: m.File, Rows: int64(m.Rows), DeletedRows: int64(m.Deleted), Bytes: m.Bytes, SortedBy: f.SortedBy})
 		st.Rows += int64(m.Rows - m.Deleted)

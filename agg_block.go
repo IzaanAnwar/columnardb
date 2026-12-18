@@ -147,7 +147,7 @@ func updateFloats(acc *accumulator, cv format.ChunkView, rows int, eff bitset.Bi
 	acc.count += cnt
 	if cv.Enc == format.EncConst {
 		x := math.Float64frombits(uint64(cv.Base))
-		acc.fsum.Add(x * float64(cnt))
+		acc.fsum.AddMul(x, int64(cnt))
 		acc.mergeFloatRange(x, x)
 		return
 	}

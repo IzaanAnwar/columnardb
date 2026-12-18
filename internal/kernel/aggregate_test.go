@@ -71,3 +71,48 @@ func TestInt128_Float64(t *testing.T) {
 		})
 	}
 }
+
+func TestFloat2_Overflow(t *testing.T) {
+	t.Parallel()
+	big := math.MaxFloat64
+	tests := []struct {
+		name     string
+		adds     []float64
+		wantSum  float64
+		wantMean float64
+	}{
+		{name: "two max", adds: []float64{big, big}, wantSum: math.Inf(1), wantMean: big},
+		{name: "two -max", adds: []float64{-big, -big}, wantSum: math.Inf(-1), wantMean: -big},
+		{name: "overflow then back", adds: []float64{big, big, -big}, wantSum: big, wantMean: big / 3},
+		{name: "huge plus small", adds: []float64{big, big, 1, 2}, wantSum: math.Inf(1), wantMean: big / 2},
+		{name: "ordinary", adds: []float64{0.1, 0.2, 0.3}, wantSum: 0.6, wantMean: 0.2},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var f Float2
+			for _, x := range tt.adds {
+				f.Add(x)
+			}
+			if got := f.Value(); got != tt.wantSum {
+				t.Errorf("Value() = %v, want %v", got, tt.wantSum)
+			}
+			if got := f.Mean(int64(len(tt.adds))); math.Abs(got-tt.wantMean) > math.Abs(tt.wantMean)*1e-15 || math.IsNaN(got) {
+				t.Errorf("Mean() = %v, want %v", got, tt.wantMean)
+			}
+			var halves Float2
+			for i, x := range tt.adds {
+				var one Float2
+				one.Add(x)
+				if i == 0 {
+					halves = one
+					continue
+				}
+				halves.Merge(one)
+			}
+			if got := halves.Mean(int64(len(tt.adds))); math.Abs(got-tt.wantMean) > math.Abs(tt.wantMean)*1e-15 || math.IsNaN(got) {
+				t.Errorf("merged Mean() = %v, want %v", got, tt.wantMean)
+			}
+		})
+	}
+}

@@ -3,6 +3,7 @@ package columnardb
 import (
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
@@ -19,6 +20,10 @@ type snapshot struct {
 	schema *schema.Schema
 	parts  []part
 	mapped []*mappedSegment
+	// segments describes parts[:len(segments)], the committed ones; the
+	// remaining parts hold buffered rows.
+	segments []manifest.Segment
+	buffered int
 }
 
 func (s *snapshot) release() {
@@ -55,8 +60,10 @@ func (db *DB) snapshot() (*snapshot, error) {
 		s.mapped.acquire()
 		snap.mapped = append(snap.mapped, s.mapped)
 		snap.parts = append(snap.parts, part{seg: s.mapped.seg, deleted: s.deleted})
+		snap.segments = append(snap.segments, s.meta)
 	}
 	if db.mem != nil {
+		snap.buffered = db.mem.rows
 		memParts, err := db.mem.parts(db.opts.blockRows)
 		if err != nil {
 			snap.release()

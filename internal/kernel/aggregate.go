@@ -145,9 +145,16 @@ func MinMaxSelected[T format.Unsigned](d []T, sel []uint64) (lo, hi T, ok bool) 
 // order workers finish; plain float addition would then give answers that
 // differ run to run in the last bits. Carrying the error term makes the
 // result the correctly rounded sum in practice, whatever the order.
+//
+// The value is (Hi+Lo)·2^(64·Scale). A sum that would overflow is rescaled
+// instead, so the mean of values near MaxFloat64 is still exact, and only a
+// sum that truly exceeds the float range reads as ±Inf.
 type Float2 struct {
 	Hi, Lo float64
+	Scale  int
 }
+
+const scaleStep = 64
 
 func twoSum(a, b float64) (s, e float64) {
 	s = a + b
@@ -158,36 +165,136 @@ func twoSum(a, b float64) (s, e float64) {
 
 // Add adds x.
 func (f *Float2) Add(x float64) {
-	var e float64
-	f.Hi, e = twoSum(f.Hi, x)
+	if f.Scale == 0 {
+		s, e := twoSum(f.Hi, x)
+		if s-s == 0 {
+			f.Hi = s
+			f.Lo += e
+			return
+		}
+	}
+	f.add(x, 0)
+}
+
+// add adds x·2^(64·scale).
+func (f *Float2) add(x float64, scale int) {
+	if f.Scale < scale {
+		f.rescale(scale - f.Scale)
+	}
+	if d := f.Scale - scale; d != 0 {
+		x = math.Ldexp(x, -scaleStep*d)
+	}
+	s, e := twoSum(f.Hi, x)
+	if math.IsInf(s, 0) {
+		if math.IsInf(x, 0) || math.IsInf(f.Hi, 0) {
+			f.Hi, f.Lo = f.Hi+x, 0
+			return
+		}
+		f.rescale(1)
+		s, e = twoSum(f.Hi, math.Ldexp(x, -scaleStep))
+	}
+	f.Hi = s
 	f.Lo += e
+}
+
+// AddMul adds x·n, as when n rows hold the same value.
+func (f *Float2) AddMul(x float64, n int64) {
+	p := x * float64(n)
+	if math.IsInf(p, 0) && !math.IsInf(x, 0) {
+		f.add(math.Ldexp(x, -scaleStep)*float64(n), 1)
+		return
+	}
+	f.Add(p)
+	f.Add(math.FMA(x, float64(n), -p))
+}
+
+func (f *Float2) rescale(steps int) {
+	f.Hi = math.Ldexp(f.Hi, -scaleStep*steps)
+	f.Lo = math.Ldexp(f.Lo, -scaleStep*steps)
+	f.Scale += steps
 }
 
 // Merge adds o.
 func (f *Float2) Merge(o Float2) {
-	var e float64
-	f.Hi, e = twoSum(f.Hi, o.Hi)
+	if o.Scale > f.Scale {
+		f.rescale(o.Scale - f.Scale)
+	} else if o.Scale < f.Scale {
+		o.rescale(f.Scale - o.Scale)
+	}
+	s, e := twoSum(f.Hi, o.Hi)
+	if math.IsInf(s, 0) && !math.IsInf(f.Hi, 0) && !math.IsInf(o.Hi, 0) {
+		f.rescale(1)
+		o.rescale(1)
+		s, e = twoSum(f.Hi, o.Hi)
+	}
+	f.Hi = s
 	f.Lo += o.Lo + e
 }
 
 // Value returns the sum.
-func (f Float2) Value() float64 { return f.Hi + f.Lo }
+func (f Float2) Value() float64 { return math.Ldexp(f.Hi+f.Lo, scaleStep*f.Scale) }
+
+// Mean returns the sum divided by n.
+func (f Float2) Mean(n int64) float64 {
+	return math.Ldexp((f.Hi+f.Lo)/float64(n), scaleStep*f.Scale)
+}
 
 // SumFloatSelected sums selected floats.
 func SumFloatSelected(d []float64, sel []uint64) (sum Float2, count uint64) {
 	if sel == nil {
-		for _, x := range d {
-			sum.Add(x)
-		}
-		return sum, uint64(len(d))
+		return sumFloats(d), uint64(len(d))
 	}
+	var buf [1024]float64
+	n := 0
 	for wi, w := range sel {
-		count += uint64(bits.OnesCount64(w))
+		if n > len(buf)-64 {
+			sum.Merge(sumFloats(buf[:n]))
+			n = 0
+		}
 		base := wi << 6
-		for w != 0 {
-			sum.Add(d[base+bits.TrailingZeros64(w)])
-			w &= w - 1
+		for ; w != 0; w &= w - 1 {
+			buf[n] = d[base+bits.TrailingZeros64(w)]
+			n++
+			count++
 		}
 	}
+	sum.Merge(sumFloats(buf[:n]))
 	return sum, count
+}
+
+// sumFloats keeps four independent compensated sums in registers, since
+// each compensated add is a chain of dependent operations. Overflow and
+// infinities are sticky in the running sums, so one check at the end
+// decides whether to redo the slice on the rescaling path.
+func sumFloats(d []float64) Float2 {
+	var h0, h1, h2, h3, l0, l1, l2, l3 float64
+	i := 0
+	for ; i+4 <= len(d); i += 4 {
+		x0, x1, x2, x3 := d[i], d[i+1], d[i+2], d[i+3]
+		s0, s1, s2, s3 := h0+x0, h1+x1, h2+x2, h3+x3
+		b0, b1, b2, b3 := s0-h0, s1-h1, s2-h2, s3-h3
+		l0 += (h0 - (s0 - b0)) + (x0 - b0)
+		l1 += (h1 - (s1 - b1)) + (x1 - b1)
+		l2 += (h2 - (s2 - b2)) + (x2 - b2)
+		l3 += (h3 - (s3 - b3)) + (x3 - b3)
+		h0, h1, h2, h3 = s0, s1, s2, s3
+	}
+	for ; i < len(d); i++ {
+		s0 := h0 + d[i]
+		b0 := s0 - h0
+		l0 += (h0 - (s0 - b0)) + (d[i] - b0)
+		h0 = s0
+	}
+	if h0-h0 != 0 || h1-h1 != 0 || h2-h2 != 0 || h3-h3 != 0 {
+		var f Float2
+		for _, x := range d {
+			f.Add(x)
+		}
+		return f
+	}
+	sum := Float2{Hi: h0, Lo: l0}
+	sum.Merge(Float2{Hi: h1, Lo: l1})
+	sum.Merge(Float2{Hi: h2, Lo: l2})
+	sum.Merge(Float2{Hi: h3, Lo: l3})
+	return sum
 }

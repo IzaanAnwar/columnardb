@@ -208,7 +208,7 @@ func (b *boundAgg) appendResult(v *vector.Vector, a *accumulator) error {
 		if a.count == 0 {
 			v.AppendNull()
 		} else if b.col.Type == schema.TypeFloat64 {
-			v.AppendFloat(a.fsum.Value() / float64(a.count))
+			v.AppendFloat(a.fsum.Mean(a.count))
 		} else {
 			v.AppendFloat(a.isum.Float64() / float64(a.count))
 		}
