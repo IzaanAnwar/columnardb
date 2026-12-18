@@ -4,8 +4,11 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"runtime"
+	"slices"
 	"syscall"
 	"testing"
 
@@ -28,6 +31,74 @@ func countSyncs(t *testing.T, fn func() error) (full, barriers int) {
 		t.Fatal(err)
 	}
 	return full, barriers
+}
+
+// recordSyncs records the syncs and renames fn issues, in order, as "full",
+// "barrier" or "rename" and a path relative to dir, a renamed file's new
+// one, with a temporary name's random part as *. Barriers are stubbed.
+func recordSyncs(t *testing.T, dir string, fn func() error) []string {
+	t.Helper()
+	oldFull, oldBarrier, oldRename := fsutil.Full, fsutil.Barrier, fsutil.Rename
+	defer func() { fsutil.Full, fsutil.Barrier, fsutil.Rename = oldFull, oldBarrier, oldRename }()
+	random := regexp.MustCompile(`\.tmp-[0-9]+$`)
+	var events []string
+	record := func(op, path string) {
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events = append(events, op+" "+random.ReplaceAllString(filepath.ToSlash(rel), ".tmp-*"))
+	}
+	fsutil.Full = func(f *os.File) error { record("full", f.Name()); return oldFull(f) }
+	fsutil.Barrier = func(f *os.File) error { record("barrier", f.Name()); return nil }
+	fsutil.Rename = func(from, to string) error { record("rename", to); return oldRename(from, to) }
+	if err := fn(); err != nil {
+		t.Fatal(err)
+	}
+	return events
+}
+
+// Each file reaches the disk before the rename that publishes it, and each
+// directory entry before the manifest that names it.
+func TestCommit_SyncOrder(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i := 0; i < 100; i++ {
+		if err := db.InsertRow(int64(i), "x"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	manifestSteps := []string{
+		"barrier .manifest.json.tmp-*",
+		"rename manifest.json",
+		"full .",
+	}
+	got := recordSyncs(t, dir, db.Flush)
+	want := append([]string{
+		"barrier segments/000000000001.seg.tmp",
+		"rename segments/000000000001.seg",
+		"barrier segments",
+		"barrier wal",
+	}, manifestSteps...)
+	if !slices.Equal(got, want) {
+		t.Errorf("flush:\n got %q\nwant %q", got, want)
+	}
+
+	del := manifest.DeletesFile(1, db.man.Generation+1)
+	got = recordSyncs(t, dir, func() error { _, err := db.Delete(ctx, Lt("id", int64(10))); return err })
+	want = append([]string{
+		"barrier " + path.Dir(del) + "/." + path.Base(del) + ".tmp-*",
+		"rename " + del,
+		"barrier segments",
+	}, manifestSteps...)
+	if !slices.Equal(got, want) {
+		t.Errorf("delete:\n got %q\nwant %q", got, want)
+	}
 }
 
 // Every commit needs one full sync, when the manifest's rename is made
