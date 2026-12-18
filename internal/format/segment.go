@@ -124,11 +124,14 @@ func (s *Segment) checkBounds(limit uint64) error {
 		if !inBounds(c.DictOffs) || !inBounds(c.DictData) {
 			return fmt.Errorf("%w: column %q dictionary out of bounds", ErrCorrupt, c.Name)
 		}
+		if err := checkColumn(&c); err != nil {
+			return fmt.Errorf("%w: column %q: %v", ErrCorrupt, c.Name, err)
+		}
 		for b, k := range c.Chunks {
 			if !inBounds(k.Data) || !inBounds(k.Valid) || !inBounds(k.Aux) {
 				return fmt.Errorf("%w: column %q block %d out of bounds", ErrCorrupt, c.Name, b)
 			}
-			if err := checkChunkShape(c.Type, &k); err != nil {
+			if err := checkChunkShape(&c, &k); err != nil {
 				return fmt.Errorf("%w: column %q block %d: %v", ErrCorrupt, c.Name, b, err)
 			}
 		}
@@ -136,13 +139,16 @@ func (s *Segment) checkBounds(limit uint64) error {
 	return nil
 }
 
-func checkChunkShape(t schema.ColumnType, k *Chunk) error {
+func checkChunkShape(c *Column, k *Chunk) error {
 	rows := uint64(k.Rows)
+	if k.Nulls > k.Rows || (k.Nulls == 0) != (k.Valid.Len == 0) {
+		return fmt.Errorf("%d of %d rows null with %d validity bytes", k.Nulls, k.Rows, k.Valid.Len)
+	}
 	if k.Valid.Len != 0 && k.Valid.Len != uint64(bitsetBytes(rows)) {
 		return fmt.Errorf("validity is %d bytes, want %d", k.Valid.Len, bitsetBytes(rows))
 	}
-	if err := checkFloatEncoding(t, k); err != nil {
-		return err
+	if !encodingFits(c, k) {
+		return fmt.Errorf("encoding %d does not belong on a %s column", k.Enc, c.Type)
 	}
 	switch k.Enc {
 	case EncConst:
@@ -180,17 +186,44 @@ func checkChunkShape(t schema.ColumnType, k *Chunk) error {
 	return nil
 }
 
-// checkFloatEncoding keeps float readers, which index by encoding, from
-// meeting an encoding they cannot read.
-func checkFloatEncoding(t schema.ColumnType, k *Chunk) error {
-	isFloat := t == schema.TypeFloat64
-	switch {
-	case isFloat && k.Enc != EncConst && k.Enc != EncPlain && k.Enc != EncDecimal:
-		return fmt.Errorf("encoding %d on a float column", k.Enc)
-	case isFloat && k.Enc == EncPlain && k.Aux.Len != 0:
-		return fmt.Errorf("string offsets on a float column")
-	case !isFloat && k.Enc == EncDecimal:
-		return fmt.Errorf("decimal encoding on a %s column", t)
+// encodingFits keeps every reader, which picks its layout from the column
+// type and the encoding, from meeting a combination it would misread.
+func encodingFits(c *Column, k *Chunk) bool {
+	switch c.Type {
+	case schema.TypeInt64, schema.TypeTimestamp:
+		return k.Enc == EncConst || k.Enc == EncFOR
+	case schema.TypeFloat64:
+		return k.Enc == EncConst || k.Enc == EncDecimal || (k.Enc == EncPlain && k.Aux.Len == 0)
+	case schema.TypeBool:
+		return k.Enc == EncBitmap || (k.Enc == EncConst && (k.Base == 0 || k.Base == 1))
+	case schema.TypeString:
+		if c.StrKind == StrPlain {
+			return k.Enc == EncPlain && k.Aux.Len != 0
+		}
+		// Dictionary codes: a constant must name an entry; FOR codes are
+		// checked against the dictionary when the chunk is first read.
+		return (k.Enc == EncConst && (!k.HasStats || (k.Base >= 0 && k.Base < int64(c.DictLen)))) ||
+			(k.Enc == EncFOR && k.Base >= 0 && k.Width <= 4)
+	}
+	return false
+}
+
+// checkColumn holds a column's own fields to what its type allows.
+func checkColumn(c *Column) error {
+	switch c.Type {
+	case schema.TypeString:
+		if c.StrKind != StrDict && c.StrKind != StrPlain {
+			return fmt.Errorf("string kind %d", c.StrKind)
+		}
+		if c.StrKind == StrDict && c.DictLen > 0 && c.DictOffs.Len != 4*(uint64(c.DictLen)+1) {
+			return fmt.Errorf("dictionary of %d entries has %d offset bytes", c.DictLen, c.DictOffs.Len)
+		}
+	case schema.TypeInt64, schema.TypeTimestamp, schema.TypeFloat64, schema.TypeBool:
+		if c.StrKind != 0 || c.DictLen != 0 || c.DictOffs.Len != 0 || c.DictData.Len != 0 {
+			return fmt.Errorf("dictionary on a %s column", c.Type)
+		}
+	default:
+		return fmt.Errorf("unknown type %q", c.Type)
 	}
 	return nil
 }
@@ -241,8 +274,15 @@ func (s *Segment) bytesOf(r Region) []byte {
 }
 
 func (s *Segment) checked(r Region) ([]byte, error) {
+	if s.skipChecks {
+		return s.bytesOf(r), nil
+	}
+	return s.verified(r)
+}
+
+func (s *Segment) verified(r Region) ([]byte, error) {
 	b := s.bytesOf(r)
-	if !s.skipChecks && b != nil && crc32.Checksum(b, castagnoli) != r.CRC {
+	if b != nil && crc32.Checksum(b, castagnoli) != r.CRC {
 		return nil, fmt.Errorf("%w: checksum mismatch at offset %d", ErrCorrupt, r.Off)
 	}
 	return b, nil
@@ -273,28 +313,52 @@ func (s *Segment) Chunk(col, blk int) (ChunkView, error) {
 			return v, fmt.Errorf("column %q block %d: %w", s.Footer.Columns[col].Name, blk, err)
 		}
 	}
+	if c := &s.Footer.Columns[col]; c.Type == schema.TypeString && c.StrKind == StrDict && k.Enc == EncFOR {
+		if top := uint64(k.Base) + maxOffset(v.Data, k.Width); top >= uint64(c.DictLen) {
+			return v, fmt.Errorf("%w: column %q block %d: dictionary code %d of %d entries", ErrCorrupt, c.Name, blk, top, c.DictLen)
+		}
+	}
 	flag.Store(true)
 	return v, nil
 }
 
-// Verify checks every checksum in the segment.
+// Verify checks every checksum in the segment, even when it was opened
+// without them.
 func (s *Segment) Verify() error {
 	for c := range s.Footer.Columns {
 		col := &s.Footer.Columns[c]
-		if _, err := s.checked(col.DictOffs); err != nil {
+		if _, err := s.verified(col.DictOffs); err != nil {
 			return fmt.Errorf("column %q dictionary: %w", col.Name, err)
 		}
-		if _, err := s.checked(col.DictData); err != nil {
+		if _, err := s.verified(col.DictData); err != nil {
 			return fmt.Errorf("column %q dictionary: %w", col.Name, err)
 		}
 		for b := range col.Chunks {
 			k := &col.Chunks[b]
 			for _, r := range []Region{k.Data, k.Valid, k.Aux} {
-				if _, err := s.checked(r); err != nil {
+				if _, err := s.verified(r); err != nil {
 					return fmt.Errorf("column %q block %d: %w", col.Name, b, err)
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func maxOffset(data []byte, width uint8) uint64 {
+	switch width {
+	case 1:
+		return maxOf(View[uint8](data))
+	case 2:
+		return maxOf(View[uint16](data))
+	}
+	return maxOf(View[uint32](data))
+}
+
+func maxOf[T Unsigned](d []T) uint64 {
+	var m T
+	for _, x := range d {
+		m = max(m, x)
+	}
+	return uint64(m)
 }

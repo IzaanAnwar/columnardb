@@ -161,6 +161,10 @@ func (d *dec) count(minBytesEach int) int {
 	return int(n)
 }
 
+// maxSegmentRows keeps block arithmetic on a footer's row count far from
+// overflow; real segments are many orders of magnitude smaller.
+const maxSegmentRows = 1 << 48
+
 func decodeFooter(b []byte) (*Footer, error) {
 	d := &dec{b: b}
 	f := &Footer{}
@@ -211,8 +215,11 @@ func decodeFooter(b []byte) (*Footer, error) {
 	if f.Version != FormatVersion {
 		return nil, fmt.Errorf("unsupported segment format version %d", f.Version)
 	}
-	if f.BlockRows == 0 || f.BlockRows%64 != 0 {
-		return nil, fmt.Errorf("%w: block size %d is not a positive multiple of 64", ErrCorrupt, f.BlockRows)
+	if f.BlockRows == 0 || f.BlockRows%64 != 0 || f.BlockRows > MaxBlockRows {
+		return nil, fmt.Errorf("%w: block size %d is not a multiple of 64 from 64 to %d", ErrCorrupt, f.BlockRows, MaxBlockRows)
+	}
+	if f.Rows > maxSegmentRows {
+		return nil, fmt.Errorf("%w: %d rows", ErrCorrupt, f.Rows)
 	}
 	nb := f.NumBlocks()
 	for i := range f.Columns {
