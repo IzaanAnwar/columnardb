@@ -258,7 +258,8 @@ func runReader(ctx context.Context, enc *json.Encoder, dir, sql string, d time.D
 // runAppend flushes after every batch: a flush is the only commit a
 // read-only process sees. "ready" tells compare.py it may start a reader.
 // With a rate, commit c starts no earlier than c/rate seconds in; a commit
-// that runs late is followed at once by the next, never skipped.
+// that runs late is followed at once by the next, never skipped. No commit
+// starts at or after the deadline, even one scheduled before it.
 func runAppend(enc *json.Encoder, dir string, batch int, d time.Duration, rate float64) error {
 	db, err := columnardb.Open(dir)
 	if err != nil {
@@ -271,9 +272,14 @@ func runAppend(enc *json.Encoder, dir string, batch int, d time.Duration, rate f
 	k := 0
 	start := time.Now()
 	deadline := start.Add(d)
-	for c := 0; time.Now().Before(deadline); c++ {
-		if rate > 0 {
-			time.Sleep(time.Until(start.Add(time.Duration(float64(c) / rate * float64(time.Second)))))
+	for c := 0; ; c++ {
+		at := slot(start, c, rate)
+		if !at.Before(deadline) {
+			break
+		}
+		time.Sleep(time.Until(at))
+		if !time.Now().Before(deadline) {
+			break
 		}
 		b.Reset()
 		for i := range batch {
@@ -302,4 +308,13 @@ func runAppend(enc *json.Encoder, dir string, batch int, d time.Duration, rate f
 	return enc.Encode(struct {
 		CommitTimes []float64 `json:"commit_times"`
 	}{commits})
+}
+
+// slot is when commit c may start: c/rate seconds after start, or start
+// itself, which never waits, when rate is 0.
+func slot(start time.Time, c int, rate float64) time.Time {
+	if rate <= 0 {
+		return start
+	}
+	return start.Add(time.Duration(float64(c) / rate * float64(time.Second)))
 }

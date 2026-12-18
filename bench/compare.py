@@ -521,7 +521,8 @@ CONCURRENT_DURABILITY = {
 
 # Every writer appends the same rows, batch rows per commit, prints "ready"
 # once it can commit, and finally the wall-clock time of every commit. With a
-# rate, commit c starts no earlier than c/rate seconds in, as in cdbbench.
+# rate, commit c starts no earlier than c/rate seconds in, as in cdbbench, and
+# no commit starts at or after the deadline.
 WRITER = """
 import datetime, json, sys, time
 kind, path, batch, secs, rate = sys.argv[1], sys.argv[2], int(sys.argv[3]), float(sys.argv[4]), float(sys.argv[5])
@@ -558,9 +559,13 @@ print("ready", flush=True)
 times, k = [], 0
 start = time.time()
 deadline = start + secs
-while time.time() < deadline:
-    if rate:
-        time.sleep(max(0.0, start + len(times) / rate - time.time()))
+while True:
+    at = start + len(times) / rate if rate else start
+    if at >= deadline:
+        break
+    time.sleep(max(0.0, at - time.time()))
+    if time.time() >= deadline:
+        break
     commit(rows(k))
     k += batch
     times.append(time.time())
