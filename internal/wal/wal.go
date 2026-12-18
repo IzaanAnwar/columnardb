@@ -96,6 +96,10 @@ func (w *Writer) Seq() uint64 { return w.seq }
 // Size returns the bytes written so far.
 func (w *Writer) Size() int64 { return w.size }
 
+// Err returns the error that made the writer refuse appends, or nil. Such
+// a log may hold a partial record even when Size is zero.
+func (w *Writer) Err() error { return w.err }
+
 // Append writes one record with a single write call, and fsyncs it when
 // sync is set. If the write fails, the partial record is cut off so the
 // next append is still recoverable; if that fails too, the writer refuses
