@@ -2,6 +2,7 @@ package columnardb
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -74,6 +75,33 @@ func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
 	defer db.Close()
 	if n := countRows(t, db); n != 100 {
 		t.Fatalf("rows after reopen = %d, want 100", n)
+	}
+}
+
+// A broken writer still closes its log, so the same process can reopen
+// the datastore, and Close reports why it broke.
+func TestClose_BrokenWriterClosesItsLog(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	old := fsutil.Full
+	failAfterPublish(t, dir)
+	flushErr := db.Flush()
+	fsutil.Full = old
+	if flushErr == nil {
+		t.Fatal("flush succeeded although the manifest directory could not be synced")
+	}
+	log := db.log
+	if err := db.Close(); !errors.Is(err, syscall.EIO) {
+		t.Errorf("close of a broken writer: %v, want the commit's error", err)
+	}
+	if err := log.Sync(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("log after close: %v, want it closed", err)
 	}
 }
 

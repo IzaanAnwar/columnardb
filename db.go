@@ -189,7 +189,8 @@ func (db *DB) Schema() *Schema {
 func (db *DB) Dir() string { return db.dir }
 
 // Close flushes buffered rows, releases the writer lock and closes every
-// segment. Queries still running keep their snapshot until they finish.
+// segment. Queries still running keep their snapshot until they finish. A
+// writer broken by a failed commit flushes nothing and returns that error.
 func (db *DB) Close() error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -197,8 +198,12 @@ func (db *DB) Close() error {
 		return nil
 	}
 	var errs []error
-	if !db.opts.isReadOnly && db.broken == nil {
-		errs = append(errs, db.flushLocked())
+	if !db.opts.isReadOnly {
+		if db.broken == nil {
+			errs = append(errs, db.flushLocked())
+		} else {
+			errs = append(errs, db.broken)
+		}
 		if db.log != nil {
 			errs = append(errs, db.log.Close())
 		}
