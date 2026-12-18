@@ -75,6 +75,12 @@ def main(path):
         "blocks of every file the engine needs to reopen the table: columnardb's directory, DuckDB's database file and "
         "WAL, SQLite's database file and WAL, and chDB's active parts of the table (system.parts, active = 1)."
     )
+    env = r["environment"]
+    print(
+        f"\ncolumnardb {env['columnardb_revision']}, {env['go']}; Python {env['python']}; DuckDB {env['duckdb']}; "
+        f"chDB {env['chdb']}; SQLite {env['sqlite_shell']} (sqlite3 shell, loads) and {env['sqlite_python']} "
+        f"(Python sqlite3 module, queries and inserts); {env['machine']}."
+    )
     before, after = r["loadavg_before"], r["loadavg_after"]
     print(f"\nLoad average (1, 5, 15 min): {before[0]:.2f} {before[1]:.2f} {before[2]:.2f} before, {after[0]:.2f} {after[1]:.2f} {after[2]:.2f} after.")
 

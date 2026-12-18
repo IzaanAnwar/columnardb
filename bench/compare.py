@@ -16,6 +16,7 @@ import json
 import math
 import re
 import os
+import platform
 import resource
 import shutil
 import sqlite3
@@ -93,6 +94,26 @@ def dot_command_arg(s):
     """Quotes s for an sqlite3 shell dot-command, whose double-quoted
     arguments take C-style escapes."""
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def environment(args):
+    """Versions of everything that produced the numbers."""
+    import chdb
+    import duckdb
+
+    def tool(*cmd):
+        return subprocess.run(cmd, capture_output=True, text=True, check=True).stdout.strip()
+
+    return {
+        "columnardb_revision": args.revision,
+        "go": tool("go", "version"),
+        "python": platform.python_version(),
+        "duckdb": duckdb.__version__,
+        "chdb": f"{chdb.__version__} (engine {chdb.engine_version})",
+        "sqlite_python": sqlite3.sqlite_version,
+        "sqlite_shell": tool("sqlite3", "--version").split()[0],
+        "machine": f"{platform.machine()}, {tool('sysctl', '-n', 'machdep.cpu.brand_string')}, macOS {platform.mac_ver()[0]}",
+    }
 
 
 def remove(*paths):
@@ -599,6 +620,7 @@ def main():
     p.add_argument("--chdb-inserts", type=int, default=2000)
     p.add_argument("--engines", default="columnardb,duckdb,chdb,sqlite")
     p.add_argument("--out", required=True)
+    p.add_argument("--revision", default="unknown", help="the columnardb revision that was built")
     args = p.parse_args()
     os.makedirs(args.work, exist_ok=True)
     engines = args.engines.split(",")
@@ -607,6 +629,7 @@ def main():
         "reps": args.reps,
         "load_reps": args.load_reps,
         "loadavg_before": os.getloadavg(),
+        "environment": environment(args),
         "engines": {},
     }
 

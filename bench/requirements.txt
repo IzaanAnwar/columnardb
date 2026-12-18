@@ -1,0 +1,8 @@
+duckdb==2.0.1
+chdb==4.5.1
+chdb-core==26.11.1
+pandas==3.1.2
+pyarrow==26.0.1
+numpy==2.5.5
+python-dateutil==4.0.0
+tzdata==2026.6

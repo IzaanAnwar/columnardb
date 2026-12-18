@@ -1,6 +1,7 @@
 #!/bin/sh
 # Reproduces the README benchmark: bench/run.sh [rows] [workdir]
-# Needs Go, sqlite3 and python3; installs duckdb and chdb into a venv.
+# Needs Go, sqlite3 and Python 3.11 or newer; installs the pinned engines
+# from requirements.txt into a venv in the work directory.
 set -eu
 rows=${1:-5000000}
 work=${2:-${TMPDIR:-/tmp}/columnardb-bench}
@@ -9,8 +10,9 @@ mkdir -p "$work"
 work=$(cd "$work" && pwd)
 if [ ! -x "$work/venv/bin/python" ]; then
 	python3 -m venv "$work/venv"
-	"$work/venv/bin/pip" install -q duckdb chdb
 fi
+"$work/venv/bin/python" -c 'import sys; sys.exit("bench needs Python 3.11 or newer" if sys.version_info < (3, 11) else 0)'
+"$work/venv/bin/pip" install -q -r "$here/requirements.txt"
 (cd "$here/.." && go build -o "$work/columnar" ./cmd/columnar)
 (cd "$here/.." && go build -o "$work/cdbbench" ./bench/cdbbench)
 (cd "$here/.." && go build -o "$work/gen" ./bench/gen)
@@ -22,5 +24,6 @@ if [ ! -f "$csv" ] || [ "$(wc -l < "$csv" | tr -d ' ')" -ne $((rows + 1)) ]; the
 	mv "$csv.tmp" "$csv"
 fi
 "$work/venv/bin/python" "$here/compare.py" --csv "$csv" --work "$work" \
-	--columnar "$work/columnar" --cdbbench "$work/cdbbench" --out "$work/results.json" ${BENCH_ARGS:-}
+	--columnar "$work/columnar" --cdbbench "$work/cdbbench" \
+	--revision "$(git -C "$here/.." describe --always --dirty 2>/dev/null || echo unknown)" --out "$work/results.json" ${BENCH_ARGS:-}
 "$work/venv/bin/python" "$here/report.py" "$work/results.json"
