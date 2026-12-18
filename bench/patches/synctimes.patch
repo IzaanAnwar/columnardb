@@ -1,0 +1,74 @@
+--- a/flush.go
++++ b/flush.go
+@@ -126,5 +126,5 @@
+ 	_, size, err := format.Write(f, specs, vecs, opts)
+ 	if err == nil {
+-		err = f.Sync()
++		err = fsutil.TimedSync(path, f.Sync)
+ 	}
+ 	if cerr := f.Close(); err == nil {
+--- a/internal/fsutil/fsutil.go
++++ b/internal/fsutil/fsutil.go
+@@ -21,5 +21,5 @@
+ 	}
+ 	defer d.Close()
+-	if err := d.Sync(); err != nil && !isUnsupported(err) {
++	if err := TimedSync(dir, d.Sync); err != nil && !isUnsupported(err) {
+ 		return fmt.Errorf("sync dir: %w", err)
+ 	}
+@@ -42,5 +42,5 @@
+ 		return fmt.Errorf("write temp file: %w", err)
+ 	}
+-	if err := tmp.Sync(); err != nil {
++	if err := TimedSync(path, tmp.Sync); err != nil {
+ 		_ = tmp.Close()
+ 		_ = os.Remove(name)
+--- /dev/null
++++ b/internal/fsutil/synctimes.go
+@@ -0,0 +1,37 @@
++package fsutil
++
++import (
++	"fmt"
++	"os"
++	"sync"
++	"time"
++)
++
++// syncLog is the file named by COLUMNARDB_SYNC_LOG, or nil.
++var syncLog = func() *os.File {
++	p := os.Getenv("COLUMNARDB_SYNC_LOG")
++	if p == "" {
++		return nil
++	}
++	f, err := os.OpenFile(p, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o644)
++	if err != nil {
++		panic(fmt.Sprintf("open sync log: %v", err))
++	}
++	return f
++}()
++
++var syncLogMu sync.Mutex
++
++// TimedSync runs sync, the sync of path, and logs when it started, how
++// long it took and the error it returned, one tab-separated line each.
++func TimedSync(path string, sync func() error) error {
++	start := time.Now()
++	err := sync()
++	if syncLog != nil {
++		d := time.Since(start)
++		syncLogMu.Lock()
++		fmt.Fprintf(syncLog, "%d\t%s\t%d\t%v\n", start.UnixNano(), path, d.Nanoseconds(), err)
++		syncLogMu.Unlock()
++	}
++	return err
++}
+--- a/internal/wal/wal.go
++++ b/internal/wal/wal.go
+@@ -136,5 +136,5 @@
+ // Sync makes every appended record durable.
+ func (w *Writer) Sync() error {
+-	if err := w.f.Sync(); err != nil {
++	if err := fsutil.TimedSync(fmt.Sprintf("wal log %d", w.seq), w.f.Sync); err != nil {
+ 		return fmt.Errorf("wal: sync: %w", err)
+ 	}

@@ -132,6 +132,23 @@ def concurrent_table(r, engines):
         concurrent_rows(r["concurrent_throttled"], r["concurrent_batches"], engines)
 
 
+def commit_syncs_table(c):
+    print("\nEvery sync of columnardb's 1-row commits, timed by a writer built with bench/patches/synctimes.patch while "
+          "the reader ran as above:")
+    if c.get("error"):
+        print(f"\nfails: {c['error']}")
+        return
+    print("\n| step | syncs | per commit | median (ms) | mean (ms) | max (ms) | errors |\n|---|---|---|---|---|---|---|")
+    for site, s in sorted(c["sites"].items(), key=lambda kv: -kv[1]["per_commit"] * kv[1]["mean_ms"]):
+        errors = "; ".join(s["errors"]) or "none"
+        print(f"| {site} | {s['syncs']:,} | {s['per_commit']:.2f} | {s['median_ms']:.3f} | {s['mean_ms']:.3f} | {s['max_ms']:.3f} | {errors} |")
+    print(
+        f"\n{c['commits']:,} commits in the reader's {c['window_s']:.2f} s, {c['ms_per_commit']:.2f} ms each; the syncs "
+        f"took {c['sync_ms_per_commit']:.2f} ms of each commit (mean latency times syncs per commit, summed over steps). "
+        f"The reader ran {c['queries']:,} queries at a median {c['median_ms']:.2f} ms."
+    )
+
+
 def notes(r, engines):
     print(
         "\nEvery query time ends when the whole result is materialised in the host language: columnardb as Go values "
@@ -165,6 +182,8 @@ def main(path):
     insert_tables(r, engines)
     if "concurrent" in r:
         concurrent_table(r, engines)
+    if "commit_syncs" in r:
+        commit_syncs_table(r["commit_syncs"])
     notes(r, engines)
 
 

@@ -586,11 +586,13 @@ def last_json(text):
     return json.loads(lines[-1]) if lines else None
 
 
-def read_during_writes(args, work, name, batch, rate, source):
+def read_during_writes(args, work, name, batch, rate, source, cdbbench=None, writer_env=None):
     """One process commits batch rows at a time, at most rate commits per
     second when rate is not 0, to a copy of the store while a second
     process queries it. A writer that fails, or commits nothing while the
-    reader runs, makes the result a failure, never a timing."""
+    reader runs, makes the result a failure, never a timing. cdbbench and
+    writer_env replace columnardb's writer binary and add to its
+    environment."""
     here = os.path.dirname(os.path.abspath(__file__))
     d = os.path.join(work, "concurrent", name)
     remove(d)
@@ -604,12 +606,13 @@ def read_during_writes(args, work, name, batch, rate, source):
         else:
             shutil.copyfile(source, store)
         if name == "columnardb":
-            writer = [args.cdbbench, "append", "-d", store, "-batch", str(batch), "-for", f"{CONCURRENT_SECS + 2}s", "-rate", str(rate)]
+            writer = [cdbbench or args.cdbbench, "append", "-d", store, "-batch", str(batch), "-for", f"{CONCURRENT_SECS + 2}s", "-rate", str(rate)]
             reader = [args.cdbbench, "reader", "-d", store, "-sql", CONCURRENT_SQL, "-for", f"{CONCURRENT_SECS}s"]
         else:
             writer = [sys.executable, "-c", WRITER, name, store, str(batch), str(CONCURRENT_SECS + 2), str(rate)]
             reader = [sys.executable, "-c", READER, name, d, str(CONCURRENT_SECS), here]
-        w = subprocess.Popen(writer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        env = dict(os.environ, **writer_env) if writer_env else None
+        w = subprocess.Popen(writer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env)
         if w.stdout.readline().strip() != "ready":
             _, err = w.communicate()
             return {"error": f"writer exited with status {w.returncode} before it was ready: {last_line(err)}"}
@@ -626,7 +629,7 @@ def read_during_writes(args, work, name, batch, rate, source):
         if not commits:
             return {"error": "the writer committed nothing while the reader ran"}
         return {"queries": m["queries"], "median_ms": m["median_ms"], "commits": len(commits), "rows": len(commits) * batch,
-                "window_s": m["end"] - m["start"]}
+                "window_s": m["end"] - m["start"], "window": [m["start"], m["end"]]}
     finally:
         remove(d)
 
@@ -644,6 +647,59 @@ def concurrent(args, work, cdb_dir, rate):
     return out
 
 
+def sync_site(store, path):
+    """Names the step a logged sync belongs to, from the path it synced."""
+    if path.startswith("wal log"):
+        return "WAL file"
+    if path.endswith(".seg"):
+        return "segment file"
+    sites = {
+        os.path.join(store, "segments"): "segments directory",
+        os.path.join(store, "wal"): "WAL directory",
+        os.path.join(store, "manifest.json"): "manifest file",
+        store: "store directory (manifest rename)",
+    }
+    return sites.get(path, os.path.relpath(path, store))
+
+
+def sync_summary(log, store, window, commits):
+    """Per site: syncs per commit, their latency and every error they
+    returned, over the syncs that started in the reader's window."""
+    by_site = {}
+    for line in open(log):
+        start_ns, path, ns, err = line.rstrip("\n").split("\t")
+        if window[0] <= int(start_ns) / 1e9 <= window[1]:
+            by_site.setdefault(sync_site(store, path), []).append((int(ns) / 1e6, err))
+    out = {}
+    for site, syncs in by_site.items():
+        ms = [m for m, _ in syncs]
+        errors = sorted({e for _, e in syncs if e != "<nil>"})
+        out[site] = {"syncs": len(ms), "per_commit": len(ms) / commits, "median_ms": statistics.median(ms),
+                     "mean_ms": statistics.fmean(ms), "max_ms": max(ms), "errors": errors}
+    return out
+
+
+def commit_syncs(args, work, cdb_dir):
+    """Repeats columnardb's unthrottled 1-row concurrent run with a writer
+    built from bench/patches/synctimes.patch, which logs every sync it
+    issues, and times each sync of a commit by the step it belongs to."""
+    log = os.path.join(work, "synctimes.log")
+    remove(log)
+    # The writer logs the paths as read_during_writes names them.
+    store = os.path.join(work, "concurrent", "columnardb", STORE_FILES["columnardb"])
+    try:
+        r = read_during_writes(args, work, "columnardb", 1, 0, cdb_dir, cdbbench=args.cdbbench_synctimes,
+                               writer_env={"COLUMNARDB_SYNC_LOG": log})
+        if "error" in r:
+            return r
+        sites = sync_summary(log, store, r["window"], r["commits"])
+    finally:
+        remove(log)
+    per_commit = sum(s["mean_ms"] * s["per_commit"] for s in sites.values())
+    return {"commits": r["commits"], "window_s": r["window_s"], "queries": r["queries"], "median_ms": r["median_ms"],
+            "sites": sites, "sync_ms_per_commit": per_commit, "ms_per_commit": r["window_s"] * 1000 / r["commits"]}
+
+
 def main():
     p = argparse.ArgumentParser()
     p.add_argument("--csv", required=True)
@@ -659,6 +715,7 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--fsyncprobe", help="the bench/fsyncprobe binary; measured when given")
     p.add_argument("--revision", default="unknown", help="the columnardb revision that was built")
+    p.add_argument("--cdbbench-synctimes", help="cdbbench built with bench/patches/synctimes.patch; times each commit's syncs when given")
     args = p.parse_args()
     os.makedirs(args.work, exist_ok=True)
     engines = args.engines.split(",")
@@ -714,6 +771,9 @@ def main():
         results["concurrent_throttled"] = concurrent(args, args.work, cdb_dir, CONCURRENT_RATE)
         results.update(concurrent_sql=CONCURRENT_SQL, concurrent_secs=CONCURRENT_SECS, concurrent_batches=CONCURRENT_BATCHES,
                        concurrent_durability=CONCURRENT_DURABILITY, concurrent_rate=CONCURRENT_RATE)
+        if args.cdbbench_synctimes and cdb_dir:
+            print("commit syncs: columnardb, 1 row per commit", file=sys.stderr)
+            results["commit_syncs"] = commit_syncs(args, args.work, cdb_dir)
 
     check_results(results["engines"])
     results["loadavg_after"] = os.getloadavg()
