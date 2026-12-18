@@ -1,7 +1,8 @@
 #!/bin/sh
 # Reproduces the README benchmark: bench/run.sh [rows] [workdir]
-# Needs Go, sqlite3 and Python 3.11 or newer; installs the pinned engines
-# from requirements.txt into a venv in the work directory.
+# Needs Go, sqlite3 and Python 3.12 or newer, the floor of the pinned NumPy;
+# installs the pinned engines from requirements.txt into a venv in the work
+# directory.
 set -eu
 rows=${1:-5000000}
 work=${2:-${TMPDIR:-/tmp}/columnardb-bench}
@@ -11,7 +12,7 @@ work=$(cd "$work" && pwd)
 if [ ! -x "$work/venv/bin/python" ]; then
 	python3 -m venv "$work/venv"
 fi
-"$work/venv/bin/python" -c 'import sys; sys.exit("bench needs Python 3.11 or newer" if sys.version_info < (3, 11) else 0)'
+"$work/venv/bin/python" -c 'import sys; sys.exit("bench needs Python 3.12 or newer" if sys.version_info < (3, 12) else 0)'
 "$work/venv/bin/pip" install -q -r "$here/requirements.txt"
 (cd "$here/.." && go build -o "$work/columnar" ./cmd/columnar)
 (cd "$here/.." && go build -o "$work/cdbbench" ./bench/cdbbench)

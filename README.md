@@ -134,11 +134,20 @@ This is by design.
 Every number below comes from one run of `bench/run.sh`, compared with
 DuckDB, chDB (embedded ClickHouse) and SQLite.
 
-**What was measured.** The combined tree of feat/engine 51a8569 merged
-with parallel-import 5fdc031, import-allocations 629c3b0, fast-group-by
-b081ba3, group-by-low-cardinality 5657d6b, decimal-floats 1e8fd85 and
-perf-benchmarks (the harness, 82acd81). The run records that tree as
-acfe732, a local merge commit.
+**What was measured.** A local merge of these branch heads, all on
+GitHub, which the run records as acfe732. In a clone:
+
+```sh
+git checkout --detach 51a8569      # feat/engine
+git merge 487b4e3                  # segment-validation
+git merge 1e8fd85                  # decimal-floats
+git merge b081ba3                  # fast-group-by
+git merge 5657d6b                  # group-by-low-cardinality
+git merge 5fdc031                  # parallel-import
+git merge 629c3b0                  # import-allocations; recover_test.go
+                                   # conflicts: keep both new tests
+git merge 82acd81                  # perf-benchmarks, the harness
+```
 
 **Machine.** Apple M4 (4 performance and 6 efficiency cores), 16 GB,
 macOS 27.2.1. The machine was shared with other work: the 1-minute load
@@ -158,8 +167,10 @@ true) and `path` (5,000 distinct). The generator is deterministic:
 `go run ./bench/gen 5000000 > events.csv` writes the same file.
 
 **Reproduce.** `BENCH_ARGS="--reps 15" sh bench/run.sh 5000000 <workdir>`
-from the tree above. It needs Go, sqlite3 and Python 3.11 or newer, and
-installs the pinned packages into a virtualenv in the work directory.
+from the tree above. It needs Go, sqlite3 and Python 3.12 or newer (the
+pinned NumPy 2.5.5 requires 3.12), and installs the pinned packages into a
+virtualenv in the work directory. The run used Python 3.13.7 on macOS
+27.2.1.
 
 ### Queries
 
