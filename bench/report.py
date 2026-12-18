@@ -9,11 +9,15 @@ ENGINES = ["columnardb", "duckdb", "chdb", "sqlite"]
 MARKS = {"match": "", "differs": " ≠", "unchecked": " ?"}
 
 
+def ranked(q):
+    return q and q.get("check") == "match" and "note" not in q
+
+
 def query_cells(row):
     """Formats one query's cells and bolds the fastest among the results
-    that match the reference; a differing, failed or unchecked result is
-    marked and never bolded."""
-    times = [q["best_ms"] for q in row if q and q.get("check") == "match"]
+    that match the reference and did the same work; a differing, failed,
+    unchecked or differently computed result is marked and never bolded."""
+    times = [q["best_ms"] for q in row if ranked(q)]
     best = min(times, default=None)
     cells = []
     for q in row:
@@ -22,8 +26,8 @@ def query_cells(row):
         elif q["check"] == "failed":
             cells.append("error")
         else:
-            cell = f"{q['best_ms']:.2f}{MARKS[q['check']]}"
-            cells.append(f"**{cell}**" if q["check"] == "match" and q["best_ms"] == best else cell)
+            cell = f"{q['best_ms']:.2f}{MARKS[q['check']]}{' †' if 'note' in q else ''}"
+            cells.append(f"**{cell}**" if ranked(q) and q["best_ms"] == best else cell)
     return cells
 
 
@@ -32,7 +36,7 @@ def main(path):
     engines = [e for e in ENGINES if e in r["engines"]]
     queries = [l.strip().split("|") for l in open(__file__.replace("report.py", "queries.txt")) if l.strip() and not l.startswith("#")]
     reps, load_reps = r["reps"], r["load_reps"]
-    print(f"{r['rows']:,} rows. Warm query time in ms, best of {reps} runs after one warm-up (lower is better); ≠ marks a result that differs from DuckDB's, ? one that could not be checked; only matching results are ranked.\n")
+    print(f"{r['rows']:,} rows. Warm query time in ms, best of {reps} runs after one warm-up (lower is better); ≠ marks a result that differs from DuckDB's, ? one that could not be checked, † a SQLite query on ts, which SQLite stores as ISO-8601 text (fixed-width UTC, so string order is time order) and compares as strings; only matching results on native types are ranked.\n")
     print("| query | " + " | ".join(engines) + " |")
     print("|---|" + "---|" * len(engines))
     for qid, what, _ in queries:

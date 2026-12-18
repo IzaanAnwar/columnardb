@@ -13,6 +13,7 @@ import argparse
 import decimal
 import json
 import math
+import re
 import os
 import resource
 import shutil
@@ -239,6 +240,9 @@ class ChDB:
 
 class SQLite:
     name = "sqlite"
+    # ts is ISO-8601 TEXT: fixed-width UTC, so string order is time order,
+    # but filters, extremes and sorts on it compare strings.
+    text_column = re.compile(r"\bts\b")
 
     def __init__(self, work):
         self.path = os.path.join(work, "lite.db")
@@ -302,6 +306,8 @@ def query_engine(engine, args):
         try:
             best, med, rows = timed_runs(lambda: engine.query(con, sql), args.reps)
             out["queries"][qid] = {"best_ms": best, "median_ms": med, "result": [list(r) for r in rows], "rows": len(rows)}
+            if getattr(engine, "text_column", None) and engine.text_column.search(sql):
+                out["queries"][qid]["note"] = "text timestamps"
         except Exception as e:
             out["queries"][qid] = {"error": str(e).splitlines()[0][:200]}
     return out
