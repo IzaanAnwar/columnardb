@@ -37,12 +37,6 @@ type liveSegment struct {
 
 func (db *DB) segmentPath(name string) string { return filepath.Join(db.dir, name) }
 
-func segmentFileName(id uint64) string { return fmt.Sprintf("%s/%012d.seg", segmentsDir, id) }
-
-func deletesFileName(id, generation uint64) string {
-	return fmt.Sprintf("%s/%012d.%d.del", segmentsDir, id, generation)
-}
-
 // applyManifest makes m the DB's committed state, reusing segments that are
 // already open and opening the rest.
 func (db *DB) applyManifest(m *manifest.Manifest, info os.FileInfo) error {

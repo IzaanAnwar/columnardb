@@ -7,6 +7,7 @@ import (
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
 )
 
 // Delete removes the rows filter selects and returns how many it removed.
@@ -95,7 +96,7 @@ func (db *DB) commitDeletes(snap *snapshot, tasks []blockTask, hits []bitset.Bit
 			obsolete = append(obsolete, seg.File)
 			continue
 		}
-		seg.DeleteFile, seg.Deleted = deletesFileName(seg.ID, gen), count
+		seg.DeleteFile, seg.Deleted = manifest.DeletesFile(seg.ID, gen), count
 		if err := format.WriteDeletes(db.segmentPath(seg.DeleteFile), del, seg.Rows); err != nil {
 			removeFiles(db, written)
 			return 0, fmt.Errorf("columnardb: %w", err)

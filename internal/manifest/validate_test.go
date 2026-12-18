@@ -1,0 +1,62 @@
+package manifest
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/IzaanAnwar/columnardb/internal/schema"
+)
+
+func TestLoad_RejectsSegmentsItDidNotName(t *testing.T) {
+	t.Parallel()
+	good := func() *Manifest {
+		return &Manifest{
+			Format:        CurrentFormat,
+			Generation:    3,
+			Schema:        &schema.Schema{Version: 1, Columns: []schema.Column{{Name: "id", Type: schema.TypeInt64}}},
+			NextSegmentID: 3,
+			Segments: []Segment{
+				{ID: 1, File: "segments/000000000001.seg", Rows: 10},
+				{ID: 2, File: "segments/000000000002.seg", Rows: 10, Deleted: 1, DeleteFile: "segments/000000000002.3.del"},
+			},
+		}
+	}
+	tests := []struct {
+		name  string
+		spoil func(m *Manifest)
+	}{
+		{name: "file outside the datastore", spoil: func(m *Manifest) { m.Segments[0].File = "../../etc/passwd" }},
+		{name: "absolute file", spoil: func(m *Manifest) { m.Segments[0].File = "/tmp/x.seg" }},
+		{name: "deletion file outside", spoil: func(m *Manifest) { m.Segments[1].DeleteFile = "../victim" }},
+		{name: "deletion file of another segment", spoil: func(m *Manifest) { m.Segments[1].DeleteFile = "segments/000000000001.3.del" }},
+		{name: "next id already in use", spoil: func(m *Manifest) { m.NextSegmentID = 2 }},
+		{name: "repeated id", spoil: func(m *Manifest) { m.Segments[1].ID = 1; m.Segments[1].File = m.Segments[0].File }},
+		{name: "more deleted than rows", spoil: func(m *Manifest) { m.Segments[1].Deleted = 11 }},
+	}
+	write := func(t *testing.T, m *Manifest) string {
+		dir := t.TempDir()
+		data, err := json.Marshal(m)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, FileName), data, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	if _, _, err := Load(write(t, good())); err != nil {
+		t.Fatalf("a valid manifest failed to load: %v", err)
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			m := good()
+			tt.spoil(m)
+			if _, _, err := Load(write(t, m)); err == nil {
+				t.Fatal("Load accepted it")
+			}
+		})
+	}
+}

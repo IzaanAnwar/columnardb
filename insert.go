@@ -1,8 +1,11 @@
 package columnardb
 
 import (
+	"errors"
 	"fmt"
+	"slices"
 
+	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
@@ -45,6 +48,9 @@ func (db *DB) InsertBatch(b *Batch) error {
 	if b.schema.Version != db.man.Schema.Version {
 		return fmt.Errorf("columnardb: batch was built for schema version %d, the schema is now version %d", b.schema.Version, db.man.Schema.Version)
 	}
+	if !sameColumns(b.schema, db.man.Schema) {
+		return errors.New("columnardb: batch was built for another datastore's columns")
+	}
 	if db.opts.durability != DurabilityFlush {
 		payload := wal.AppendBatch(nil, b.vecs)
 		if err := db.log.Append(payload, db.opts.durability == DurabilitySync); err != nil {
@@ -85,4 +91,10 @@ func (db *DB) Sync() error {
 		return db.flushLocked()
 	}
 	return db.log.Sync()
+}
+
+func sameColumns(a, b *schema.Schema) bool {
+	return slices.EqualFunc(a.Columns, b.Columns, func(x, y schema.Column) bool {
+		return x.Name == y.Name && x.Type == y.Type && x.Nullable == y.Nullable
+	})
 }

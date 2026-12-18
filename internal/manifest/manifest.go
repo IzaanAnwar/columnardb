@@ -7,8 +7,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
@@ -19,6 +22,18 @@ const FileName = "manifest.json"
 
 // CurrentFormat is the datastore format version.
 const CurrentFormat = 1
+
+// SegmentsDir holds segment and deletion vector files.
+const SegmentsDir = "segments"
+
+// SegmentFile is the path of segment id, relative to the datastore.
+func SegmentFile(id uint64) string { return fmt.Sprintf("%s/%012d.seg", SegmentsDir, id) }
+
+// DeletesFile is the path of segment id's deletion vector written at a
+// manifest generation, relative to the datastore.
+func DeletesFile(id, generation uint64) string {
+	return fmt.Sprintf("%s/%012d.%d.del", SegmentsDir, id, generation)
+}
 
 // Segment is one committed segment.
 type Segment struct {
@@ -46,17 +61,24 @@ var ErrNotExist = errors.New("no datastore here")
 
 // Load reads the manifest in dir.
 func Load(dir string) (*Manifest, os.FileInfo, error) {
-	path := filepath.Join(dir, FileName)
-	data, err := os.ReadFile(path)
+	// The identity and the bytes come from one open file: the writer
+	// replaces the manifest by rename, so a path-based stat could describe
+	// a newer file than the one read.
+	f, err := os.Open(filepath.Join(dir, FileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, ErrNotExist
 	}
 	if err != nil {
-		return nil, nil, fmt.Errorf("read manifest: %w", err)
+		return nil, nil, fmt.Errorf("open manifest: %w", err)
 	}
-	st, err := os.Stat(path)
+	defer f.Close()
+	st, err := f.Stat()
 	if err != nil {
 		return nil, nil, fmt.Errorf("stat manifest: %w", err)
+	}
+	data, err := io.ReadAll(f)
+	if err != nil {
+		return nil, nil, fmt.Errorf("read manifest: %w", err)
 	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
@@ -71,8 +93,44 @@ func Load(dir string) (*Manifest, os.FileInfo, error) {
 	if err := schema.ValidateSchema(m.Schema); err != nil {
 		return nil, nil, fmt.Errorf("manifest schema: %w", err)
 	}
+	if err := m.validateSegments(); err != nil {
+		return nil, nil, err
+	}
 	schema.InitializeSchema(m.Schema)
 	return &m, st, nil
+}
+
+// validateSegments holds a manifest to the names and ids this package
+// writes, so a damaged or hostile one can never point reads or deletes
+// outside the datastore, or hand out an id that is already in use.
+func (m *Manifest) validateSegments() error {
+	ids := make(map[uint64]bool, len(m.Segments))
+	for _, s := range m.Segments {
+		if s.ID == 0 || s.ID >= m.NextSegmentID || ids[s.ID] {
+			return fmt.Errorf("manifest: segment id %d is zero, repeated or not below next_segment_id %d", s.ID, m.NextSegmentID)
+		}
+		ids[s.ID] = true
+		if s.File != SegmentFile(s.ID) {
+			return fmt.Errorf("manifest: segment %d has file %q, want %q", s.ID, s.File, SegmentFile(s.ID))
+		}
+		if s.Deleted > s.Rows || (s.Deleted == 0) != (s.DeleteFile == "") {
+			return fmt.Errorf("manifest: segment %d has %d of %d rows deleted with deletion file %q", s.ID, s.Deleted, s.Rows, s.DeleteFile)
+		}
+		if s.DeleteFile != "" && !isDeletesFile(s.DeleteFile, s.ID) {
+			return fmt.Errorf("manifest: segment %d has deletion file %q", s.ID, s.DeleteFile)
+		}
+	}
+	return nil
+}
+
+func isDeletesFile(name string, id uint64) bool {
+	gen, ok := strings.CutPrefix(name, fmt.Sprintf("%s/%012d.", SegmentsDir, id))
+	if !ok {
+		return false
+	}
+	gen, ok = strings.CutSuffix(gen, ".del")
+	n, err := strconv.ParseUint(gen, 10, 64)
+	return ok && err == nil && DeletesFile(id, n) == name
 }
 
 // Save atomically replaces the manifest in dir.

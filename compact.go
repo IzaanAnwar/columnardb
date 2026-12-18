@@ -41,6 +41,8 @@ func (db *DB) Compact(ctx context.Context) (CompactStats, error) {
 		db.mu.Unlock()
 		return CompactStats{}, err
 	}
+	db.compactions.Add(1)
+	defer db.compactions.Done()
 	base := db.man.Clone()
 	inputs := make([]*liveSegment, len(db.segs))
 	copy(inputs, db.segs)
@@ -67,6 +69,10 @@ func (db *DB) Compact(ctx context.Context) (CompactStats, error) {
 		if err := ctx.Err(); err != nil {
 			removeFiles(db, written)
 			return stats, err
+		}
+		if db.isClosing.Load() {
+			removeFiles(db, written)
+			return stats, ErrClosed
 		}
 		segs, dropped, err := db.rewriteRun(work, inputs[r.from:r.to])
 		if err != nil {

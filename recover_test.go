@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
@@ -114,7 +115,7 @@ func TestOpen_DetectsCorruptSegment(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, segmentFileName(1))
+	path := filepath.Join(dir, manifest.SegmentFile(1))
 	data, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)

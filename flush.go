@@ -87,7 +87,7 @@ func (db *DB) writeSegment(m *manifest.Manifest, vecs []*vector.Vector) (manifes
 	}
 	id := db.nextSegID.Add(1) - 1
 	m.NextSegmentID = max(m.NextSegmentID, id+1)
-	name := segmentFileName(id)
+	name := manifest.SegmentFile(id)
 	size, err := writeSegmentFile(db.segmentPath(name), specs, vecs, format.WriteOptions{BlockRows: db.opts.blockRows, SortedBy: s.SortBy})
 	if err != nil {
 		return manifest.Segment{}, fmt.Errorf("columnardb: write segment %d: %w", id, err)

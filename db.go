@@ -21,7 +21,7 @@ import (
 )
 
 const (
-	segmentsDir = "segments"
+	segmentsDir = manifest.SegmentsDir
 	walDir      = "wal"
 	lockFile    = "LOCK"
 )
@@ -51,6 +51,10 @@ type DB struct {
 	// nextSegID hands out segment ids to flushes and compactions, which
 	// may run at the same time.
 	nextSegID atomic.Uint64
+	// compactions counts compactions in flight; Close waits for them so
+	// none writes files after another process may have taken the lock.
+	compactions sync.WaitGroup
+	isClosing   atomic.Bool
 }
 
 // Schema describes a datastore's columns.
@@ -102,6 +106,12 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 			return nil, ErrExists
 		}
 		return nil, fmt.Errorf("columnardb: %w", err)
+	}
+	for _, d := range []string{segmentsDir, walDir} {
+		if entries, err := os.ReadDir(filepath.Join(dir, d)); err != nil || len(entries) > 0 {
+			_ = lock.Unlock()
+			return nil, fmt.Errorf("columnardb: %s holds files but no datastore; refusing to take it over", filepath.Join(dir, d))
+		}
 	}
 	m := &manifest.Manifest{Format: manifest.CurrentFormat, Generation: 1, Schema: s, NextSegmentID: 1}
 	if err := manifest.Save(dir, m); err != nil {
@@ -194,6 +204,10 @@ func (db *DB) Close() error {
 		}
 	}
 	db.isClosed = true
+	db.isClosing.Store(true)
+	db.mu.Unlock()
+	db.compactions.Wait()
+	db.mu.Lock()
 	db.releaseSegments()
 	if db.lock != nil {
 		errs = append(errs, db.lock.Unlock())

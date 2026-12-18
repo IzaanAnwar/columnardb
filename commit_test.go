@@ -1,10 +1,13 @@
 package columnardb
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"testing"
+	"time"
 )
 
 // Directory permissions make a single step of a commit fail without test
@@ -108,5 +111,119 @@ func TestInsert_FailedAutoFlushDoesNotInviteDuplicates(t *testing.T) {
 	}
 	if n := countRows(t, db, Eq("id", 7)); n != 1 {
 		t.Fatalf("rows with id 7 = %d, want 1 (an accepted insert reported an error and was retried)", n)
+	}
+}
+
+func TestInsertBatch_RejectsBatchFromAnotherLayout(t *testing.T) {
+	t.Parallel()
+	ab := &Schema{Columns: []Column{{Name: "a", Type: Int64}, {Name: "b", Type: Int64}}}
+	ba := &Schema{Columns: []Column{{Name: "b", Type: Int64}, {Name: "a", Type: Int64}}}
+	first, err := Create(t.TempDir(), ab)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer first.Close()
+	second, err := Create(t.TempDir(), ba)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer second.Close()
+	b := first.NewBatch()
+	if err := b.AppendRow(int64(1), int64(2)); err != nil {
+		t.Fatal(err)
+	}
+	if err := second.InsertBatch(b); err == nil {
+		t.Fatal("a batch laid out as (a, b) was inserted into a datastore laid out as (b, a)")
+	}
+}
+
+func TestCreate_LeavesForeignFilesAlone(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	notes := filepath.Join(dir, segmentsDir, "notes.tmp")
+	if err := os.MkdirAll(filepath.Dir(notes), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(notes, []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if db, err := Create(dir, tinySchema); err == nil {
+		_ = db.Close()
+	}
+	if _, err := os.Stat(notes); err != nil {
+		t.Fatalf("Create removed a file it did not write: %v", err)
+	}
+}
+
+// pausingContext blocks the first Err call until released, which holds a
+// compaction between reading its inputs and writing its outputs.
+type pausingContext struct {
+	context.Context
+	reached, release chan struct{}
+	once             sync.Once
+}
+
+func (c *pausingContext) Err() error {
+	c.once.Do(func() {
+		close(c.reached)
+		<-c.release
+	})
+	return nil
+}
+
+func TestCompact_CloseDuringCompactionLeavesTheNextWriterAlone(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithSegmentRows(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 3; i++ {
+		if err := db.InsertRow(int64(i), "small"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := &pausingContext{Context: context.Background(), reached: make(chan struct{}), release: make(chan struct{})}
+	compacted := make(chan struct{})
+	go func() {
+		defer close(compacted)
+		_, _ = db.Compact(ctx)
+	}()
+	<-ctx.reached
+	closed := make(chan struct{})
+	go func() {
+		defer close(closed)
+		_ = db.Close()
+	}()
+	select {
+	case <-closed:
+		next, err := Open(dir)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := next.InsertRow(int64(99), "next writer"); err != nil {
+			t.Fatal(err)
+		}
+		if err := next.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		close(ctx.release)
+		<-compacted
+		crash(t, next)
+	case <-time.After(200 * time.Millisecond):
+		close(ctx.release)
+		<-closed
+		<-compacted
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("reopen: %v", err)
+	}
+	defer db.Close()
+	if err := db.Verify(context.Background()); err != nil {
+		t.Fatalf("verify: %v", err)
 	}
 }
