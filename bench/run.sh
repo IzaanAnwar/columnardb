@@ -6,13 +6,14 @@ rows=${1:-5000000}
 work=${2:-${TMPDIR:-/tmp}/columnardb-bench}
 here=$(cd "$(dirname "$0")" && pwd)
 mkdir -p "$work"
+work=$(cd "$work" && pwd)
 if [ ! -x "$work/venv/bin/python" ]; then
 	python3 -m venv "$work/venv"
 	"$work/venv/bin/pip" install -q duckdb chdb
 fi
-go build -o "$work/columnar" "$here/../cmd/columnar"
-go build -o "$work/cdbbench" "$here/cdbbench"
-go build -o "$work/gen" "$here/gen"
+(cd "$here/.." && go build -o "$work/columnar" ./cmd/columnar)
+(cd "$here/.." && go build -o "$work/cdbbench" ./bench/cdbbench)
+(cd "$here/.." && go build -o "$work/gen" ./bench/gen)
 if [ ! -s "$work/events-$rows.csv" ]; then
 	"$work/gen" "$rows" > "$work/events-$rows.csv"
 fi
