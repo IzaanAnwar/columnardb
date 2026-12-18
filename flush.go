@@ -33,20 +33,20 @@ func (db *DB) flushLocked() error {
 
 func (db *DB) flushRows() error {
 	m := db.man.Clone()
-	var written []string
-	for from := 0; from < db.mem.rows; from += db.opts.segmentRows {
-		n := min(db.opts.segmentRows, db.mem.rows-from)
-		vecs := make([]*vector.Vector, len(db.mem.vecs))
-		for i, v := range db.mem.vecs {
-			vecs[i] = v.Slice(from, n)
-		}
-		seg, err := db.writeSegment(m, vecs)
-		if err != nil {
-			removeFiles(db, written)
+	written, err := db.writeBuffer(m)
+	if err != nil {
+		return err
+	}
+	if db.log.Size() == 0 {
+		// The buffer holds no row of the current log, only rows replayed
+		// from earlier ones or, without a log, inserted unlogged: retiring
+		// the earlier logs suffices, and the empty one stays in use.
+		m.WALFlushed = db.log.Seq() - 1
+		if err := db.commitManifest(m, written); err != nil {
 			return err
 		}
-		written = append(written, seg.File)
-		m.Segments = append(m.Segments, seg)
+		db.emptyBuffer(m.Schema)
+		return nil
 	}
 	// The next log exists before the manifest retires the current one, so
 	// no insert is ever acknowledged into a log recovery will discard.
@@ -64,13 +64,7 @@ func (db *DB) flushRows() error {
 		}
 		return err
 	}
-	// A full buffer means rows are arriving in bulk, so the next segment's
-	// rows reuse its arrays; a partial one is released.
-	if db.mem.rows >= db.opts.segmentRows {
-		db.mem.clear()
-	} else {
-		db.mem.reset(m.Schema)
-	}
+	db.emptyBuffer(m.Schema)
 	old := db.log
 	db.log = next
 	// Recovery deletes logs the manifest has retired, so a failure here
@@ -78,6 +72,38 @@ func (db *DB) flushRows() error {
 	_ = old.Close()
 	_ = os.Remove(wal.Path(logDir, old.Seq()))
 	return nil
+}
+
+// writeBuffer writes the buffered rows as segments, adding them to m, and
+// returns their file names.
+func (db *DB) writeBuffer(m *manifest.Manifest) ([]string, error) {
+	var written []string
+	for from := 0; from < db.mem.rows; from += db.opts.segmentRows {
+		n := min(db.opts.segmentRows, db.mem.rows-from)
+		vecs := make([]*vector.Vector, len(db.mem.vecs))
+		for i, v := range db.mem.vecs {
+			vecs[i] = v.Slice(from, n)
+		}
+		seg, err := db.writeSegment(m, vecs)
+		if err != nil {
+			removeFiles(db, written)
+			return nil, err
+		}
+		written = append(written, seg.File)
+		m.Segments = append(m.Segments, seg)
+	}
+	return written, nil
+}
+
+// emptyBuffer drops the flushed rows. A full buffer means rows arrive in
+// bulk, so the next segment's rows reuse its arrays; a partial one is
+// released.
+func (db *DB) emptyBuffer(s *schema.Schema) {
+	if db.mem.rows >= db.opts.segmentRows {
+		db.mem.clear()
+	} else {
+		db.mem.reset(s)
+	}
 }
 
 // writeSegment sorts vecs by the schema's sort key and writes them as a new
