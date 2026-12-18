@@ -64,10 +64,19 @@ def cpu_seconds():
     return own.ru_utime + own.ru_stime + kids.ru_utime + kids.ru_stime
 
 
+def remove(*paths):
+    for p in paths:
+        if os.path.isdir(p):
+            shutil.rmtree(p)
+        elif os.path.exists(p):
+            os.remove(p)
+
+
 def timed_loads(loaders, reps):
-    """Loads every engine reps times, rotating which engine goes first in
-    each round, so a change in machine load falls on all engines alike.
-    Each load starts from an empty store; the last one stays for queries."""
+    """Loads every engine reps times. Round i starts with the i-th engine
+    (modulo their count) and continues in the fixed order. Each load starts
+    from an empty store, removed before its timer starts; the last load's
+    store stays for the queries. loaders maps a name to (clear, load)."""
     names = list(loaders)
     walls = {n: [] for n in names}
     cpus = {n: [] for n in names}
@@ -75,8 +84,10 @@ def timed_loads(loaders, reps):
     for i in range(reps):
         for name in names[i % len(names):] + names[: i % len(names)]:
             print(f"loading {name}, round {i + 1} of {reps}", file=sys.stderr)
+            clear, load = loaders[name]
+            clear()
             cpu, start = cpu_seconds(), time.perf_counter()
-            paths[name] = loaders[name]()
+            paths[name] = load()
             walls[name].append(time.perf_counter() - start)
             cpus[name].append(cpu_seconds() - cpu)
     out = {}
@@ -162,15 +173,21 @@ class DuckDB:
         self.duckdb = duckdb
         self.path = os.path.join(work, "duck.db")
 
+    def clear(self):
+        remove(self.path, self.path + ".wal")
+
     def load(self, csv):
-        if os.path.exists(self.path):
-            os.remove(self.path)
         con = self.duckdb.connect(self.path)
         con.execute("SET TimeZone = 'UTC'")
         con.execute(f"CREATE TABLE e AS SELECT * FROM read_csv('{csv}', timestampformat = '%Y-%m-%dT%H:%M:%S.%gZ')")
         con.execute("CHECKPOINT")
         con.close()
         return self.path
+
+    def load_durability(self):
+        mode = self.duckdb.connect().execute("SELECT current_setting('fsync_mode')").fetchone()[0]
+        how = {"STANDARD": "fsync(2)", "FULL": "F_FULLFSYNC", "NONE": "no sync"}.get(mode, "see DuckDB docs")
+        return f"CHECKPOINT with fsync_mode = {mode} ({how})"
 
     def connect(self):
         con = self.duckdb.connect(self.path, read_only=True)
@@ -202,8 +219,10 @@ class ChDB:
         self.session = session
         self.path = os.path.join(work, "chdb")
 
+    def clear(self):
+        remove(self.path)
+
     def load(self, csv):
-        shutil.rmtree(self.path, ignore_errors=True)
         s = self.session.Session(self.path)
         s.query(
             "CREATE TABLE e (ts DateTime64(3, 'UTC'), user_id Int64, country String, event String, device String, "
@@ -218,6 +237,12 @@ class ChDB:
         s.query("OPTIMIZE TABLE e FINAL")
         s.close()
         return self.path
+
+    def load_durability(self):
+        s = self.connect()
+        rows = self.query(s, "SELECT name, value FROM system.merge_tree_settings WHERE name IN ('fsync_after_insert', 'fsync_part_directory') ORDER BY name")
+        s.close()
+        return "MergeTree defaults: " + ", ".join(f"{k} = {v}" for k, v in rows)
 
     def connect(self):
         return self.session.Session(self.path)
@@ -247,18 +272,24 @@ class SQLite:
     def __init__(self, work):
         self.path = os.path.join(work, "lite.db")
 
+    def clear(self):
+        remove(self.path, self.path + "-journal", self.path + "-wal", self.path + "-shm")
+
     def load(self, csv):
-        if os.path.exists(self.path):
-            os.remove(self.path)
         script = (
             "CREATE TABLE e (ts TEXT, user_id INTEGER, country TEXT, event TEXT, device TEXT, amount REAL, latency_ms INTEGER, is_bot INTEGER, path TEXT);\n"
             f".import --csv --skip 1 {csv} e\n"
             "UPDATE e SET amount = NULL WHERE amount = '';\n"
             "UPDATE e SET is_bot = (is_bot = 'true');\n"
-            "VACUUM;\n"
         )
         subprocess.run(["sqlite3", self.path], input=script, text=True, check=True)
         return self.path
+
+    def load_durability(self):
+        probe = self.path + ".pragmas"
+        out = subprocess.run(["sqlite3", probe, "PRAGMA journal_mode; PRAGMA synchronous; PRAGMA fullfsync;"], capture_output=True, text=True, check=True).stdout.split()
+        remove(probe)
+        return f"sqlite3 shell defaults: journal_mode = {out[0]}, synchronous = {out[1]} (fsync(2) per commit), fullfsync = {out[2]}"
 
     def connect(self):
         return sqlite3.connect(f"file:{self.path}?mode=ro", uri=True)
@@ -282,8 +313,10 @@ class SQLite:
         return time.perf_counter() - start
 
 
+COLUMNARDB_LOAD_DURABILITY = "segments, manifest and directory synced with F_FULLFSYNC (Go File.Sync)"
+
+
 def load_columnardb(args, cdb_dir):
-    shutil.rmtree(cdb_dir, ignore_errors=True)
     subprocess.run([args.columnar, "import", cdb_dir, args.csv], check=True, stdout=subprocess.DEVNULL)
     return cdb_dir
 
@@ -434,12 +467,13 @@ def main():
     loaders = {}
     for name in engines:
         if name == "columnardb":
-            loaders[name] = lambda: load_columnardb(args, cdb_dir)
+            loaders[name] = (lambda: remove(cdb_dir), lambda: load_columnardb(args, cdb_dir))
         else:
-            loaders[name] = lambda e=instances[name]: e.load(args.csv)
+            loaders[name] = (instances[name].clear, lambda e=instances[name]: e.load(args.csv))
     results["engines"] = timed_loads(loaders, args.load_reps)
     for name, r in results["engines"].items():
         r["bytes"] = dir_size(r.pop("path"))
+        r["load_durability"] = COLUMNARDB_LOAD_DURABILITY if name == "columnardb" else instances[name].load_durability()
         print(f"querying {name}", file=sys.stderr)
         if name == "columnardb":
             r.update(query_columnardb(args, cdb_dir))

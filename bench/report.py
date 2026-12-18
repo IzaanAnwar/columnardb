@@ -51,6 +51,7 @@ def main(path):
         ("load_cpu_median_s", f"load CPU time, median of {load_reps} (s)"),
     ):
         print(f"| {label} | " + " | ".join(f"{r['engines'][e][key]:.2f}" for e in engines) + " |")
+    print("| what the load syncs | " + " | ".join(r["engines"][e]["load_durability"] for e in engines) + " |")
     print("| size on disk (MiB) | " + " | ".join(f"{r['engines'][e]['bytes'] / 2**20:.1f}" for e in engines) + " |")
     floors = []
     for e in engines:
@@ -82,8 +83,9 @@ def main(path):
         "Every query time ends when the whole result is materialised in the host language: columnardb as Go values "
         "for every row in its bench binary (bench/cdbbench); DuckDB and SQLite as Python tuples from fetchall(); chDB "
         "as Python lists parsed from its JSONCompact output. The SELECT 1 row is a reference for each Python driver's "
-        "cost on a query that does no work; it is part of, not subtracted from, that engine's times. Loads alternate "
-        "between engines each round and start from an empty store every time."
+        "cost on a query that does no work; it is part of, not subtracted from, that engine's times. Each load starts "
+        "from an empty store, removed before its timer starts. SQLite's load is .import plus the two UPDATEs that turn "
+        "empty amounts into NULL and booleans into integers, without VACUUM; chDB's includes OPTIMIZE TABLE FINAL."
     )
     before, after = r["loadavg_before"], r["loadavg_after"]
     print(f"\nLoad average (1, 5, 15 min): {before[0]:.2f} {before[1]:.2f} {before[2]:.2f} before, {after[0]:.2f} {after[1]:.2f} {after[2]:.2f} after.")
