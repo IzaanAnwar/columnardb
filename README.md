@@ -131,16 +131,24 @@ This is by design.
 
 ## Performance
 
-One run of `bench/run.sh` on the combined engine, import and benchmark
-branches, compared with DuckDB, chDB (embedded ClickHouse) and SQLite.
+Every number below comes from one run of `bench/run.sh`, compared with
+DuckDB, chDB (embedded ClickHouse) and SQLite.
 
-**Machine.** Apple M4 (4 performance and 6 efficiency cores), 16 GB, macOS,
-Go 1.25. The machine was shared with other work: the 1-minute load
-average was 5.63 before the run and 4.55 after.
+**What was measured.** The combined tree of feat/engine 51a8569 merged
+with parallel-import 5fdc031, import-allocations 629c3b0, fast-group-by
+b081ba3, group-by-low-cardinality 5657d6b, decimal-floats 1e8fd85 and
+perf-benchmarks (the harness, 82acd81). The run records that tree as
+acfe732, a local merge commit.
 
-**Engines.** columnardb; DuckDB 2.0.1 and chDB 4.5.1 through their Python
-packages; SQLite 3.54.0 (the `sqlite3` shell to load, Python's `sqlite3`
-module to query).
+**Machine.** Apple M4 (4 performance and 6 efficiency cores), 16 GB,
+macOS 27.2.1. The machine was shared with other work: the 1-minute load
+average was 2.23 before the run and 2.69 after.
+
+**Versions.** Go 1.25.0, Python 3.13.7, DuckDB 2.0.1, chDB 4.5.1 (engine
+26.11.1.1). SQLite has two versions here: the `sqlite3` shell, 3.54.0,
+loads the CSV, and Python's `sqlite3` module, which links SQLite 3.50.4,
+runs queries, inserts and the concurrent writer. `bench/requirements.txt`
+pins the Python packages.
 
 **Dataset.** 5,000,000 generated web events, a 325 MB CSV with nine
 columns: `ts` (millisecond timestamps), `user_id` (200,000 distinct),
@@ -149,40 +157,32 @@ columns: `ts` (millisecond timestamps), `user_id` (200,000 distinct),
 true) and `path` (5,000 distinct). The generator is deterministic:
 `go run ./bench/gen 5000000 > events.csv` writes the same file.
 
-**Reproduce.** `BENCH_ARGS="--reps 15" sh bench/run.sh 5000000 <workdir>`.
-It needs Go, python3 and sqlite3, and installs duckdb and chdb into a
-virtualenv in the work directory.
+**Reproduce.** `BENCH_ARGS="--reps 15" sh bench/run.sh 5000000 <workdir>`
+from the tree above. It needs Go, sqlite3 and Python 3.11 or newer, and
+installs the pinned packages into a virtualenv in the work directory.
 
-### Results
+### Queries
 
 Warm query time in ms, best of 15 runs after one warm-up (lower is
-better). Every engine's results are compared with DuckDB's; none differs.
+better). Every result was compared in full with DuckDB's, and all match.
+† marks a SQLite query on `ts`. SQLite stores `ts` as ISO-8601 text, so it
+compares strings there. The strings are fixed-width UTC, so string order is
+time order. Such results are shown but not ranked.
 
 | query | columnardb | duckdb | chdb | sqlite |
 |---|---|---|---|---|
-| Q1 count all rows | **0.02** | 0.15 | 0.70 | 67.26 |
-| Q2 two equality filters on low-cardinality strings | **0.90** | 3.36 | 19.32 | 264.36 |
-| Q3 low-cardinality group by with avg | **2.70** | 5.90 | 25.96 | 1623.39 |
-| Q4 filtered two-key group by, sum of a sparse float, top 5 | **1.42** | 7.24 | 31.00 | 397.31 |
-| Q5 time range count | **0.08** | 0.88 | 3.07 | 233.72 |
-| Q6 top 3 by a float, filtered | **0.68** | 2.32 | 3.67 | 203.10 |
-| Q7 substring search | **1.10** | 3.98 | 14.24 | 426.02 |
-| Q8 high-cardinality group by (200k groups), top 3 | **16.27** | 47.45 | 26.62 | 1566.36 |
-| Q9 global min/max | **0.03** | 0.42 | 13.39 | 379.33 |
-| Q10 point lookup | **0.58** | 2.01 | 7.69 | 152.92 |
-| Q11 numeric and bool filter | **0.54** | 2.42 | 5.83 | 189.25 |
-| Q12 IN list, group by, sum | **3.78** | 13.47 | 40.29 | 1086.24 |
-
-| | columnardb | duckdb | chdb | sqlite |
-|---|---|---|---|---|
-| load CSV, best of 5 (s) | 0.81 | 1.07 | 2.27 | 15.66 |
-| load CSV, median of 5 (s) | 0.88 | 1.26 | 2.39 | 17.08 |
-| load CPU time, median of 5 (s) | 4.88 | 7.48 | 5.96 | 16.78 |
-| size on disk (MiB) | 82.5 | 92.0 | 235.9 | 310.2 |
-| binding floor: `SELECT 1`, best of 50 (ms) | none: Go call | 0.114 | 0.499 | 0.001 |
-| open + first query (ms) | 3.6 | 16.2 | 27.8 | 1187.7 |
-| single-row inserts per second | 207,188 (fsync each: 253) | 6,187 | 1,009 | 131,388 |
-| another process reads during writes | 5,929 queries, median 0.61 ms | fails: the writer holds the file lock | not measured | 16 queries, median 245.80 ms |
+| Q1 count all rows | **0.03** | 0.07 | 0.26 | 43.02 |
+| Q2 two equality filters on low-cardinality strings | **0.80** | 1.61 | 8.02 | 178.16 |
+| Q3 low-cardinality group by with avg | **1.81** | 2.87 | 10.74 | 1080.76 |
+| Q4 filtered two-key group by, sum of a sparse float, top 5 | **0.77** | 3.25 | 13.29 | 271.86 |
+| Q5 time range count | **0.03** | 0.36 | 1.34 | 161.98 † |
+| Q6 top 3 by a float, filtered | **0.37** | 0.99 | 1.34 | 142.23 |
+| Q7 substring search | **0.57** | 1.82 | 6.53 | 287.61 |
+| Q8 high-cardinality group by (200k groups), top 3 | **7.33** | 19.68 | 12.99 | 1106.16 |
+| Q9 global min/max | **0.02** | 0.15 | 4.89 | 327.63 † |
+| Q10 point lookup | **0.34** | 0.93 | 2.57 | 132.43 † |
+| Q11 numeric and bool filter | **0.34** | 1.06 | 2.11 | 160.34 |
+| Q12 IN list, group by, sum | **1.90** | 5.54 | 18.03 | 921.28 |
 
 <details>
 <summary>The queries (the same SQL runs on every engine)</summary>
@@ -192,7 +192,7 @@ better). Every engine's results are compared with DuckDB's; none differs.
 | Q1 | `SELECT count(*) FROM e` |
 | Q2 | `SELECT count(*) FROM e WHERE country = 'DE' AND event = 'purchase'` |
 | Q3 | `SELECT event, count(*), avg(latency_ms) FROM e GROUP BY event ORDER BY event` |
-| Q4 | `SELECT country, device, sum(amount) AS revenue FROM e WHERE event = 'purchase' GROUP BY country, device ORDER BY revenue DESC LIMIT 5` |
+| Q4 | `SELECT country, device, sum(amount) AS revenue FROM e WHERE event = 'purchase' GROUP BY country, device ORDER BY revenue DESC, country, device LIMIT 5` |
 | Q5 | `SELECT count(*) FROM e WHERE ts BETWEEN '2026-01-01T02:00:00.000Z' AND '2026-01-01T03:00:00.000Z'` |
 | Q6 | `SELECT user_id, amount FROM e WHERE amount > 499 ORDER BY amount DESC, user_id LIMIT 3` |
 | Q7 | `SELECT count(*) FROM e WHERE path LIKE '%/p/42%'` |
@@ -204,39 +204,126 @@ better). Every engine's results are compared with DuckDB's; none differs.
 
 </details>
 
+### Load and store
+
+| | columnardb | duckdb | chdb | sqlite |
+|---|---|---|---|---|
+| load CSV, best of 5 (s) | 0.52 | 0.52 | 1.15 | 10.78 |
+| load CSV, median of 5 (s) | 0.54 | 0.53 | 1.22 | 10.83 |
+| load CPU time, median of 5 (s) | 3.20 | 4.03 | 3.12 | 10.65 |
+| what the load syncs | segments, manifest and directory, with F_FULLFSYNC (Go `File.Sync`) | `CHECKPOINT` with `fsync_mode = STANDARD` (fsync(2)) | MergeTree defaults: `fsync_after_insert = 0`, `fsync_part_directory = 0` | sqlite3 shell defaults: `journal_mode = delete`, `synchronous = 2` (fsync(2) per commit), `fullfsync = 0` |
+| size on disk, allocated (MiB) | 82.6 | 91.8 | 118.0 (+118.5 in inactive parts, excluded) | 336.1 |
+| open + first query, best of 5 (ms) | 3.2 | 15.6 | 26.8 | 1089.1 |
+| reference: `SELECT 1` through the same driver, best of 50 (ms) | not measured: no `SELECT` without `FROM` | 0.044 | 0.200 | 0.000 |
+
+### Single-row inserts, by durability
+
+Each insert is its own commit. Rates are compared only within a table,
+because the tables give different guarantees.
+
+No sync per commit: the insert survives a crash of the process, not a
+power loss.
+
+| | columnardb | duckdb | chdb | sqlite |
+|---|---|---|---|---|
+| inserts per second | **447,525** | 8,267 | 834 | 142,608 |
+| inserts timed | 100,000 | 100,000 | 2,000 | 100,000 |
+| setting | `DurabilityProcess` | `fsync_mode = NONE` | MergeTree defaults (no fsync) | WAL, `synchronous = NORMAL`, `fullfsync = OFF` |
+
+fsync(2) per commit. On macOS fsync(2) does not force the drive's write
+cache.
+
+| | columnardb | duckdb | chdb | sqlite |
+|---|---|---|---|---|
+| inserts per second | n/a | 7,085 | 1,035 | **34,534** |
+| inserts timed | | 3,000 | 2,000 | 3,000 |
+| setting | no fsync(2) mode: Go's `File.Sync` issues F_FULLFSYNC on macOS | `fsync_mode = STANDARD` | `fsync_after_insert = 1`, `fsync_part_directory = 1` | WAL, `synchronous = FULL`, `fullfsync = OFF` |
+
+F_FULLFSYNC per commit: the insert survives a power loss on macOS.
+
+| | columnardb | duckdb | chdb | sqlite |
+|---|---|---|---|---|
+| inserts per second | **260** | 230 | n/a | 253 |
+| inserts timed | 3,000 | 3,000 | | 3,000 |
+| setting | `DurabilitySync` | `fsync_mode = FULL` | no F_FULLFSYNC setting; with `fsync_after_insert` it commits faster than one F_FULLFSYNC allows | WAL, `synchronous = FULL`, `fullfsync = ON` |
+
+`bench/fsyncprobe` times 500 rounds of a 64-byte append followed by a sync,
+in the work directory. In this run it measured:
+
+- Go `File.Sync` (F_FULLFSYNC on macOS): 263 per second, 3.809 ms each.
+- fsync(2): 24,423 per second, 0.041 ms each.
+
+### Reads while another process writes
+
+A second process runs `SELECT count(*) FROM e WHERE event = 'view'` for
+4 s while the first commits rows to a copy of the same store. Every
+writer appends the same nine-column rows.
+
+| | columnardb | duckdb | chdb | sqlite |
+|---|---|---|---|---|
+| 1 row per commit | 9,596 queries, median 0.38 ms, while 216 commits added 216 rows | fails: `IO Error: Could not set lock on file …/duck.db: Conflicting lock is held` | fails: `Code: 76. Cannot lock file …` | 21 queries, median 199.10 ms, while 1,443 commits added 1,443 rows |
+| 1,000 rows per commit | 9,373 queries, median 0.39 ms, while 210 commits added 210,000 rows | fails: as above | fails: as above | 19 queries, median 212.49 ms, while 935 commits added 935,000 rows |
+| writer's commit | `InsertBatch` then `Flush`: a segment synced with F_FULLFSYNC, the only commit another process sees | `fsync_mode = FULL` (F_FULLFSYNC) | `fsync_after_insert = 1`, `fsync_part_directory = 1` (no F_FULLFSYNC setting) | WAL, `synchronous = FULL`, `fullfsync = ON` (F_FULLFSYNC) |
+
 ### Method
 
-- **Load.** Each engine uses its own loader:
-  - columnardb: `columnar import`, inferring the schema.
-  - DuckDB: `read_csv` into a table, then `CHECKPOINT`.
-  - chDB: `INSERT ... SELECT` from `file()` into a MergeTree table, then `OPTIMIZE TABLE ... FINAL`.
-  - SQLite: `.import`, two `UPDATE`s to turn empty amounts into NULL and booleans into integers, then `VACUUM`.
-
-  Loads run in 5 rounds, each starting from an empty store, with a rotating order of which engine goes first, so a change in machine load falls on every engine alike. Load CPU time is user plus system time of the loading process.
-- **Queries.** Queries run warm on the store from the last load, opened read-only.
-  - columnardb runs in-process through the Go bench binary (`bench/cdbbench`).
-  - The other engines run in-process through their Python bindings.
-  - The binding floor is each binding's best time for `SELECT 1`. It is part of that engine's query times and is not subtracted. columnardb does not accept `SELECT 1`, and its queries are plain Go calls.
-- **Open + first query.** The time to open the store and run Q3, best of 5.
-  - columnardb is timed in a new Go process.
-  - The other engines are timed in a new Python process, after the interpreter has started.
+- **Queries.**
+  - Every query time ends when the whole result is materialised in the host language:
+    - columnardb as Go values for every row, in its bench binary (`bench/cdbbench`);
+    - DuckDB and SQLite as Python tuples from `fetchall()`;
+    - chDB as Python lists parsed from its `JSONCompact` output. For a Q3-sized result, that path measured as fast as its Arrow and DataFrame outputs.
+  - Each store is opened read-only: columnardb `ReadOnly()`, DuckDB `read_only=True`, chDB `mode=ro` and SQLite `mode=ro`.
+  - Each result is compared in full with DuckDB's. Row counts must match. Integers must match exactly, floats to a relative 1e-9, and NULL matches only NULL.
+- **The `SELECT 1` row** is a reference measurement of each Python driver on a query that does no work. It is part of, not subtracted from, that engine's times.
+- **Load.**
+  - Each engine uses its own loader:
+    - columnardb: `columnar import`, inferring the schema;
+    - DuckDB: `read_csv`, then `CHECKPOINT`;
+    - chDB: `INSERT ... SELECT` from `file()` into MergeTree, then `OPTIMIZE TABLE ... FINAL`;
+    - SQLite: `.import`, then two `UPDATE`s that turn empty amounts into NULL and booleans into integers.
+  - SQLite runs no `VACUUM`. On this file it added 1.3 s (11.6 s to 13.0 s) and shrank the file from 336 to 310 MiB.
+  - Loads run in 5 rounds. Round i starts with the i-th engine of columnardb, duckdb, chdb, sqlite, wrapping around, and continues in that order.
+  - Each load starts from an empty store, removed before its timer starts.
+  - Load CPU time is the user and system time of the loading process.
+- **Sizes** are allocated blocks of every file the engine needs to reopen the table: columnardb's directory, DuckDB's and SQLite's database files with their WALs, and chDB's active parts of the table (`system.parts`, `active = 1`). Inactive parts left by the merge are reported apart and excluded.
+- **Open + first query** starts a new process that opens the store and runs Q3, best of 5. The OS file cache is warm from the earlier queries.
 - **Inserts.**
-  - Counts: 100,000 single-row inserts, each its own statement; chDB does 2,000 to keep its run short.
-  - Commit settings: DuckDB runs in autocommit. SQLite runs in WAL mode with `synchronous = NORMAL`.
-  - columnardb's main number uses its default durability: every insert is written to its log before it returns, which survives a crash of the process but not a power loss. "fsync each" syncs the log on every insert.
-- **Concurrent reads.** One process appends rows for 6 seconds while a second process runs `SELECT count(*) FROM e WHERE event = 'view'` for 4 seconds. The row shows how many queries completed and their median time.
+  - Rows per engine: 100,000 without a sync, 3,000 with one; chDB is capped at 2,000.
+  - Each engine inserts the same values: DuckDB binds a native timestamp, SQLite an integer of milliseconds, and chDB takes them as SQL literals.
+- **Reads during writes.**
+  - Each writer prints `ready` once it can commit, and the reader starts only then.
+  - The row counts the writer's commits that landed inside the reader's window.
+  - A writer that exits with an error, never becomes ready or commits nothing in the window makes the cell a failure.
 
-### Where the numbers need a second look
+### Where columnardb is not ahead, and why
 
-- **fsync on each insert: 253 per second.** This is the slowest insert number in the table. It is limited by the drive.
-  - On macOS, Go's `File.Sync` issues `F_FULLFSYNC`, which waits for the drive's write cache. On this machine one `F_FULLFSYNC` after a 64-byte write takes 3.6 ms, a ceiling of 277 per second, so columnardb reaches 91% of it.
-  - Plain `fsync(2)`, which macOS returns from before the drive cache is flushed, ran at 26,000 to 47,000 per second.
-  - None of the other rows waits for the drive on every insert. SQLite with `synchronous = NORMAL` in WAL mode syncs at checkpoints, not commits. DuckDB's 6,187 and chDB's 1,009 per second are above the 277 per second that one `F_FULLFSYNC` per insert allows.
-  - The comparable columnardb number is the 207,188 per second at its default durability.
-- **Sub-millisecond rows.** DuckDB's Q1 (0.15 ms) is within 0.04 ms of its binding floor (0.114 ms), so on Q1 most of DuckDB's time is the Python call, not the count. On Q5 and Q9, DuckDB's times stay above columnardb's even after removing the floor:
-  - Q5: 0.77 ms against 0.08 ms.
-  - Q9: 0.31 ms against 0.03 ms.
-- **Not measured.** chDB has no concurrent-read number, and DuckDB's concurrent-read cell is a failure rather than a time. DuckDB refuses to open a database file in a second process while another process has it open for writing.
+- **Load wall time: even with DuckDB, but at a stronger guarantee.**
+  - The two are within run-to-run spread: best 0.516 s against DuckDB's 0.521 s, median 0.541 s against 0.534 s.
+  - columnardb's load waits for the drive with F_FULLFSYNC. DuckDB's syncs with fsync(2), which does not.
+  - A separate interleaved run of six rounds, with DuckDB timed inside its process as here, measured:
+
+    | load | best (s) | median (s) |
+    |---|---|---|
+    | columnardb, with its F_FULLFSYNCs | 0.506 | 0.508 |
+    | columnardb, a build with the syncs removed | 0.404 | 0.421 |
+    | DuckDB, `fsync_mode = STANDARD` | 0.508 | 0.533 |
+    | DuckDB, `fsync_mode = FULL` | 0.555 | 0.586 |
+
+  - So about 0.1 s of columnardb's load is waiting for the drive. At the same guarantee, DuckDB's load is 0.05 to 0.08 s slower.
+- **Load CPU time: chDB uses 3.12 s, columnardb 3.20 s.** chDB takes 1.15 s of wall time, against columnardb's 0.52 s. A CPU profile of one columnardb import sampled 2.75 s. Where it went:
+  - 1.02 s in the three runtime functions that park, wake and spin threads between chunk hand-offs: `pthread_cond_wait` 0.37 s, `pthread_cond_signal` 0.34 s and `usleep` 0.31 s;
+  - 0.56 s parsing rows into batches;
+  - 0.28 s inferring types;
+  - 0.25 s building string dictionaries;
+  - 0.16 s in garbage collection.
+- **Commits while another process reads.**
+  - In the same 4 s window, columnardb committed 216 and 210 times; SQLite committed 1,443 and 935 times.
+  - A columnardb commit that another process can see is a flush, which issues five F_FULLFSYNCs: the segment file, its directory, the directory of the next WAL file, the manifest and the manifest's directory.
+  - At the probe's 3.8 ms per F_FULLFSYNC, that is 19 ms per commit, a ceiling near 53 per second; columnardb measured 54.
+  - Meanwhile its reader ran 9,596 queries at a 0.38 ms median, against SQLite's 21 at 199 ms. DuckDB and chDB refuse the second process while the writer holds the store.
+- **fsync(2) per commit:** columnardb has no such mode. Go's `File.Sync`, which it uses for every sync, is F_FULLFSYNC on macOS.
+- **F_FULLFSYNC per commit:** columnardb 260, SQLite 253 and DuckDB 230 per second are all near the probe's 263 per second. The drive sets that rate, not the engines.
+
 
 ---
 
