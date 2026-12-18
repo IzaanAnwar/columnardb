@@ -169,8 +169,12 @@ func (p *keyPacker) fillSingle(blk int, rows []int32, dst []uint64) (bias uint64
 	if len(p.cols) != 1 || p.cols[0] < 0 || p.keys[0].Type == schema.TypeBool {
 		return 0, false, nil
 	}
-	cv, err := p.seg.Chunk(p.cols[0], blk)
-	if err != nil || cv.Valid != nil {
+	col := p.cols[0]
+	if p.seg.Footer.Columns[col].Chunks[blk].Nulls != 0 {
+		return 0, false, nil
+	}
+	cv, err := p.seg.Chunk(col, blk)
+	if err != nil {
 		return 0, false, err
 	}
 	gatherOffsets(cv, rows, dst)

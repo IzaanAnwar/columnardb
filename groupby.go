@@ -151,8 +151,8 @@ func (w *groupWorker) consume(s *blockSel) error {
 	return nil
 }
 
-// selected lists the selected rows of s, read-only: a whole block of
-// default size shares ascendingRows.
+// selected lists the selected rows of s, read-only: every unfiltered
+// block of at most DefaultBlockRows rows shares ascendingRows.
 func (b *groupBuffers) selected(s *blockSel) []int32 {
 	if all := ascendingRows(); s.bits == nil && s.rows <= len(all) {
 		return all[:s.rows]
