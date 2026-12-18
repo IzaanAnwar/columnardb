@@ -24,19 +24,36 @@ func dictionary(v *vector.Vector, workers int) (dict []string, codes []int64, no
 		lo, hi := partRange(p, parts, v.N)
 		local[p], counts[p] = localCodes(v, lo, hi, codes)
 	})
-	for _, l := range local {
-		dict = append(dict, l...)
-	}
-	slices.Sort(dict)
-	dict = slices.Compact(dict)
+	dict, index := merge(local)
 	each(parts, func(p int) {
 		lo, hi := partRange(p, parts, v.N)
-		remap(v, lo, hi, codes, local[p], dict)
+		remap(lo, hi, codes, local[p], index)
 	})
 	for _, n := range counts {
 		nonNull += n
 	}
 	return dict, codes, nonNull
+}
+
+// merge returns the sorted union of the local dictionaries and each
+// string's index in it. Only distinct strings are sorted: the local
+// dictionaries repeat common values once per range.
+func merge(local [][]string) ([]string, map[string]int64) {
+	index := make(map[string]int64, len(local[0]))
+	for _, l := range local {
+		for _, s := range l {
+			index[s] = 0
+		}
+	}
+	dict := make([]string, 0, len(index))
+	for s := range index {
+		dict = append(dict, s)
+	}
+	slices.Sort(dict)
+	for i, s := range dict {
+		index[s] = int64(i)
+	}
+	return dict, index
 }
 
 // localCodes gives rows [lo, hi) codes into a dictionary of their own, in
@@ -63,12 +80,12 @@ func localCodes(v *vector.Vector, lo, hi int, codes []int64) ([]string, int) {
 	return seen, nonNull
 }
 
-// remap turns rows [lo, hi)'s local codes into codes into dict.
-func remap(v *vector.Vector, lo, hi int, codes []int64, local, dict []string) {
+// remap turns rows [lo, hi)'s local codes into codes into the merged
+// dictionary, which index maps each string to.
+func remap(lo, hi int, codes []int64, local []string, index map[string]int64) {
 	global := make([]int64, len(local)+1)
 	for i, s := range local {
-		at, _ := slices.BinarySearch(dict, s)
-		global[i+1] = int64(at)
+		global[i+1] = index[s]
 	}
 	for i := lo; i < hi; i++ {
 		codes[i] = global[codes[i]]
