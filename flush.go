@@ -17,9 +17,8 @@ import (
 )
 
 // flushLocked turns buffered rows into segments. The order makes every
-// crash recoverable: segment files are durable before the manifest names
-// them, and the log is dropped only after the manifest says its rows are in
-// segments.
+// crash recoverable: segment files reach the disk before the manifest that
+// names them, and the log is dropped only after that manifest is durable.
 func (db *DB) flushLocked() error {
 	if db.mem == nil || db.mem.rows == 0 {
 		return nil
@@ -125,7 +124,7 @@ func writeSegmentFile(path string, specs []format.ColumnSpec, vecs []*vector.Vec
 	}
 	_, size, err := format.Write(f, specs, vecs, opts)
 	if err == nil {
-		err = fsutil.Full(f)
+		err = fsutil.Barrier(f)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
@@ -134,7 +133,7 @@ func writeSegmentFile(path string, specs []format.ColumnSpec, vecs []*vector.Vec
 		err = os.Rename(tmp, path)
 	}
 	if err == nil {
-		err = fsutil.SyncDir(filepath.Dir(path))
+		err = fsutil.OrderDir(filepath.Dir(path))
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
@@ -148,6 +147,15 @@ func writeSegmentFile(path string, specs []format.ColumnSpec, vecs []*vector.Vec
 // be in place, they are kept, since it names them, and the handle is broken
 // until reopened.
 func (db *DB) commitManifest(m *manifest.Manifest, written []string) error {
+	if !db.oneDevice {
+		// A barrier orders writes on its own device only.
+		for _, d := range []string{segmentsDir, walDir} {
+			if err := fsutil.SyncDir(filepath.Join(db.dir, d)); err != nil {
+				removeFiles(db, written)
+				return fmt.Errorf("columnardb: %w", err)
+			}
+		}
+	}
 	m.Generation++
 	if err := manifest.Save(db.dir, m); err != nil {
 		if errors.Is(err, fsutil.ErrUnsynced) {

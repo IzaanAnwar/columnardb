@@ -30,3 +30,21 @@ func barrier(f *os.File) error {
 	}
 	return nil
 }
+
+// BarrierSpans reports whether a barrier on any of paths orders writes to
+// all of them: they are on one device. It reports false if one cannot be
+// statted.
+func BarrierSpans(paths ...string) bool {
+	var dev int32
+	for i, p := range paths {
+		var st syscall.Stat_t
+		if err := syscall.Stat(p, &st); err != nil {
+			return false
+		}
+		if i > 0 && st.Dev != dev {
+			return false
+		}
+		dev = st.Dev
+	}
+	return true
+}
