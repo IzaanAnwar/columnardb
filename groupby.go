@@ -151,17 +151,24 @@ func (w *groupWorker) consume(s *blockSel) error {
 	}
 	b := w.buf
 	b.rows = selectedRows(s.bits, s.rows, b.rows)
-	b.gids = resize(b.gids, len(b.rows))
-	if err := w.groupIDs(s.blk, b.rows, b.gids); err != nil {
-		return err
-	}
-	for i := range w.states.slots {
-		if err := w.update(&w.states.slots[i], s.blk, b.rows, b.gids); err != nil {
+	for start := 0; start < len(b.rows); start += groupBatchRows {
+		rows := b.rows[start:min(start+groupBatchRows, len(b.rows))]
+		b.gids = resize(b.gids, len(rows))
+		if err := w.groupIDs(s.blk, rows, b.gids); err != nil {
 			return err
+		}
+		for i := range w.states.slots {
+			if err := w.update(&w.states.slots[i], s.blk, rows, b.gids); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
 }
+
+// groupBatchRows is how many rows go through each step at a time: few
+// enough that the step's scratch arrays stay in the L1 cache.
+const groupBatchRows = 2048
 
 func (w *groupWorker) enterSegment(seg *format.Segment) error {
 	w.seg = seg

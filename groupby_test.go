@@ -33,10 +33,10 @@ var groupTestAggs = []Agg{CountAll(), Count("price"), Sum("dense"), Min("name"),
 // loadGroupTestDB writes rows spread over several segments, with nulls, a
 // column added after the first segment, plain (non-dictionary) strings
 // and some deleted rows. Enough distinct keys exist to take the parallel
-// merge path.
+// merge path, and blocks span several batches of groupBatchRows.
 func loadGroupTestDB(t *testing.T) (*DB, []map[string]any) {
 	t.Helper()
-	db, err := Create(t.TempDir(), groupTestSchema, WithBlockRows(1024), WithSegmentRows(20_000), WithParallelism(4))
+	db, err := Create(t.TempDir(), groupTestSchema, WithBlockRows(5120), WithSegmentRows(20_000), WithParallelism(4))
 	if err != nil {
 		t.Fatal(err)
 	}
