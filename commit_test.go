@@ -8,6 +8,8 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 )
 
 // Directory permissions make a single step of a commit fail without test
@@ -55,6 +57,40 @@ func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
 	defer db.Close()
 	if n := countRows(t, db); n != 100 {
 		t.Fatalf("rows after reopen = %d, want 100", n)
+	}
+}
+
+// Once the manifest may be in place, the log it retired must take no more
+// inserts: a reopen would discard them with it.
+func TestCommit_ErrorAfterPublishBreaksTheWriter(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	old := fsutil.Full
+	t.Cleanup(func() { fsutil.Full = old })
+	fsutil.Full = func(f *os.File) error {
+		err := old(f)
+		if filepath.Clean(f.Name()) == filepath.Clean(dir) {
+			// published: loading the new segment now fails
+			segs, _ := filepath.Glob(filepath.Join(dir, segmentsDir, "*.seg"))
+			for _, s := range segs {
+				_ = os.Remove(s)
+			}
+		}
+		return err
+	}
+	if err := db.Flush(); err == nil {
+		t.Fatal("flush succeeded although its segment could not be loaded")
+	}
+	fsutil.Full = old
+	if err := db.InsertRow(int64(2), "y"); err == nil {
+		t.Fatal("insert accepted after a commit failed past publication")
 	}
 }
 

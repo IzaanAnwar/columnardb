@@ -167,9 +167,16 @@ func (db *DB) commitManifest(m *manifest.Manifest, written []string) (synced boo
 	}
 	info, err := os.Stat(filepath.Join(db.dir, manifest.FileName))
 	if err != nil {
-		return false, fmt.Errorf("columnardb: stat manifest: %w", err)
+		err = fmt.Errorf("stat manifest: %w", err)
+	} else {
+		err = db.applyManifest(m, info)
 	}
-	return synced, db.applyManifest(m, info)
+	if err != nil {
+		// The manifest on disk has retired the log this handle writes to.
+		db.broken = fmt.Errorf("columnardb: a commit is on disk but not loaded, reopen the datastore: %w", err)
+		return false, db.broken
+	}
+	return synced, nil
 }
 
 func removeFiles(db *DB, names []string) {
