@@ -16,22 +16,20 @@ type keyColumn struct {
 	idx      int
 	dict     *format.Dict
 	// codeIDs maps the segment's dictionary codes to interned id + 1,
-	// filled as codes are met. A dictionary of more than maxCodes entries
-	// is interned row by row instead: its array would cost more than the
-	// few codes a selective query meets.
-	codeIDs  []uint32
-	maxCodes int
+	// filled as codes are met. Without room in the share, codes are
+	// interned row by row instead.
+	codeIDs []uint32
 }
 
-func newKeyColumns(cols []schema.Column, maxCodes int) []keyColumn {
+func newKeyColumns(cols []schema.Column) []keyColumn {
 	out := make([]keyColumn, len(cols))
 	for i, c := range cols {
-		out[i] = keyColumn{col: c, maskWord: i >> 6, bit: 1 << (uint(i) & 63), maxCodes: maxCodes}
+		out[i] = keyColumn{col: c, maskWord: i >> 6, bit: 1 << (uint(i) & 63)}
 	}
 	return out
 }
 
-func (k *keyColumn) enterSegment(seg *format.Segment) error {
+func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare) error {
 	k.idx = seg.ColumnIndex(k.col.Name)
 	k.dict, k.codeIDs = nil, k.codeIDs[:0]
 	if k.idx < 0 || k.col.Type != schema.TypeString || seg.Footer.Columns[k.idx].StrKind != format.StrDict {
@@ -42,7 +40,7 @@ func (k *keyColumn) enterSegment(seg *format.Segment) error {
 		return err
 	}
 	k.dict = dict
-	if n := dict.Len(); n <= k.maxCodes {
+	if n := dict.Len(); share.takeCodes(n) {
 		if cap(k.codeIDs) < n {
 			k.codeIDs = make([]uint32, n)
 		}

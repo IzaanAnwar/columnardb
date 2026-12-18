@@ -10,6 +10,8 @@ import (
 // packedBudget bounds what one query spends, over all its workers, on
 // arrays indexed by packed key or dictionary code. Past it, keys are
 // hashed: the tables then grow with the groups met, not the key space.
+// It bounds the workers' arrays; the merge and pooled buffers can add up
+// to as much again.
 const packedBudget = 64 << 20
 
 // packedLimits is one worker's share of packedBudget. A worker holds the
@@ -23,7 +25,7 @@ func newPackedLimits(workers int) packedLimits {
 
 // globalBits is the widest global layout whose packed key to group id
 // array fits.
-func (l packedLimits) globalBits() uint { return widestFitting(l.perWorker, 4) }
+func (l packedLimits) globalBits() (uint, bool) { return widestFitting(l.perWorker, 4) }
 
 // direct reports whether a layout of b bits may index aggregate state
 // directly: a state row and a present bit for every key.
@@ -31,26 +33,40 @@ func (l packedLimits) direct(b uint, bytesPerGroup int) bool {
 	return bytesPerGroup<<b+(1<<b)/8 <= l.perWorker
 }
 
-// segmentBits is the widest per-segment layout. Its array takes at most
-// half the share; dictionary code arrays get the rest.
-func (l packedLimits) segmentBits() uint {
-	return min(denseKeyBits, widestFitting(l.perWorker/2, 4))
-}
+// maxCodeArray bounds the dictionaries whose codes are translated through
+// an array; a larger one costs more than the few codes a selective query
+// meets, so its codes are interned as met.
+const maxCodeArray = 1 << denseKeyBits
 
-// maxCodes is the largest dictionary whose code array is kept, when each
-// of dictKeys key columns may keep one.
-func (l packedLimits) maxCodes(dictKeys int) int {
-	left := l.perWorker - 4<<l.segmentBits()
-	return min(1<<denseKeyBits, left/4/max(1, dictKeys))
-}
+// segmentShare is what is left of a worker's share in a segment. The
+// dictionary code arrays are charged first, at the size of their
+// dictionaries, and the packed key array gets the rest.
+type segmentShare int
 
-// widestFitting returns the most bits b with bytesPerKey<<b <= budget.
-func widestFitting(budget, bytesPerKey int) uint {
-	n := budget / bytesPerKey
-	if n == 0 {
-		return 0
+// takeCodes reports whether a code array for a dictionary of n entries
+// fits, and charges it if so.
+func (s *segmentShare) takeCodes(n int) bool {
+	if n > maxCodeArray || 4*n > int(*s) {
+		return false
 	}
-	return uint(bits.Len(uint(n))) - 1
+	*s -= segmentShare(4 * n)
+	return true
+}
+
+// bits returns the widest per-segment layout the rest allows.
+func (s segmentShare) bits() (uint, bool) {
+	b, ok := widestFitting(int(s), 4)
+	return min(denseKeyBits, b), ok
+}
+
+// widestFitting returns the most bits b with bytesPerKey<<b <= budget,
+// and false when not even one key fits.
+func widestFitting(budget, bytesPerKey int) (uint, bool) {
+	n := budget / bytesPerKey
+	if n <= 0 {
+		return 0, false
+	}
+	return uint(bits.Len(uint(n))) - 1, true
 }
 
 func scannedSegments(sc *scan) (segs []*format.Segment, rows uint64) {
@@ -72,26 +88,20 @@ func globalKeyBits(rows uint64) uint {
 // groupPlan is how a group-by finds group ids, sized to the workers that
 // will run: a query over few blocks starts few workers.
 type groupPlan struct {
-	workers     int
-	global      *keyLayout
-	direct      bool
-	segmentBits uint
-	maxCodes    int
+	workers int
+	global  *keyLayout
+	direct  bool
+	share   int
 }
 
 func planGroupBy(sc *scan, keys []schema.Column, bytesPerGroup int) groupPlan {
 	segs, rows := scannedSegments(sc)
 	p := groupPlan{workers: max(1, min(sc.parallelism, len(sc.tasks)))}
 	l := newPackedLimits(p.workers)
-	p.global = newGlobalLayout(segs, keys, min(globalKeyBits(rows), l.globalBits()))
-	p.direct = p.global != nil && l.direct(p.global.totalBits, bytesPerGroup)
-	p.segmentBits = l.segmentBits()
-	dictKeys := 0
-	for _, k := range keys {
-		if k.Type == schema.TypeString {
-			dictKeys++
-		}
+	p.share = l.perWorker
+	if b, ok := l.globalBits(); ok {
+		p.global = newGlobalLayout(segs, keys, min(globalKeyBits(rows), b))
 	}
-	p.maxCodes = l.maxCodes(dictKeys)
+	p.direct = p.global != nil && l.direct(p.global.totalBits, bytesPerGroup)
 	return p
 }

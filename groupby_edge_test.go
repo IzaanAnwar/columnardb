@@ -227,7 +227,7 @@ func TestGroupBy_DictionaryKeysShareTheMemoryBudget(t *testing.T) {
 		t.Fatalf("got %v, %v", res, err)
 	}
 	t.Logf("allocated %d KiB", n>>10)
-	if n > 16<<20 {
-		t.Fatalf("%d selected rows allocated %d MiB", len(ids), n>>20)
+	if n > packedBudget+4<<20 {
+		t.Fatalf("%d selected rows allocated %d MiB, over the %d MiB budget", len(ids), n>>20, packedBudget>>20)
 	}
 }

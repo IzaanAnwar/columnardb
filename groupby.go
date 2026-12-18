@@ -43,15 +43,15 @@ type groupWorker struct {
 	wide      *wideTable
 	states    *groupStates
 
-	global      *keyLayout
-	segmentBits uint
-	direct      bool
-	present     bitset.Bits
-	packedKeys  []uint32
-	seg         *format.Segment
-	packer      *keyPacker
-	dense       []uint32 // packed key -> group id + 1, stored in buf.dense
-	buf         *groupBuffers
+	global     *keyLayout
+	share      int
+	direct     bool
+	present    bitset.Bits
+	packedKeys []uint32
+	seg        *format.Segment
+	packer     *keyPacker
+	dense      []uint32 // packed key -> group id + 1, stored in buf.dense
+	buf        *groupBuffers
 }
 
 // groupBuffers is a worker's scratch. It is pooled across queries: a few
@@ -71,8 +71,8 @@ type groupBuffers struct {
 }
 
 func newGroupWorker(keys []schema.Column, states *groupStates, plan *groupPlan) *groupWorker {
-	w := &groupWorker{cols: keys, keys: newKeyColumns(keys, plan.maxCodes), maskWords: (len(keys) + 63) >> 6}
-	w.global, w.direct, w.segmentBits = plan.global, plan.direct, plan.segmentBits
+	w := &groupWorker{cols: keys, keys: newKeyColumns(keys), maskWords: (len(keys) + 63) >> 6}
+	w.global, w.direct, w.share = plan.global, plan.direct, plan.share
 	w.width = len(keys) + w.maskWords
 	if len(keys) > 1 {
 		w.wide = newWideTable(w.width)
@@ -156,8 +156,9 @@ const groupBatchRows = 2048
 
 func (w *groupWorker) enterSegment(seg *format.Segment) error {
 	w.seg = seg
+	share := segmentShare(w.share)
 	for i := range w.keys {
-		if err := w.keys[i].enterSegment(seg); err != nil {
+		if err := w.keys[i].enterSegment(seg, &share); err != nil {
 			return err
 		}
 	}
@@ -173,7 +174,10 @@ func (w *groupWorker) enterSegment(seg *format.Segment) error {
 		}
 		return nil
 	}
-	w.packer = newKeyPacker(seg, w.cols, w.segmentBits)
+	w.packer = nil
+	if b, ok := share.bits(); ok {
+		w.packer = newKeyPacker(seg, w.cols, b)
+	}
 	if w.packer == nil {
 		return nil
 	}
