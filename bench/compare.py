@@ -10,6 +10,7 @@ measured and reported next to the query times rather than subtracted.
 """
 
 import argparse
+import datetime
 import decimal
 import json
 import math
@@ -64,6 +65,20 @@ def cpu_seconds():
     in-process (DuckDB, chDB) or as a child (columnardb, SQLite)."""
     own, kids = resource.getrusage(resource.RUSAGE_SELF), resource.getrusage(resource.RUSAGE_CHILDREN)
     return own.ru_utime + own.ru_stime + kids.ru_utime + kids.ru_stime
+
+
+# Durability levels of the insert benchmark: what one committed insert
+# survives, and the sync that buys it.
+INSERT_LEVELS = {
+    "process": "survives a crash of the process, not a power loss: no sync per commit",
+    "fsync": "fsync(2) per commit; on macOS it does not force the drive's write cache",
+    "fullfsync": "F_FULLFSYNC per commit: survives a power loss on macOS",
+}
+INSERT_BASE = datetime.datetime(2026, 1, 1)
+
+
+def insert_rate(n, secs, setting):
+    return {"per_s": n / secs, "rows": n, "setting": setting}
 
 
 def remove(*paths):
@@ -202,17 +217,22 @@ class DuckDB:
     def query(self, con, sql):
         return con.execute(sql).fetchall()
 
-    def inserts(self, work, n):
+    FSYNC_MODES = {"process": "NONE", "fsync": "STANDARD", "fullfsync": "FULL"}
+
+    def inserts(self, work, n, level):
         path = os.path.join(work, "duck-inserts.db")
-        if os.path.exists(path):
-            os.remove(path)
+        remove(path, path + ".wal")
+        mode = self.FSYNC_MODES[level]
         con = self.duckdb.connect(path)
+        con.execute(f"SET fsync_mode = '{mode}'")
         con.execute("CREATE TABLE t (ts TIMESTAMP, user_id BIGINT, event VARCHAR, latency_ms BIGINT)")
         start = time.perf_counter()
         for i in range(n):
-            con.execute("INSERT INTO t VALUES (to_timestamp(?), ?, 'view', ?)", [1767225600 + i / 1000, i % 1000, i % 200])
+            con.execute("INSERT INTO t VALUES (?, ?, 'view', ?)", [INSERT_BASE + datetime.timedelta(milliseconds=i), i % 1000, i % 200])
         con.close()
-        return time.perf_counter() - start
+        secs = time.perf_counter() - start
+        remove(path, path + ".wal")
+        return insert_rate(n, secs, f"fsync_mode = {mode}")
 
 
 class ChDB:
@@ -267,16 +287,27 @@ class ChDB:
         res = s.query(sql + " SETTINGS session_timezone = 'UTC'", "JSONCompact")
         return [tuple(r) for r in json.loads(res.bytes())["data"]]
 
-    def inserts(self, work, n):
+    TABLE_SETTINGS = {"process": "", "fsync": "fsync_after_insert = 1, fsync_part_directory = 1"}
+
+    def inserts(self, work, n, level):
+        if level not in self.TABLE_SETTINGS:
+            return {"na": "no F_FULLFSYNC setting: with fsync_after_insert it commits faster than one F_FULLFSYNC allows"}
         path = os.path.join(work, "chdb-inserts")
-        shutil.rmtree(path, ignore_errors=True)
+        remove(path)
+        settings = self.TABLE_SETTINGS[level]
         s = self.session.Session(path)
-        s.query("CREATE TABLE t (ts DateTime64(3), user_id Int64, event String, latency_ms Int64) ENGINE = MergeTree ORDER BY tuple()")
+        s.query(
+            "CREATE TABLE t (ts DateTime64(3, 'UTC'), user_id Int64, event String, latency_ms Int64) ENGINE = MergeTree ORDER BY tuple()"
+            + (f" SETTINGS {settings}" if settings else "")
+        )
+        base = INSERT_BASE.replace(tzinfo=datetime.timezone.utc).timestamp()
         start = time.perf_counter()
         for i in range(n):
-            s.query(f"INSERT INTO t VALUES ({1767225600 + i / 1000}, {i % 1000}, 'view', {i % 200})")
+            s.query(f"INSERT INTO t VALUES ({base + i / 1000:.3f}, {i % 1000}, 'view', {i % 200})")
         s.close()
-        return time.perf_counter() - start
+        secs = time.perf_counter() - start
+        remove(path)
+        return insert_rate(n, secs, settings or "MergeTree defaults (no fsync)")
 
 
 class SQLite:
@@ -316,23 +347,40 @@ class SQLite:
     def query(self, con, sql):
         return con.execute(sql).fetchall()
 
-    def inserts(self, work, n):
+    PRAGMAS = {"process": ("NORMAL", "OFF"), "fsync": ("FULL", "OFF"), "fullfsync": ("FULL", "ON")}
+
+    def inserts(self, work, n, level):
         path = os.path.join(work, "lite-inserts.db")
-        for suffix in ("", "-wal", "-shm"):
-            if os.path.exists(path + suffix):
-                os.remove(path + suffix)
+        remove(path, path + "-wal", path + "-shm")
+        synchronous, fullfsync = self.PRAGMAS[level]
         con = sqlite3.connect(path, isolation_level=None)
         con.execute("PRAGMA journal_mode = WAL")
-        con.execute("PRAGMA synchronous = NORMAL")
+        con.execute(f"PRAGMA synchronous = {synchronous}")
+        con.execute(f"PRAGMA fullfsync = {fullfsync}")
         con.execute("CREATE TABLE t (ts INTEGER, user_id INTEGER, event TEXT, latency_ms INTEGER)")
+        base = int(INSERT_BASE.replace(tzinfo=datetime.timezone.utc).timestamp() * 1000)
         start = time.perf_counter()
         for i in range(n):
-            con.execute("INSERT INTO t VALUES (?, ?, 'view', ?)", (1767225600000 + i, i % 1000, i % 200))
+            con.execute("INSERT INTO t VALUES (?, ?, 'view', ?)", (base + i, i % 1000, i % 200))
         con.close()
-        return time.perf_counter() - start
+        secs = time.perf_counter() - start
+        remove(path, path + "-wal", path + "-shm")
+        return insert_rate(n, secs, f"WAL, synchronous = {synchronous}, fullfsync = {fullfsync}")
 
 
 COLUMNARDB_LOAD_DURABILITY = "segments, manifest and directory synced with F_FULLFSYNC (Go File.Sync)"
+
+
+def inserts_columnardb(args, n, level):
+    mode = {"process": "process", "fullfsync": "sync"}.get(level)
+    if mode is None:
+        return {"na": "no fsync(2) mode: Go's File.Sync issues F_FULLFSYNC on macOS"}
+    d = os.path.join(args.work, "cdb-inserts")
+    remove(d)
+    r = subprocess.run([args.cdbbench, "inserts", "-d", d, "-n", str(n), "-durability", mode], check=True, capture_output=True, text=True)
+    remove(d)
+    m = json.loads(r.stdout)
+    return {"per_s": m["per_sec"], "rows": n, "setting": {"process": "DurabilityProcess", "sync": "DurabilitySync"}[mode]}
 
 
 def load_columnardb(args, cdb_dir):
@@ -465,7 +513,8 @@ def main():
     p.add_argument("--cdbbench", required=True)
     p.add_argument("--reps", type=int, default=5)
     p.add_argument("--load-reps", type=int, default=5)
-    p.add_argument("--inserts", type=int, default=100000)
+    p.add_argument("--inserts", type=int, default=100000, help="inserts per engine without a sync per commit")
+    p.add_argument("--synced-inserts", type=int, default=3000, help="inserts per engine with a sync per commit")
     p.add_argument("--chdb-inserts", type=int, default=2000)
     p.add_argument("--engines", default="columnardb,duckdb,chdb,sqlite")
     p.add_argument("--out", required=True)
@@ -499,17 +548,19 @@ def main():
         else:
             r.update(query_engine(instances[name], args))
 
+    results["inserts"] = {level: {} for level in INSERT_LEVELS}
+    for level in INSERT_LEVELS:
+        for name in engines:
+            n = args.inserts if level == "process" else args.synced_inserts
+            if name == "chdb":
+                n = min(n, args.chdb_inserts)
+            print(f"inserts: {name}, {level}", file=sys.stderr)
+            if name == "columnardb":
+                results["inserts"][level][name] = inserts_columnardb(args, n, level)
+            else:
+                results["inserts"][level][name] = instances[name].inserts(args.work, n, level)
+
     for name in engines:
-        if name == "columnardb":
-            d = os.path.join(args.work, "cdb-inserts")
-            for mode in ("process", "sync"):
-                shutil.rmtree(d, ignore_errors=True)
-                r = subprocess.run([args.cdbbench, "inserts", "-d", d, "-n", str(args.inserts), "-durability", mode], check=True, capture_output=True, text=True)
-                results["engines"][name][f"inserts_{mode}_per_s"] = json.loads(r.stdout)["per_sec"]
-        else:
-            n = args.chdb_inserts if name == "chdb" else args.inserts
-            secs = classes[name](args.work).inserts(args.work, n)
-            results["engines"][name]["inserts_per_s"] = n / secs
         results["engines"][name]["open_ms"] = cold_open(name, args, args.work, cdb_dir)
 
     if "columnardb" in engines:

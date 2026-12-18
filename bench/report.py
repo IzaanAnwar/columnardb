@@ -64,14 +64,6 @@ def main(path):
         floors.append(f"{x['floor_best_ms']:.3f}" if "floor_best_ms" in x else "none: Go call")
     print("| binding floor: SELECT 1, best of 50 (ms) | " + " | ".join(floors) + " |")
     print("| open + first query (ms) | " + " | ".join(f"{r['engines'][e]['open_ms']:.1f}" for e in engines) + " |")
-    ins = []
-    for e in engines:
-        x = r["engines"][e]
-        if e == "columnardb":
-            ins.append(f"{x['inserts_process_per_s']:,.0f} (fsync each: {x['inserts_sync_per_s']:,.0f})")
-        else:
-            ins.append(f"{x['inserts_per_s']:,.0f}")
-    print("| single-row inserts per second | " + " | ".join(ins) + " |")
     if "concurrent" in r:
         cells = []
         for e in engines:
@@ -96,6 +88,40 @@ def main(path):
     )
     before, after = r["loadavg_before"], r["loadavg_after"]
     print(f"\nLoad average (1, 5, 15 min): {before[0]:.2f} {before[1]:.2f} {before[2]:.2f} before, {after[0]:.2f} {after[1]:.2f} {after[2]:.2f} after.")
+
+    insert_tables(r, engines)
+
+
+LEVEL_TITLES = {
+    "process": "Survives a crash of the process, not a power loss (no sync per commit)",
+    "fsync": "fsync(2) per commit (on macOS this does not force the drive's write cache)",
+    "fullfsync": "F_FULLFSYNC per commit (survives a power loss on macOS)",
+}
+
+
+def insert_tables(r, engines):
+    """One table per durability level: rates are compared only within a
+    level, never across."""
+    for level, title in LEVEL_TITLES.items():
+        cells = [r["inserts"][level].get(e) for e in engines]
+        best = max((c["per_s"] for c in cells if c and "per_s" in c), default=None)
+        rates, rows, settings = [], [], []
+        for c in cells:
+            if not c:
+                rates.append("not run"), rows.append(""), settings.append("")
+            elif "na" in c:
+                rates.append("n/a"), rows.append(""), settings.append(c["na"])
+            else:
+                rate = f"{c['per_s']:,.0f}"
+                rates.append(f"**{rate}**" if c["per_s"] == best else rate)
+                rows.append(f"{c['rows']:,}")
+                settings.append(c["setting"])
+        print(f"\nSingle-row inserts, each its own commit: {title}.\n")
+        print("| | " + " | ".join(engines) + " |")
+        print("|---|" + "---|" * len(engines))
+        print("| inserts per second | " + " | ".join(rates) + " |")
+        print("| inserts timed | " + " | ".join(rows) + " |")
+        print("| setting | " + " | ".join(settings) + " |")
 
 
 if __name__ == "__main__":
