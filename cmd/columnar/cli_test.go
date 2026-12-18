@@ -387,3 +387,82 @@ func TestRun_UsageErrors(t *testing.T) {
 		t.Fatalf("help printed %q", out)
 	}
 }
+
+// Each file fills only its own columns; the rest of the inferred schema
+// must come out null rather than leave the batches ragged.
+func TestImport_FilesWithDifferentHeaders(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "db")
+	mustRun(t, "import", dir, writeFile(t, tmp, "x.csv", "x\n1\n"), writeFile(t, tmp, "y.csv", "y\n2\n"), writeFile(t, tmp, "z.jsonl", `{"z":"a"}`+"\n"))
+	got := mustRun(t, "query", dir, "SELECT x, y, z FROM t", "-o", "csv")
+	if want := "x,y,z\n1,,\n,2,\n,,a\n"; got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
+func TestImport_MissingRequiredColumn(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		file    string
+		content string
+		wantErr string
+	}{
+		{"csv header without it", "a.csv", "v\n1\n", `a.csv: column "id" is not nullable but the input has no such column`},
+		{"csv empty value", "b.csv", "id,v\n1,2\n,3\n", `b.csv: line 3, column "id": no value, but the column is not nullable`},
+		{"jsonl row without it", "c.jsonl", `{"v":1,"id":1}` + "\n" + `{"v":2}` + "\n", `c.jsonl: line 2, column "id": no value, but the column is not nullable`},
+		{"jsonl column never seen", "e.jsonl", `{"v":1}` + "\n", `e.jsonl: line 1, column "id": no value, but the column is not nullable`},
+		{"jsonl explicit null", "d.jsonl", `{"id":null}` + "\n", `d.jsonl: line 1, column "id": no value, but the column is not nullable`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			dir := filepath.Join(tmp, "db")
+			schema := writeFile(t, tmp, "schema.json", `{"version":1,"columns":[{"name":"id","type":"int64","nullable":false},{"name":"v","type":"int64","nullable":true}]}`)
+			mustRun(t, "create", dir, schema)
+			_, err := runCLI(t, "", "import", dir, writeFile(t, tmp, tt.file, tt.content))
+			if err == nil || !strings.HasSuffix(err.Error(), tt.wantErr) {
+				t.Fatalf("got error %v, want one ending %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+func TestImport_JSONLRejectsAmbiguousLines(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		content string
+		wantErr string
+	}{
+		{"two objects on a line", `{"x":1} {"x":2}` + "\n", "line 1: invalid character '{' after top-level value"},
+		{"null line", `{"x":1}` + "\nnull\n", "line 2: not a JSON object"},
+		{"keys that sanitize alike", `{"a-b":1,"a_b":2}` + "\n", `line 1: keys "a-b" and "a_b" both become column "a_b"`},
+		{"repeated key", `{"a":1,"a":2}` + "\n", `line 1: key "a" appears twice`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			_, err := runCLI(t, "", "import", filepath.Join(tmp, "db"), writeFile(t, tmp, "in.jsonl", tt.content))
+			if err == nil || !strings.HasSuffix(err.Error(), tt.wantErr) {
+				t.Fatalf("got error %v, want one ending %q", err, tt.wantErr)
+			}
+		})
+	}
+}
+
+// Data must not drive the terminal: control characters print escaped.
+func TestQuery_TableEscapesControlCharacters(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "db")
+	mustRun(t, "import", dir, writeFile(t, tmp, "in.jsonl", `{"s":"a\u001b[2Jb\tc\nd\u0085e"}`+"\n"))
+	got := mustRun(t, "query", dir, "SELECT s FROM t")
+	want := "s\n──────────────────────\n" + `a\x1b[2Jb\tc\nd\u0085e` + "\n(1 row)\n"
+	if got != want {
+		t.Fatalf("got\n%q\nwant\n%q", got, want)
+	}
+}

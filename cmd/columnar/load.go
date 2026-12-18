@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 
 	columnardb "github.com/IzaanAnwar/columnardb"
@@ -16,10 +17,8 @@ func load(ctx context.Context, db *columnardb.DB, src source) (int64, error) {
 	}
 	defer in.close()
 	s := db.Schema()
-	for _, h := range in.header {
-		if _, ok := s.Lookup(h); !ok {
-			return 0, fmt.Errorf("column %q is not in the schema", h)
-		}
+	if err := checkHeader(s, in.header); err != nil {
+		return 0, err
 	}
 	var rows int64
 	// Batches are recycled because a reset batch keeps its column sizes,
@@ -48,10 +47,40 @@ func load(ctx context.Context, db *columnardb.DB, src source) (int64, error) {
 	return rows, err
 }
 
-type target struct {
-	col *columnardb.ColumnBuilder
-	typ columnardb.ColumnType
+// checkHeader rejects delimited input whose header names a column the
+// schema lacks or leaves out one that cannot be null.
+func checkHeader(s *columnardb.Schema, header []string) error {
+	if header == nil {
+		return nil
+	}
+	present := make(map[int]bool, len(header))
+	for _, h := range header {
+		c, ok := s.Lookup(h)
+		if !ok {
+			return fmt.Errorf("column %q is not in the schema", h)
+		}
+		present[c.Index] = true
+	}
+	for _, c := range s.Columns {
+		if !c.Nullable && !present[c.Index] {
+			return fmt.Errorf("column %q is not nullable but the input has no such column", c.Name)
+		}
+	}
+	return nil
 }
+
+type target struct {
+	name     string
+	col      *columnardb.ColumnBuilder
+	typ      columnardb.ColumnType
+	nullable bool
+}
+
+func newTarget(b *columnardb.Batch, c columnardb.Column) target {
+	return target{name: c.Name, col: b.Column(c.Name), typ: c.Type, nullable: c.Nullable}
+}
+
+var errNotNullable = errors.New("no value, but the column is not nullable")
 
 // chunkLoader fills one batch. Input columns map to schema columns as they
 // appear; schema columns no input column maps to get nulls.
@@ -60,7 +89,7 @@ type chunkLoader struct {
 	batch    *columnardb.Batch
 	targets  []target
 	isMapped []bool
-	unmapped []*columnardb.ColumnBuilder
+	unmapped []target
 }
 
 func loadChunk(s *columnardb.Schema, b *columnardb.Batch, it recordIter) (*columnardb.Batch, error) {
@@ -82,8 +111,11 @@ func loadChunk(s *columnardb.Schema, b *columnardb.Batch, it recordIter) (*colum
 				return nil, fmt.Errorf("line %d, column %q: %w", it.line(), it.columns()[i], err)
 			}
 		}
-		for _, b := range l.unmapped {
-			b.Null(1)
+		for _, t := range l.unmapped {
+			if !t.nullable {
+				return nil, fmt.Errorf("line %d, column %q: %w", it.line(), t.name, errNotNullable)
+			}
+			t.col.Null(1)
 		}
 	}
 }
@@ -101,7 +133,7 @@ func (l *chunkLoader) mapColumns(names []string) error {
 			return fmt.Errorf("column %q appears twice", name)
 		}
 		l.isMapped[c.Index] = true
-		l.targets = append(l.targets, target{col: l.batch.Column(c.Name), typ: c.Type})
+		l.targets = append(l.targets, newTarget(l.batch, c))
 	}
 	l.remap()
 	return nil
@@ -111,13 +143,16 @@ func (l *chunkLoader) remap() {
 	l.unmapped = l.unmapped[:0]
 	for i, c := range l.schema.Columns {
 		if !l.isMapped[i] {
-			l.unmapped = append(l.unmapped, l.batch.Column(c.Name))
+			l.unmapped = append(l.unmapped, newTarget(l.batch, c))
 		}
 	}
 }
 
 func appendCell(t target, c cell) error {
 	if c.isNull {
+		if !t.nullable {
+			return errNotNullable
+		}
 		t.col.Null(1)
 		return nil
 	}

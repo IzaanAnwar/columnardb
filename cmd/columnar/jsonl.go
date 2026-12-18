@@ -17,6 +17,11 @@ type jsonlIter struct {
 	byName map[string]int
 	names  []string
 	cells  []cell
+	// setIn and setBy record, per column, the object that last set it and
+	// the key it came from, to catch two keys landing in one column.
+	objects int
+	setIn   []int
+	setBy   []string
 }
 
 func newJSONLIter(c chunk) *jsonlIter {
@@ -49,12 +54,21 @@ func (it *jsonlIter) object(line []byte) error {
 	for i := range it.cells {
 		it.cells[i] = cell{isNull: true}
 	}
+	it.objects++
 	return eachMember(line, func(key string, raw []byte) error {
 		c, err := rawCell(raw)
 		if err != nil {
 			return err
 		}
-		it.cells[it.column(key)] = c
+		i := it.column(key)
+		if it.setIn[i] == it.objects {
+			if it.setBy[i] == key {
+				return fmt.Errorf("key %q appears twice", key)
+			}
+			return fmt.Errorf("keys %q and %q both become column %q", it.setBy[i], key, it.names[i])
+		}
+		it.setIn[i], it.setBy[i] = it.objects, key
+		it.cells[i] = c
 		return nil
 	})
 }
@@ -69,6 +83,8 @@ func (it *jsonlIter) column(key string) int {
 		i = len(it.names)
 		it.names = append(it.names, name)
 		it.cells = append(it.cells, cell{isNull: true})
+		it.setIn = append(it.setIn, 0)
+		it.setBy = append(it.setBy, "")
 		it.byName[name] = i
 	}
 	it.byKey[key] = i
