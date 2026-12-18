@@ -5,7 +5,6 @@ package vector
 import (
 	"fmt"
 	"math"
-	"slices"
 	"time"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
@@ -165,19 +164,31 @@ func (v *Vector) AppendVector(src *Vector) {
 	v.N += src.N
 }
 
-// Reserve makes room for n values in all, so appends up to that many
-// copy nothing.
+// Reserve makes room for exactly n values in all, so appends up to that
+// many copy nothing.
 func (v *Vector) Reserve(n int) {
 	switch v.Type {
 	case schema.TypeInt64, schema.TypeTimestamp:
-		v.Ints = slices.Grow(v.Ints, n-len(v.Ints))
+		v.Ints = reserve(v.Ints, n)
 	case schema.TypeFloat64:
-		v.Floats = slices.Grow(v.Floats, n-len(v.Floats))
+		v.Floats = reserve(v.Floats, n)
 	case schema.TypeBool:
-		v.Bools = slices.Grow(v.Bools, bitset.Words(n)-len(v.Bools))
+		v.Bools = reserve(v.Bools, bitset.Words(n))
 	case schema.TypeString:
-		v.Strs = slices.Grow(v.Strs, n-len(v.Strs))
+		v.Strs = reserve(v.Strs, n)
 	}
+}
+
+// reserve returns s with a capacity of at least n. Unlike slices.Grow it
+// allocates exactly n, not append's rounded-up growth, so a caller sizing
+// a buffer to a limit gets that limit.
+func reserve[T any](s []T, n int) []T {
+	if cap(s) >= n {
+		return s
+	}
+	out := make([]T, len(s), n)
+	copy(out, s)
+	return out
 }
 
 // Clear empties v but keeps its arrays for the values appended next. The

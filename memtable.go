@@ -41,8 +41,15 @@ func (m *memtable) reset(s *schema.Schema) {
 	m.empty()
 }
 
-// clear empties the buffer for the same schema and keeps its vectors' arrays.
-func (m *memtable) clear() {
+// flushed empties the buffer after its rows were written. A buffer that
+// filled to the flush threshold means rows arrive in bulk, so it keeps its
+// arrays for the next segment, but only when they hold little more than a
+// segment: a buffer grown past that by a large batch is released.
+func (m *memtable) flushed(s *schema.Schema) {
+	if m.rows < m.full || m.capacity > m.full+m.full/8 {
+		m.reset(s)
+		return
+	}
 	for _, v := range m.vecs {
 		v.Clear()
 	}
@@ -67,18 +74,22 @@ func (m *memtable) append(vecs []*vector.Vector) {
 // reserve grows the vectors to hold n rows. Rows arrive until the buffer is
 // full, so it doubles up to that size: past a few hundred values append
 // grows a slice by only a quarter, which copies a full buffer's values
-// several times over.
+// several times over. The batch that crosses the threshold gets exactly the
+// room it needs, since a flush follows; only when flushes fail and rows
+// pile up past it does the buffer double again.
 func (m *memtable) reserve(n int) {
 	if n <= m.capacity {
 		return
 	}
-	c := max(n, 2*m.capacity)
-	if n <= m.full {
-		c = min(c, m.full)
+	switch {
+	case n < m.full:
+		n = min(max(n, 2*m.capacity), m.full)
+	case m.rows >= m.full:
+		n = max(n, 2*m.capacity)
 	}
-	m.capacity = c
+	m.capacity = n
 	for _, v := range m.vecs {
-		v.Reserve(m.capacity)
+		v.Reserve(n)
 	}
 }
 

@@ -45,7 +45,7 @@ func (db *DB) flushRows() error {
 		if err := db.commitManifest(m, written); err != nil {
 			return err
 		}
-		db.emptyBuffer(m.Schema)
+		db.mem.flushed(m.Schema)
 		return nil
 	}
 	// The next log exists before the manifest retires the current one, so
@@ -64,7 +64,7 @@ func (db *DB) flushRows() error {
 		}
 		return err
 	}
-	db.emptyBuffer(m.Schema)
+	db.mem.flushed(m.Schema)
 	old := db.log
 	db.log = next
 	// Recovery deletes logs the manifest has retired, so a failure here
@@ -93,17 +93,6 @@ func (db *DB) writeBuffer(m *manifest.Manifest) ([]string, error) {
 		m.Segments = append(m.Segments, seg)
 	}
 	return written, nil
-}
-
-// emptyBuffer drops the flushed rows. A full buffer means rows arrive in
-// bulk, so the next segment's rows reuse its arrays; a partial one is
-// released.
-func (db *DB) emptyBuffer(s *schema.Schema) {
-	if db.mem.rows >= db.opts.segmentRows {
-		db.mem.clear()
-	} else {
-		db.mem.reset(s)
-	}
 }
 
 // writeSegment sorts vecs by the schema's sort key and writes them as a new
