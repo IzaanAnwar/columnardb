@@ -1,12 +1,5 @@
-// Command cdbbench measures columnardb for the cross-engine benchmarks. It
-// prints one JSON object per measurement, the format bench/compare.py reads
-// for every engine.
-//
-//	cdbbench query   -d dir -q queries.txt [-reps 5]
-//	cdbbench inserts -d dir -n rows [-durability process|sync]
-//	cdbbench open    -d dir -sql "<query>"
-//	cdbbench reader  -d dir -sql "<query>" -for 5s
-//	cdbbench append  -d dir -for 5s
+// Command cdbbench prints its measurements as JSON lines, the format
+// bench/compare.py reads for every engine.
 package main
 
 import (
@@ -50,7 +43,7 @@ type queryResult struct {
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: cdbbench query|inserts|open|reader [flags]")
+		fmt.Fprintln(os.Stderr, "usage: cdbbench query|inserts|open|reader|append [flags]")
 		os.Exit(2)
 	}
 	fs := flag.NewFlagSet(os.Args[1], flag.ExitOnError)
@@ -191,8 +184,6 @@ var insertSchema = &columnardb.Schema{Version: 1, Columns: []columnardb.Column{
 	{Name: "latency_ms", Type: columnardb.Int64},
 }}
 
-// runInserts appends rows one call at a time, the pattern of an application
-// logging events as they happen.
 func runInserts(enc *json.Encoder, dir string, n int, durability string) error {
 	d := columnardb.DurabilityProcess
 	if durability == "sync" {
@@ -263,9 +254,8 @@ func runReader(ctx context.Context, enc *json.Encoder, dir, sql string, d time.D
 	return enc.Encode(readerResult{Queries: len(times), MedianMS: ms(median(times)), Start: unixSeconds(start), End: unixSeconds(time.Now())})
 }
 
-// runAppend commits batch rows at a time, each made visible to other
-// processes by a flush, the only commit a read-only process sees. It
-// prints "ready" once it can commit and then the time of every commit.
+// runAppend flushes after every batch: a flush is the only commit a
+// read-only process sees. "ready" tells compare.py it may start a reader.
 func runAppend(enc *json.Encoder, dir string, batch int, d time.Duration) error {
 	db, err := columnardb.Open(dir)
 	if err != nil {

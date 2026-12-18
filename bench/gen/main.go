@@ -10,8 +10,6 @@ import (
 	"time"
 )
 
-// Command gen writes a deterministic CSV of web events for the benchmarks:
-// gen <rows> > events.csv.
 func main() {
 	if len(os.Args) != 2 {
 		fmt.Fprintln(os.Stderr, "usage: gen <rows>")
