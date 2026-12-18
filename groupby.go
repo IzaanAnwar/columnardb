@@ -23,7 +23,7 @@ const maxGlobalKeyBits = 20
 // row's group id, then each aggregate over (group id, value) pairs.
 //
 // Rows find their group in one of three ways, cheapest first:
-//   - direct: under a global layout whose state fits maxDirectState, the
+//   - direct: under a global layout whose state fits packedBudget, the
 //     packed key is the group id and present marks the keys seen;
 //   - global: under a global layout, dense maps packed keys to group ids
 //     and packedKeys keeps each group's packed key;
@@ -44,14 +44,15 @@ type groupWorker struct {
 	wide      *wideTable
 	states    *groupStates
 
-	global     *keyLayout
-	direct     bool
-	present    bitset.Bits
-	packedKeys []uint32
-	seg        *format.Segment
-	packer     *keyPacker
-	dense      []uint32 // packed key -> group id + 1, stored in buf.dense
-	buf        *groupBuffers
+	global      *keyLayout
+	segmentBits uint
+	direct      bool
+	present     bitset.Bits
+	packedKeys  []uint32
+	seg         *format.Segment
+	packer      *keyPacker
+	dense       []uint32 // packed key -> group id + 1, stored in buf.dense
+	buf         *groupBuffers
 }
 
 // groupBuffers is a worker's scratch. It is pooled across queries: a few
@@ -70,8 +71,9 @@ type groupBuffers struct {
 	misses                []int
 }
 
-func newGroupWorker(keys []schema.Column, aggs []boundAgg, global *keyLayout) *groupWorker {
-	w := &groupWorker{cols: keys, keys: newKeyColumns(keys), maskWords: (len(keys) + 63) >> 6, global: global}
+func newGroupWorker(keys []schema.Column, aggs []boundAgg, global *keyLayout, segmentBits uint) *groupWorker {
+	w := &groupWorker{cols: keys, keys: newKeyColumns(keys, 1<<segmentBits), maskWords: (len(keys) + 63) >> 6}
+	w.global, w.segmentBits = global, segmentBits
 	w.width = len(keys) + w.maskWords
 	if len(keys) > 1 {
 		w.wide = newWideTable(w.width)
@@ -99,27 +101,33 @@ func (w *groupWorker) useDense(n int) {
 
 func runGroupBy(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg) (*Result, error) {
 	segs, rows := scannedSegments(sc)
-	global := newGlobalLayout(segs, keys, globalKeyBits(rows))
-	workers := make([]*groupWorker, sc.parallelism)
+	p := sc.parallelism
+	global := newGlobalLayout(segs, keys, min(globalKeyBits(rows), packedBits(4, p)))
+	direct := global != nil && global.totalBits <= packedBits(newGroupStates(aggs).bytesPerGroup(), p)
+	workers := make([]*groupWorker, p)
 	for i := range workers {
-		workers[i] = newGroupWorker(keys, aggs, global)
-		workers[i].direct = global != nil && workers[i].states.bytesPerGroup()<<global.totalBits <= maxDirectState
+		workers[i] = newGroupWorker(keys, aggs, global, min(denseKeyBits, packedBits(4, p)))
+		workers[i].direct = direct
 	}
-	err := sc.run(ctx, func(w int, s *blockSel) error { return workers[w].consume(s) }, nil)
-	if err != nil {
+	defer func() {
 		for _, w := range workers {
 			w.release()
 		}
+	}()
+	if err := sc.run(ctx, func(w int, s *blockSel) error { return workers[w].consume(s) }, nil); err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	var parts []*groupPartition
 	if global != nil {
-		parts = mergeDense(workers, sc.parallelism, global.totalBits)
+		parts = mergeDense(workers, p, global.totalBits)
 	} else {
-		parts = mergeGroups(workers, sc.parallelism)
+		parts = mergeGroups(workers, p)
 	}
-	for _, w := range workers {
-		w.release()
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return groupResult(keys, aggs, workers, parts)
 }
@@ -134,8 +142,20 @@ func scannedSegments(sc *scan) (segs []*format.Segment, rows uint64) {
 	return segs, rows
 }
 
-// maxDirectState bounds a worker's aggregate state indexed by packed key.
-const maxDirectState = 4 << 20
+// packedBudget bounds what one query spends, over all its workers, on
+// arrays indexed by packed key or dictionary code. Past it, keys are
+// hashed: the tables then grow with the groups met, not the key space.
+const packedBudget = 64 << 20
+
+// packedBits returns the widest packed key space whose arrays, at
+// bytesPerKey for each key in each of workers workers, fit packedBudget.
+func packedBits(bytesPerKey, workers int) uint {
+	n := packedBudget / (bytesPerKey * max(1, workers))
+	if n == 0 {
+		return 0
+	}
+	return uint(bits.Len(uint(n))) - 1
+}
 
 // globalKeyBits sizes a global layout's arrays to the data: an array
 // much larger than the rows scanned would be mostly empty.
@@ -189,9 +209,8 @@ func (w *groupWorker) enterSegment(seg *format.Segment) error {
 		}
 		return nil
 	}
-	w.packer = newKeyPacker(seg, w.cols)
-	if w.packer == nil || w.packer.totalBits > denseKeyBits {
-		w.packer = nil
+	w.packer = newKeyPacker(seg, w.cols, w.segmentBits)
+	if w.packer == nil {
 		return nil
 	}
 	w.useDense(1 << w.packer.totalBits)

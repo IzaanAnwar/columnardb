@@ -5,10 +5,6 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
-// maxCachedDict bounds the dictionaries whose code-to-id translations are
-// cached per segment; a larger one is interned row by row.
-const maxCachedDict = 1 << 20
-
 // keyColumn turns one group-by column of a block into key words that mean
 // the same in every segment: the value for integers, timestamps and bools,
 // the bits for floats and an interned id for strings. A null row gets word
@@ -20,14 +16,17 @@ type keyColumn struct {
 	idx      int
 	dict     *format.Dict
 	// codeIDs maps the segment's dictionary codes to interned id + 1,
-	// filled as codes are met.
-	codeIDs []uint32
+	// filled as codes are met. A dictionary of more than maxCodes entries
+	// is interned row by row instead: its array would cost more than the
+	// few codes a selective query meets.
+	codeIDs  []uint32
+	maxCodes int
 }
 
-func newKeyColumns(cols []schema.Column) []keyColumn {
+func newKeyColumns(cols []schema.Column, maxCodes int) []keyColumn {
 	out := make([]keyColumn, len(cols))
 	for i, c := range cols {
-		out[i] = keyColumn{col: c, maskWord: i >> 6, bit: 1 << (uint(i) & 63)}
+		out[i] = keyColumn{col: c, maskWord: i >> 6, bit: 1 << (uint(i) & 63), maxCodes: maxCodes}
 	}
 	return out
 }
@@ -43,7 +42,7 @@ func (k *keyColumn) enterSegment(seg *format.Segment) error {
 		return err
 	}
 	k.dict = dict
-	if n := dict.Len(); n <= maxCachedDict {
+	if n := dict.Len(); n <= k.maxCodes {
 		if cap(k.codeIDs) < n {
 			k.codeIDs = make([]uint32, n)
 		}

@@ -19,12 +19,13 @@ type keyLayout struct {
 	totalBits uint
 }
 
-func (l *keyLayout) add(width uint, base int64) bool {
+// add appends a column and reports whether the layout still fits maxBits.
+func (l *keyLayout) add(width uint, base int64, maxBits uint) bool {
 	l.shifts = append(l.shifts, l.totalBits)
 	l.widths = append(l.widths, width)
 	l.bases = append(l.bases, base)
 	l.totalBits += width
-	return l.totalBits <= 64
+	return l.totalBits <= maxBits
 }
 
 // keyPacker applies a layout to the blocks of one segment.
@@ -37,13 +38,13 @@ type keyPacker struct {
 
 // newKeyPacker lays out the key from one segment's statistics, so that it
 // is valid in that segment only. It returns nil when the key does not fit
-// in 64 bits or has a column that cannot be packed (floats, strings
+// in maxBits or has a column that cannot be packed (floats, strings
 // without dictionary).
-func newKeyPacker(seg *format.Segment, keys []schema.Column) *keyPacker {
+func newKeyPacker(seg *format.Segment, keys []schema.Column, maxBits uint) *keyPacker {
 	l := &keyLayout{}
 	for _, k := range keys {
 		width, base, ok := packedWidth(seg, seg.ColumnIndex(k.Name), k.Type)
-		if !ok || !l.add(width, base) {
+		if !ok || !l.add(width, base, maxBits) {
 			return nil
 		}
 	}
@@ -97,7 +98,7 @@ func newGlobalLayout(segs []*format.Segment, keys []schema.Column, maxBits uint)
 	l := &keyLayout{}
 	for _, k := range keys {
 		width, base, ok := globalWidth(segs, k)
-		if !ok || !l.add(width, base) || l.totalBits > maxBits {
+		if !ok || !l.add(width, base, maxBits) {
 			return nil
 		}
 	}

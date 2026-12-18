@@ -111,14 +111,21 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 				return c
 			}
 		}
+		// Group keys are unique, so they settle ties in one order whichever
+		// worker met a group first.
+		for i := range q.groupBy {
+			if c := compareValues(res.vecs[i], a, b); c != 0 {
+				return c
+			}
+		}
 		return cmp.Compare(a, b)
 	}
+	from := min(q.offset, res.Len())
 	keep := res.Len()
 	if q.limit >= 0 {
-		keep = min(keep, q.offset+q.limit)
+		keep = from + min(q.limit, res.Len()-from)
 	}
-	perm := firstRows(res.Len(), keep, compare)
-	perm = perm[min(q.offset, len(perm)):]
+	perm := firstRows(res.Len(), keep, compare)[from:]
 	out := &Result{Columns: res.Columns, vecs: make([]*vector.Vector, len(res.vecs))}
 	for i, v := range res.vecs {
 		out.vecs[i] = v.Permute(perm)

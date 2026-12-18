@@ -50,8 +50,10 @@ func (k stateKind) valueWords() int {
 	switch k {
 	case stateCount, stateStrMin, stateStrMax:
 		return 0
-	case stateIntSum, stateFloatSum:
+	case stateIntSum:
 		return 2
+	case stateFloatSum:
+		return 3
 	}
 	return 1
 }
@@ -194,11 +196,11 @@ func (s *groupStates) addFloats(sl *stateSlot, gids []uint32, vals []float64) {
 		s.addCounts(sl, gids)
 	case stateFloatSum:
 		for i, g := range gids {
-			st := slab[int(g)*stride+off:][:3]
-			sum := kernel.Float2{Hi: math.Float64frombits(st[1]), Lo: math.Float64frombits(st[2])}
+			st := slab[int(g)*stride+off:][:4]
+			sum := loadFloat2(st[1:])
 			sum.Add(vals[i])
 			st[0]++
-			st[1], st[2] = math.Float64bits(sum.Hi), math.Float64bits(sum.Lo)
+			storeFloat2(st[1:], sum)
 		}
 	case stateFloatMin:
 		for i, g := range gids {
@@ -244,9 +246,9 @@ func (s *groupStates) merge(dst uint32, o *groupStates, src uint32) {
 			sum.Merge(kernel.Int128{Lo: fv[0], Hi: int64(fv[1])})
 			dv[0], dv[1] = sum.Lo, uint64(sum.Hi)
 		case stateFloatSum:
-			sum := kernel.Float2{Hi: math.Float64frombits(dv[0]), Lo: math.Float64frombits(dv[1])}
-			sum.Merge(kernel.Float2{Hi: math.Float64frombits(fv[0]), Lo: math.Float64frombits(fv[1])})
-			dv[0], dv[1] = math.Float64bits(sum.Hi), math.Float64bits(sum.Lo)
+			sum := loadFloat2(dv)
+			sum.Merge(loadFloat2(fv))
+			storeFloat2(dv, sum)
 		case stateIntMin:
 			dv[0] = uint64(min(int64(dv[0]), int64(fv[0])))
 		case stateIntMax:
@@ -275,7 +277,7 @@ func (s *groupStates) accumulator(i int, g uint32) accumulator {
 	case stateIntSum:
 		a.isum = kernel.Int128{Lo: st[1], Hi: int64(st[2])}
 	case stateFloatSum:
-		a.fsum = kernel.Float2{Hi: math.Float64frombits(st[1]), Lo: math.Float64frombits(st[2])}
+		a.fsum = loadFloat2(st[1:])
 	case stateIntMin, stateIntMax:
 		a.imin, a.imax = int64(st[1]), int64(st[1])
 	case stateFloatMin, stateFloatMax:
@@ -284,4 +286,12 @@ func (s *groupStates) accumulator(i int, g uint32) accumulator {
 		a.smin, a.smax = s.strs[sl.str][g], s.strs[sl.str][g]
 	}
 	return a
+}
+
+func loadFloat2(w []uint64) kernel.Float2 {
+	return kernel.Float2{Hi: math.Float64frombits(w[0]), Lo: math.Float64frombits(w[1]), Scale: int(int64(w[2]))}
+}
+
+func storeFloat2(w []uint64, f kernel.Float2) {
+	w[0], w[1], w[2] = math.Float64bits(f.Hi), math.Float64bits(f.Lo), uint64(int64(f.Scale))
 }
