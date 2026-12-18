@@ -66,9 +66,9 @@ Throttled: the same test with every writer offered 20 commits per second, the sa
 | 1 row per commit | 3,926 queries, median 0.91 ms, while 80 commits added 80 rows in the reader's 4.00 s | fails: IO Error: Could not set lock on file "<work>/concurrent/duckdb/duck.db": Conflicting lock is held by another process. See also https://duckdb.org/docs/current/c | fails: Failed to create connection: Code: 36. DB::Exception: Error initializing EmbeddedServer: Code: 76. DB::Exception: Cannot lock file <work>/concurrent/chdb/chdb/s | 10 queries, median 419.97 ms, while 84 commits added 84 rows in the reader's 4.15 s |
 | 1,000 rows per commit | 3,792 queries, median 0.95 ms, while 80 commits added 80,000 rows in the reader's 4.00 s | fails: IO Error: Could not set lock on file "<work>/concurrent/duckdb/duck.db": Conflicting lock is held by another process. See also https://duckdb.org/docs/current/c | fails: Failed to create connection: Code: 36. DB::Exception: Error initializing EmbeddedServer: Code: 76. DB::Exception: Cannot lock file <work>/concurrent/chdb/chdb/s | 11 queries, median 374.52 ms, while 86 commits added 86,000 rows in the reader's 4.28 s |
 
-Every sync of columnardb's 1-row commits, timed by a writer built with bench/patches/synctimes.patch while the reader ran as above:
+Every sync that started in the reader's window while columnardb committed 1 row at a time, timed by a writer built with bench/patches/synctimes.patch:
 
-| step | syncs | per commit | median (ms) | mean (ms) | max (ms) | errors |
+| step | syncs | syncs per commit, window ratio | median (ms) | mean (ms) | max (ms) | errors returned |
 |---|---|---|---|---|---|---|
 | segments directory | 195 | 1.01 | 3.662 | 3.674 | 10.280 | none |
 | segment file | 194 | 1.00 | 3.649 | 3.645 | 10.140 | none |
@@ -76,7 +76,7 @@ Every sync of columnardb's 1-row commits, timed by a writer built with bench/pat
 | store directory (manifest rename) | 194 | 1.00 | 3.567 | 3.506 | 5.377 | none |
 | manifest file | 194 | 1.00 | 3.530 | 3.504 | 8.724 | none |
 
-194 commits in the reader's 4.00 s, 20.63 ms each; the syncs took 17.95 ms of each commit (mean latency times syncs per commit, summed over steps). The reader ran 4,134 queries at a median 0.89 ms.
+Window-based estimates, not per-commit measurements: syncs are counted by when they started and commits by when they completed. 194 commits completed in the reader's 4.00 s, one per 20.63 ms. The syncs that started in it took 17.95 ms per completed commit (mean latency times the window ratio, summed over steps). The reader ran 4,134 queries at a median 0.89 ms.
 
 Every query time ends when the whole result is materialised in the host language: columnardb as Go values for every row in its bench binary (bench/cdbbench); DuckDB and SQLite as Python tuples from fetchall(); chDB as its JSONCompact output parsed and converted to a list of Python tuples, a conversion inside chDB's timing. The SELECT 1 row is a reference measurement of each Python driver on a query that does no work; it is part of, not subtracted from, that engine's times.
 

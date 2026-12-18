@@ -135,19 +135,22 @@ def concurrent_table(r, engines):
 
 
 def commit_syncs_table(c):
-    print("\nEvery sync of columnardb's 1-row commits, timed by a writer built with bench/patches/synctimes.patch while "
-          "the reader ran as above:")
+    print("\nEvery sync that started in the reader's window while columnardb committed 1 row at a time, timed by a "
+          "writer built with bench/patches/synctimes.patch:")
     if c.get("error"):
         print(f"\nfails: {c['error']}")
         return
-    print("\n| step | syncs | per commit | median (ms) | mean (ms) | max (ms) | errors |\n|---|---|---|---|---|---|---|")
+    print("\n| step | syncs | syncs per commit, window ratio | median (ms) | mean (ms) | max (ms) | errors returned |\n"
+          "|---|---|---|---|---|---|---|")
     for site, s in sorted(c["sites"].items(), key=lambda kv: -kv[1]["per_commit"] * kv[1]["mean_ms"]):
         errors = "; ".join(s["errors"]) or "none"
         print(f"| {site} | {s['syncs']:,} | {s['per_commit']:.2f} | {s['median_ms']:.3f} | {s['mean_ms']:.3f} | {s['max_ms']:.3f} | {errors} |")
     print(
-        f"\n{c['commits']:,} commits in the reader's {c['window_s']:.2f} s, {c['ms_per_commit']:.2f} ms each; the syncs "
-        f"took {c['sync_ms_per_commit']:.2f} ms of each commit (mean latency times syncs per commit, summed over steps). "
-        f"The reader ran {c['queries']:,} queries at a median {c['median_ms']:.2f} ms."
+        f"\nWindow-based estimates, not per-commit measurements: syncs are counted by when they started and commits by "
+        f"when they completed. {c['commits']:,} commits completed in the reader's {c['window_s']:.2f} s, one per "
+        f"{c['ms_per_commit']:.2f} ms. The syncs that started in it took {c['sync_ms_per_commit']:.2f} ms per completed "
+        f"commit (mean latency times the window ratio, summed over steps). The reader ran {c['queries']:,} queries at a "
+        f"median {c['median_ms']:.2f} ms."
     )
 
 

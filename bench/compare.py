@@ -713,8 +713,10 @@ def sync_site(store, path):
 
 
 def sync_summary(log, store, window, commits):
-    """Per site: syncs per commit, their latency and every error they
-    returned, over the syncs that started in the reader's window."""
+    """Per site, over the syncs that started in the reader's window: their
+    latency, every error they returned, and per_commit, their count over
+    the commits that completed in the window. That ratio is an estimate:
+    a commit's syncs can start before the window it completes in."""
     by_site = {}
     for line in open(log):
         start_ns, path, ns, err = line.rstrip("\n").split("\t")
