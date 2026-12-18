@@ -295,7 +295,7 @@ class ChDB:
         return "MergeTree defaults: " + ", ".join(f"{k} = {v}" for k, v in rows)
 
     def connect(self):
-        return self.session.Session(self.path)
+        return self.session.Session(self.path + "?mode=ro")
 
     def query(self, s, sql):
         res = s.query(sql + " SETTINGS session_timezone = 'UTC'", "JSONCompact")
