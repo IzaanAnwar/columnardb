@@ -1,6 +1,7 @@
 """Turns compare.py's results.json into the markdown tables in the README."""
 
 import json
+import re
 import sys
 
 ENGINES = ["columnardb", "duckdb", "chdb", "sqlite"]
@@ -99,11 +100,16 @@ def insert_tables(r, engines):
         print(f"\nbench/fsyncprobe ({r['fsync_probe'][0]['syncs']} rounds of a 64-byte append and a sync, in the work directory) measured: {rates}.")
 
 
+HELP_LINK = re.compile(r"\s*See also https?://\S+$")
+
+
 def concurrent_cell(c):
     if c is None:
         return "not run"
     if c.get("error"):
-        return "fails: " + " ".join(c["error"].split())[:160].replace("|", "/")
+        # The compact cell drops a trailing help link; the results keep it.
+        error = HELP_LINK.sub("", " ".join(c["error"].split()))
+        return "fails: " + error[:160].replace("|", "/")
     # Results recorded before the window was measured have no window_s.
     window = f" in the reader's {c['window_s']:.2f} s" if "window_s" in c else ""
     return (f"{c['queries']:,} queries, median {c['median_ms']:.2f} ms, while {c['commits']:,} commits added "
