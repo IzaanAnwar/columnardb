@@ -19,7 +19,7 @@ def main(path):
     r = json.load(open(path))
     engines = [e for e in ENGINES if e in r["engines"]]
     queries = [l.strip().split("|") for l in open(__file__.replace("report.py", "queries.txt")) if l.strip() and not l.startswith("#")]
-    print(f"{r['rows']:,} rows. Warm query time in ms, best of 5 (lower is better); ≠ marks a result that differs from DuckDB's.\n")
+    print(f"{r['rows']:,} rows. Warm query time in ms, best of {r.get('reps', 5)} (lower is better); ≠ marks a result that differs from DuckDB's.\n")
     print("| query | " + " | ".join(engines) + " |")
     print("|---|" + "---|" * len(engines))
     for qid, what, _ in queries:

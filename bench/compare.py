@@ -354,7 +354,7 @@ def main():
     args = p.parse_args()
     os.makedirs(args.work, exist_ok=True)
     engines = args.engines.split(",")
-    results = {"rows": sum(1 for _ in open(args.csv)) - 1, "engines": {}}
+    results = {"rows": sum(1 for _ in open(args.csv)) - 1, "reps": args.reps, "engines": {}}
 
     cdb_dir = None
     if "columnardb" in engines:
