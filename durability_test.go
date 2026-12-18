@@ -239,3 +239,33 @@ func TestCleanup_KeepsFilesWhenTheDirectorySyncFails(t *testing.T) {
 		t.Fatalf("rows after reopen = %d, want 2", n)
 	}
 }
+
+// A manifest that may still roll back must not take writes that depend on
+// it: here a new column, whose log records the old schema cannot read.
+func TestOpen_FailsWhenTheDirectorySyncFails(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.AddColumn(Column{Name: "extra", Type: Int64, Nullable: true}); err != nil {
+		t.Fatal(err)
+	}
+	crash(t, db)
+	old := fsutil.Full
+	t.Cleanup(func() { fsutil.Full = old })
+	fsutil.Full = func(f *os.File) error {
+		if filepath.Clean(f.Name()) == filepath.Clean(dir) {
+			return syscall.EIO
+		}
+		return old(f)
+	}
+	db, err = Open(dir, WithDurability(DurabilitySync))
+	if err == nil {
+		db.Close()
+		t.Fatal("writer opened although the manifest it would build on could not be synced")
+	}
+	if !errors.Is(err, syscall.EIO) {
+		t.Fatalf("open: %v, want EIO", err)
+	}
+}

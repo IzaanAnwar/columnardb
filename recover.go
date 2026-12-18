@@ -17,9 +17,11 @@ import (
 func (db *DB) recover() error {
 	// A crash may have left the manifest renamed into place but not yet
 	// durable; cleaning up after it would then lose what the old one names.
-	// Without a sync, failed or unsupported, files stay until an open that
-	// can sync.
-	synced, _ := fsutil.SyncDir(db.dir)
+	// Where directories cannot be synced, files stay until an open that can.
+	synced, err := fsutil.SyncDir(db.dir)
+	if err != nil {
+		return fmt.Errorf("columnardb: %w", err)
+	}
 	if err := db.removeOrphans(synced); err != nil {
 		return err
 	}
