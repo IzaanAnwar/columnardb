@@ -551,6 +551,11 @@ print(json.dumps({"queries": len(times), "median_ms": statistics.median(times), 
 STORE_FILES = {"columnardb": "cdb", "duckdb": "duck.db", "chdb": "chdb", "sqlite": "lite.db"}
 
 
+def last_line(text):
+    lines = text.strip().splitlines()
+    return lines[-1][:160] if lines else ""
+
+
 def last_json(text):
     lines = text.strip().splitlines()
     return json.loads(lines[-1]) if lines else None
@@ -566,7 +571,12 @@ def read_during_writes(args, work, name, batch, source):
     os.makedirs(d)
     store = os.path.join(d, STORE_FILES[name])
     try:
-        (shutil.copytree if os.path.isdir(source) else shutil.copyfile)(source, store)
+        if os.path.isdir(source):
+            # chDB's store links metadata and data to store/ with relative
+            # symlinks; copies of their targets would not be recognised.
+            shutil.copytree(source, store, symlinks=True)
+        else:
+            shutil.copyfile(source, store)
         if name == "columnardb":
             writer = [args.cdbbench, "append", "-d", store, "-batch", str(batch), "-for", f"{CONCURRENT_SECS + 2}s"]
             reader = [args.cdbbench, "reader", "-d", store, "-sql", CONCURRENT_SQL, "-for", f"{CONCURRENT_SECS}s"]
@@ -576,14 +586,14 @@ def read_during_writes(args, work, name, batch, source):
         w = subprocess.Popen(writer, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
         if w.stdout.readline().strip() != "ready":
             _, err = w.communicate()
-            return {"error": f"writer exited with status {w.returncode} before it was ready: {err.strip()[-120:]}"}
+            return {"error": f"writer exited with status {w.returncode} before it was ready: {last_line(err)}"}
         r = subprocess.run(reader, capture_output=True, text=True)
         out, err = w.communicate()
         if w.returncode != 0:
-            return {"error": f"writer exited with status {w.returncode}: {err.strip()[-120:]}"}
+            return {"error": f"writer exited with status {w.returncode}: {last_line(err)}"}
         m = last_json(r.stdout)
         if r.returncode != 0 or m is None:
-            return {"error": f"reader exited with status {r.returncode}: {r.stderr.strip()[-120:]}"}
+            return {"error": f"reader exited with status {r.returncode}: {last_line(r.stderr)}"}
         if "error" in m:
             return {"error": m["error"]}
         commits = [t for t in last_json(out)["commit_times"] if m["start"] <= t <= m["end"]]
