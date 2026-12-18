@@ -68,6 +68,7 @@ type groupBuffers struct {
 	ints                  []int64
 	floats                []float64
 	misses                []int
+	small                 smallTables
 }
 
 func newGroupWorker(keys []schema.Column, states *groupStates, plan *groupPlan) *groupWorker {
