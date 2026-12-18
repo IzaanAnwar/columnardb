@@ -25,22 +25,24 @@ const (
 // returns each row's code. The dictionary is sorted, so code order equals
 // string order: range and prefix filters become integer ranges on codes.
 func encodeStringColumn(rw *regionWriter, col *Column, v *vector.Vector, workers int) (codes []int64, plain bool) {
-	dict, codes, nonNull := dictionary(v, workers)
+	nonNull := v.N - v.NullCount()
 	if nonNull == 0 {
 		col.StrKind = StrDict
-		return codes, false
+		return make([]int64, v.N), false
 	}
-	setStringStats(col, dict[0], dict[len(dict)-1])
-
-	if len(dict) > alwaysDictBelow && len(dict)*maxDictRatio > nonNull {
+	// A dictionary pays off up to this many distinct values; past it the
+	// build stops early and the column is stored plain.
+	limit := max(alwaysDictBelow, nonNull/maxDictRatio)
+	d, ok := dictionary(v, workers, limit)
+	setStringStats(col, d.lo, d.hi)
+	if !ok {
 		col.StrKind = StrPlain
 		return nil, true
 	}
-
 	col.StrKind = StrDict
-	col.DictLen = uint32(len(dict))
-	col.DictOffs, col.DictData = writeStrings(rw, dict, nil)
-	return codes, false
+	col.DictLen = uint32(len(d.dict))
+	col.DictOffs, col.DictData = writeStrings(rw, d.dict, nil)
+	return d.codes, false
 }
 
 func setStringStats(col *Column, lo, hi string) {
