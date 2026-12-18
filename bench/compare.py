@@ -10,6 +10,7 @@ measured and reported next to the query times rather than subtracted.
 """
 
 import argparse
+import decimal
 import json
 import math
 import os
@@ -110,27 +111,45 @@ def normalize(v):
         return s.rstrip("Z") + "Z"
     if isinstance(v, bool):
         return int(v)
-    if isinstance(v, (int, float)):
+    if isinstance(v, decimal.Decimal):
         return float(v)
     if isinstance(v, str) and len(v) >= 19 and v[4] == "-" and v[10] in "T ":
         return v.replace(" ", "T").rstrip("Z") + "Z"
     return v
 
 
+def same_value(x, y):
+    x, y = normalize(x), normalize(y)
+    if isinstance(x, int) and isinstance(y, int):
+        return x == y
+    if isinstance(x, (int, float)) and isinstance(y, (int, float)):
+        return math.isclose(x, y, rel_tol=1e-9, abs_tol=1e-9)
+    return x == y
+
+
 def same(a, b):
+    """Compares two complete results row by row: integers exactly, floats
+    to a relative 1e-9, NULL only to NULL."""
     if len(a) != len(b):
         return False
-    for ra, rb in zip(a, b):
-        if len(ra) != len(rb):
-            return False
-        for x, y in zip(ra, rb):
-            x, y = normalize(x), normalize(y)
-            if isinstance(x, float) and isinstance(y, float):
-                if not math.isclose(x, y, rel_tol=1e-9, abs_tol=1e-9):
-                    return False
-            elif x != y:
-                return False
-    return True
+    return all(len(ra) == len(rb) and all(same_value(x, y) for x, y in zip(ra, rb)) for ra, rb in zip(a, b))
+
+
+def check_results(engines, reference="duckdb"):
+    """Marks every query result as match, differs, failed or unchecked
+    against the reference engine's result for the same query."""
+    ref_queries = engines.get(reference, {}).get("queries", {})
+    for r in engines.values():
+        for qid, q in r["queries"].items():
+            ref = ref_queries.get(qid)
+            if "error" in q:
+                q["check"] = "failed"
+            elif not ref or "error" in ref:
+                q["check"] = "unchecked"
+            elif q["rows"] == ref["rows"] and same(q["result"], ref["result"]):
+                q["check"] = "match"
+            else:
+                q["check"] = "differs"
 
 
 class DuckDB:
@@ -282,7 +301,7 @@ def query_engine(engine, args):
     for qid, _, sql in read_queries():
         try:
             best, med, rows = timed_runs(lambda: engine.query(con, sql), args.reps)
-            out["queries"][qid] = {"best_ms": best, "median_ms": med, "result": [list(r) for r in rows[:5]], "rows": len(rows)}
+            out["queries"][qid] = {"best_ms": best, "median_ms": med, "result": [list(r) for r in rows], "rows": len(rows)}
         except Exception as e:
             out["queries"][qid] = {"error": str(e).splitlines()[0][:200]}
     return out
@@ -437,12 +456,7 @@ def main():
     if "columnardb" in engines:
         results["concurrent"] = concurrent(args, args.work, cdb_dir)
 
-    reference = results["engines"].get("duckdb", {}).get("queries", {})
-    for name, r in results["engines"].items():
-        for qid, q in r["queries"].items():
-            ref = reference.get(qid)
-            if ref and "result" in ref and "result" in q:
-                q["matches_duckdb"] = same(q["result"], ref["result"])
+    check_results(results["engines"])
     results["loadavg_after"] = os.getloadavg()
     json.dump(results, open(args.out, "w"), indent=1, default=str)
     print(f"wrote {args.out}", file=sys.stderr)

@@ -2,7 +2,7 @@
 Q1|count all rows|SELECT count(*) FROM e
 Q2|two equality filters on low-cardinality strings|SELECT count(*) FROM e WHERE country = 'DE' AND event = 'purchase'
 Q3|low-cardinality group by with avg|SELECT event, count(*), avg(latency_ms) FROM e GROUP BY event ORDER BY event
-Q4|filtered two-key group by, sum of a sparse float, top 5|SELECT country, device, sum(amount) AS revenue FROM e WHERE event = 'purchase' GROUP BY country, device ORDER BY revenue DESC LIMIT 5
+Q4|filtered two-key group by, sum of a sparse float, top 5|SELECT country, device, sum(amount) AS revenue FROM e WHERE event = 'purchase' GROUP BY country, device ORDER BY revenue DESC, country, device LIMIT 5
 Q5|time range count|SELECT count(*) FROM e WHERE ts BETWEEN '2026-01-01T02:00:00.000Z' AND '2026-01-01T03:00:00.000Z'
 Q6|top 3 by a float, filtered|SELECT user_id, amount FROM e WHERE amount > 499 ORDER BY amount DESC, user_id LIMIT 3
 Q7|substring search|SELECT count(*) FROM e WHERE path LIKE '%/p/42%'

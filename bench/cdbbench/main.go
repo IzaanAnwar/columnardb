@@ -31,9 +31,21 @@ type measurement struct {
 	MedMS   float64 `json:"median_ms,omitempty"`
 	Rows    int     `json:"rows,omitempty"`
 	PerSec  float64 `json:"per_sec,omitempty"`
-	Result  [][]any `json:"result,omitempty"`
 	Error   string  `json:"error,omitempty"`
 	Comment string  `json:"comment,omitempty"`
+}
+
+// queryResult carries a query's complete result, empty ones included, so
+// compare.py can check every row against the other engines.
+type queryResult struct {
+	Engine string  `json:"engine"`
+	Kind   string  `json:"kind"`
+	ID     string  `json:"id"`
+	BestMS float64 `json:"best_ms"`
+	MedMS  float64 `json:"median_ms"`
+	Rows   int     `json:"rows"`
+	Result [][]any `json:"result"`
+	Error  string  `json:"error,omitempty"`
 }
 
 func main() {
@@ -121,7 +133,7 @@ func runQueries(ctx context.Context, enc *json.Encoder, dir, path string, reps i
 	}
 	defer db.Close()
 	for _, q := range qs {
-		m := measurement{Engine: "columnardb", Kind: "query", ID: q.id}
+		m := queryResult{Engine: "columnardb", Kind: "query", ID: q.id, Result: [][]any{}}
 		res, err := db.SQL(ctx, q.sql)
 		if err != nil {
 			m.Error = err.Error()
@@ -138,7 +150,7 @@ func runQueries(ctx context.Context, enc *json.Encoder, dir, path string, reps i
 		}
 		m.BestMS, m.MedMS = ms(slices.Min(times)), ms(median(times))
 		m.Rows = res.Len()
-		for i := 0; i < min(res.Len(), 5); i++ {
+		for i := 0; i < res.Len(); i++ {
 			m.Result = append(m.Result, jsonRow(res.Row(i)))
 		}
 		if err := enc.Encode(m); err != nil {

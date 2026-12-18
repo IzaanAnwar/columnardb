@@ -6,13 +6,25 @@ import sys
 ENGINES = ["columnardb", "duckdb", "chdb", "sqlite"]
 
 
-def fmt_ms(q):
-    if not q:
-        return "n/a"
-    if "error" in q:
-        return "error"
-    mark = "" if q.get("matches_duckdb", True) else " ≠"
-    return f"{q['best_ms']:.2f}{mark}"
+MARKS = {"match": "", "differs": " ≠", "unchecked": " ?"}
+
+
+def query_cells(row):
+    """Formats one query's cells and bolds the fastest among the results
+    that match the reference; a differing, failed or unchecked result is
+    marked and never bolded."""
+    times = [q["best_ms"] for q in row if q and q.get("check") == "match"]
+    best = min(times, default=None)
+    cells = []
+    for q in row:
+        if not q:
+            cells.append("n/a")
+        elif q["check"] == "failed":
+            cells.append("error")
+        else:
+            cell = f"{q['best_ms']:.2f}{MARKS[q['check']]}"
+            cells.append(f"**{cell}**" if q["check"] == "match" and q["best_ms"] == best else cell)
+    return cells
 
 
 def main(path):
@@ -20,13 +32,11 @@ def main(path):
     engines = [e for e in ENGINES if e in r["engines"]]
     queries = [l.strip().split("|") for l in open(__file__.replace("report.py", "queries.txt")) if l.strip() and not l.startswith("#")]
     reps, load_reps = r["reps"], r["load_reps"]
-    print(f"{r['rows']:,} rows. Warm query time in ms, best of {reps} runs after one warm-up (lower is better); ≠ marks a result that differs from DuckDB's.\n")
+    print(f"{r['rows']:,} rows. Warm query time in ms, best of {reps} runs after one warm-up (lower is better); ≠ marks a result that differs from DuckDB's, ? one that could not be checked; only matching results are ranked.\n")
     print("| query | " + " | ".join(engines) + " |")
     print("|---|" + "---|" * len(engines))
     for qid, what, _ in queries:
-        cells = [fmt_ms(r["engines"][e]["queries"].get(qid)) for e in engines]
-        best = min((float(c.split()[0]) for c in cells if c[0].isdigit()), default=None)
-        cells = [f"**{c}**" if c[0].isdigit() and float(c.split()[0]) == best else c for c in cells]
+        cells = query_cells([r["engines"][e]["queries"].get(qid) for e in engines])
         print(f"| {qid} {what} | " + " | ".join(cells) + " |")
     print()
     print("| | " + " | ".join(engines) + " |")
