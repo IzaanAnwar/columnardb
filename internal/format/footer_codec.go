@@ -3,6 +3,7 @@ package format
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
@@ -55,6 +56,10 @@ func encodeFooter(f *Footer) []byte {
 			e.u8(k.Enc)
 			e.u8(packWidth(k))
 			e.sv(k.Base)
+			if k.Enc == EncDecimal {
+				e.u64(math.Float64bits(k.RemHi))
+				e.u64(math.Float64bits(k.RemLo))
+			}
 			e.uv(uint64(k.Rows))
 			e.uv(uint64(k.Nulls))
 			e.boolean(k.HasStats)
@@ -195,6 +200,10 @@ func decodeFooter(b []byte) (*Footer, error) {
 			k.Enc = d.u8()
 			unpackWidth(k, d.u8())
 			k.Base = d.sv()
+			if k.Enc == EncDecimal {
+				k.RemHi = math.Float64frombits(d.u64())
+				k.RemLo = math.Float64frombits(d.u64())
+			}
 			k.Rows = uint32(d.uv())
 			k.Nulls = uint32(d.uv())
 			k.HasStats = d.u8() == 1

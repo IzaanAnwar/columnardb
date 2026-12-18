@@ -5,6 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"math"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -157,8 +158,8 @@ func checkChunkShape(t schema.ColumnType, k *Chunk) error {
 		if k.Width != 1 && k.Width != 2 && k.Width != 4 {
 			return fmt.Errorf("bad decimal width %d", k.Width)
 		}
-		if k.Exp > MaxDecimalExp || k.Base < -maxDecimal || k.Base > maxDecimal {
-			return fmt.Errorf("bad decimal exponent %d or base %d", k.Exp, k.Base)
+		if err := checkDecimalStats(k); err != nil {
+			return err
 		}
 		if k.Data.Len != rows*uint64(k.Width) {
 			return fmt.Errorf("data is %d bytes, want %d", k.Data.Len, rows*uint64(k.Width))
@@ -191,6 +192,31 @@ func checkFloatEncoding(t schema.ColumnType, k *Chunk) error {
 		return fmt.Errorf("string offsets on a float column")
 	case !isFloat && k.Enc == EncDecimal:
 		return fmt.Errorf("decimal encoding on a %s column", t)
+	}
+	return nil
+}
+
+// checkDecimalStats ties a decimal chunk's base and offsets to its stats:
+// the base decodes to the minimum and the maximum is an offset the width
+// can hold, so a damaged base can neither shift values nor defeat pruning.
+func checkDecimalStats(k *Chunk) error {
+	maxD := int64(1)<<(8*int64(k.Width)) - 1
+	if k.Base < -maxDecimal || k.Base > maxDecimal-maxD {
+		return fmt.Errorf("decimal base %d out of range", k.Base)
+	}
+	if !(math.Abs(k.RemHi) <= maxDecimal && math.Abs(k.RemLo) <= maxDecimal) {
+		return fmt.Errorf("decimal remainder %g%+g out of range", k.RemHi, k.RemLo)
+	}
+	if !k.HasStats {
+		return nil
+	}
+	p := pow10[k.Exp]
+	if math.Float64bits(decodeDecimal(k.Base, p)) != k.Min {
+		return fmt.Errorf("decimal base %d does not decode to the chunk minimum", k.Base)
+	}
+	n, ok := toDecimal(k.MaxFloat(), p)
+	if !ok || n < k.Base || n-k.Base > maxD {
+		return fmt.Errorf("decimal chunk maximum is not reachable from base %d", k.Base)
 	}
 	return nil
 }

@@ -79,17 +79,21 @@ type Region struct {
 
 // Chunk describes one column's values within one block.
 type Chunk struct {
-	Enc      uint8
-	Width    uint8
-	Exp      uint8 // decimal exponent of EncDecimal chunks
-	Base     int64
-	Rows     uint32
-	Nulls    uint32
-	HasStats bool   // false when every value is null
-	Min, Max uint64 // int64 bits, float64 bits, 0/1 or dictionary codes
-	Data     Region
-	Valid    Region // empty when Nulls == 0
-	Aux      Region
+	Enc   uint8
+	Width uint8
+	Exp   uint8 // decimal exponent of EncDecimal chunks
+	Base  int64
+	// RemHi+RemLo is Σ(n − value·10^Exp) over an EncDecimal chunk's values:
+	// each term is exact, so with the integers' sum it gives the exact sum
+	// of the decoded floats, not of the decimals they approximate.
+	RemHi, RemLo float64
+	Rows         uint32
+	Nulls        uint32
+	HasStats     bool   // false when every value is null
+	Min, Max     uint64 // int64 bits, float64 bits, 0/1 or dictionary codes
+	Data         Region
+	Valid        Region // empty when Nulls == 0
+	Aux          Region
 }
 
 // Column describes one column of the segment.

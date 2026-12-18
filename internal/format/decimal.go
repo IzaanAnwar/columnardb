@@ -37,13 +37,21 @@ func DecimalValue(k *Chunk, d uint64) float64 { return decodeDecimal(k.Base+int6
 // toDecimal returns n with decodeDecimal(n, p) bit-identical to x, if one
 // exists. Bit comparison rejects -0.0, which decodes as +0.0; the bound
 // rejects ±Inf, NaN and magnitudes beyond exact integers.
+//
+// x*p is itself rounded, so the nearest integer to it can miss by one; both
+// neighbours are tried.
 func toDecimal(x, p float64) (int64, bool) {
 	s := x * p
 	if !(math.Abs(s) <= maxDecimal) {
 		return 0, false
 	}
 	n := int64(math.Round(s))
-	return n, math.Float64bits(decodeDecimal(n, p)) == math.Float64bits(x)
+	for _, c := range [...]int64{n, n - 1, n + 1} {
+		if c >= -maxDecimal && c <= maxDecimal && math.Float64bits(decodeDecimal(c, p)) == math.Float64bits(x) {
+			return c, true
+		}
+	}
+	return 0, false
 }
 
 // decimalExponent returns the smallest exponent at which every non-null
@@ -95,16 +103,31 @@ func encodeDecimalChunk(rw *regionWriter, k *Chunk, vals []float64, valid bitset
 	}
 	k.Enc, k.Exp, k.Width, k.Base = EncDecimal, e, w, lo
 	buf := rw.buffer(len(vals) * int(w))
+	var rem twoSum
 	for i, x := range vals {
 		d := uint64(0)
 		if isValidAt(valid, i) {
 			n, _ := toDecimal(x, p)
 			d = uint64(n - lo)
+			// n − x·p is exactly representable (x is n/p correctly
+			// rounded), and FMA computes it without rounding.
+			rem.add(math.FMA(-x, p, float64(n)))
 		}
 		putOffset(buf, int(w), i, d)
 	}
 	k.Data = rw.region(buf)
+	k.RemHi, k.RemLo = rem.hi, rem.lo
 	return true
+}
+
+// twoSum accumulates hi+lo with each addition's rounding error kept in lo.
+type twoSum struct{ hi, lo float64 }
+
+func (t *twoSum) add(x float64) {
+	s := t.hi + x
+	b := s - t.hi
+	t.lo += (t.hi - (s - b)) + (x - b)
+	t.hi = s
 }
 
 // DecimalRange converts the float range [lo, hi] into the offsets of a

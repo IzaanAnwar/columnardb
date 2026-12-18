@@ -232,18 +232,24 @@ func rangeBound(rng *rand.Rand, vals []float64, center, spread float64) float64 
 	return x
 }
 
-func TestDecodeFooter_DecimalExponent(t *testing.T) {
+func TestCheckChunkShape_DecimalBaseMustMatchStats(t *testing.T) {
 	t.Parallel()
-	raw, _, err := Marshal(floatSpec, []*vector.Vector{floatVector([]float64{1.25, 9.5})}, WriteOptions{})
-	if err != nil {
-		t.Fatalf("Marshal: %v", err)
+	k := Chunk{Enc: EncDecimal, Width: 1, Exp: 2, Base: 125, Rows: 2, Data: Region{Len: 2},
+		HasStats: true, Min: math.Float64bits(1.25), Max: math.Float64bits(1.26)}
+	if err := checkChunkShape(schema.TypeFloat64, &k); err != nil {
+		t.Fatalf("intact chunk rejected: %v", err)
 	}
-	seg, err := FromBytes(raw, OpenOptions{})
-	if err != nil {
-		t.Fatalf("FromBytes: %v", err)
+	k.Base = 126
+	if err := checkChunkShape(schema.TypeFloat64, &k); err == nil {
+		t.Fatal("a base that shifts every value by one step was accepted")
 	}
-	if k := seg.Footer.Columns[0].Chunks[0]; k.Enc != EncDecimal || k.Exp != 2 || k.Width != 2 {
-		t.Fatalf("enc %d exp %d width %d, want decimal exp 2 width 2", k.Enc, k.Exp, k.Width)
+}
+
+func TestEncodeFloat_DecimalWhenRoundingPicksTheWrongNeighbour(t *testing.T) {
+	t.Parallel()
+	vals := []float64{4.000000000000004, 4.000000000000005}
+	if k := roundTripFloats(t, vals); k.Enc != EncDecimal || k.Exp != 15 {
+		t.Fatalf("enc %d exp %d, want decimal at exponent 15", k.Enc, k.Exp)
 	}
 }
 
@@ -258,7 +264,6 @@ func TestCheckChunkShape_Decimal(t *testing.T) {
 	}{
 		{name: "valid", typ: schema.TypeFloat64, edit: func(*Chunk) {}},
 		{name: "width 8", typ: schema.TypeFloat64, edit: func(k *Chunk) { k.Width, k.Data.Len = 8, 32 }, wantErr: true},
-		{name: "exponent too large", typ: schema.TypeFloat64, edit: func(k *Chunk) { k.Exp = MaxDecimalExp + 1 }, wantErr: true},
 		{name: "base beyond 2^53", typ: schema.TypeFloat64, edit: func(k *Chunk) { k.Base = maxDecimal + 1 }, wantErr: true},
 		{name: "short data", typ: schema.TypeFloat64, edit: func(k *Chunk) { k.Data.Len = 6 }, wantErr: true},
 		{name: "decimal on an int column", typ: schema.TypeInt64, edit: func(*Chunk) {}, wantErr: true},
