@@ -1,0 +1,1981 @@
+{
+ "rows": 5000000,
+ "reps": 15,
+ "load_reps": 5,
+ "loadavg_before": [
+  2.47705078125,
+  4.3291015625,
+  5.2412109375
+ ],
+ "environment": {
+  "columnardb_revision": "ef0b471",
+  "go": "go version go1.25.0 darwin/arm64",
+  "python": "3.13.7",
+  "duckdb": "2.0.1",
+  "chdb": "4.5.1 (engine 26.11.1.1)",
+  "sqlite_python": "3.50.4",
+  "sqlite_shell": "3.54.0",
+  "machine": "arm64, Apple M4, macOS 27.2.1"
+ },
+ "engines": {
+  "columnardb": {
+   "load_best_s": 0.6177643749979325,
+   "load_median_s": 0.7397678330307826,
+   "load_cpu_median_s": 4.262844000000001,
+   "load_runs_s": [
+    0.6177643749979325,
+    0.7397678330307826,
+    0.8250219170004129,
+    0.7237097500474192,
+    0.7603820000076666
+   ],
+   "bytes": 86577152,
+   "load_durability": "segments, manifest and directory synced with F_FULLFSYNC (Go File.Sync)",
+   "queries": {
+    "Q1": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q1",
+     "best_ms": 0.012,
+     "median_ms": 0.019,
+     "rows": 1,
+     "result": [
+      [
+       5000000
+      ]
+     ],
+     "check": "match"
+    },
+    "Q2": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q2",
+     "best_ms": 0.601,
+     "median_ms": 0.648,
+     "rows": 1,
+     "result": [
+      [
+       33619
+      ]
+     ],
+     "check": "match"
+    },
+    "Q3": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q3",
+     "best_ms": 2.18,
+     "median_ms": 2.36,
+     "rows": 6,
+     "result": [
+      [
+       "add_to_cart",
+       533388,
+       99.318220507398
+      ],
+      [
+       "click",
+       1228469,
+       99.53124254661697
+      ],
+      [
+       "logout",
+       77575,
+       99.49936190783113
+      ],
+      [
+       "purchase",
+       232306,
+       99.47458524532298
+      ],
+      [
+       "signup",
+       100399,
+       99.46347075170071
+      ],
+      [
+       "view",
+       2827863,
+       99.42708610707096
+      ]
+     ],
+     "check": "match"
+    },
+    "Q4": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q4",
+     "best_ms": 1.101,
+     "median_ms": 1.382,
+     "rows": 5,
+     "result": [
+      [
+       "US",
+       "desktop",
+       5831084.65
+      ],
+      [
+       "US",
+       "android",
+       5728562.53
+      ],
+      [
+       "US",
+       "ios",
+       5708732.65
+      ],
+      [
+       "US",
+       "web",
+       5682153.71
+      ],
+      [
+       "IN",
+       "ios",
+       3481541.43
+      ]
+     ],
+     "check": "match"
+    },
+    "Q5": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q5",
+     "best_ms": 0.038,
+     "median_ms": 0.041,
+     "rows": 1,
+     "result": [
+      [
+       600000
+      ]
+     ],
+     "check": "match"
+    },
+    "Q6": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q6",
+     "best_ms": 0.478,
+     "median_ms": 0.548,
+     "rows": 3,
+     "result": [
+      [
+       31440,
+       499.99
+      ],
+      [
+       138322,
+       499.99
+      ],
+      [
+       119877,
+       499.98
+      ]
+     ],
+     "check": "match"
+    },
+    "Q7": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q7",
+     "best_ms": 0.792,
+     "median_ms": 0.883,
+     "rows": 1,
+     "result": [
+      [
+       110998
+      ]
+     ],
+     "check": "match"
+    },
+    "Q8": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q8",
+     "best_ms": 10.799,
+     "median_ms": 11.924,
+     "rows": 3,
+     "result": [
+      [
+       52164,
+       52
+      ],
+      [
+       124402,
+       50
+      ],
+      [
+       10733,
+       48
+      ]
+     ],
+     "check": "match"
+    },
+    "Q9": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q9",
+     "best_ms": 0.03,
+     "median_ms": 0.04,
+     "rows": 1,
+     "result": [
+      [
+       "2026-01-01T00:00:00.003Z",
+       "2026-01-01T08:19:59.998Z",
+       1390
+      ]
+     ],
+     "check": "match"
+    },
+    "Q10": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q10",
+     "best_ms": 0.44,
+     "median_ms": 0.461,
+     "rows": 30,
+     "result": [
+      [
+       "2026-01-01T00:22:52.540Z",
+       "DE",
+       "view",
+       27
+      ],
+      [
+       "2026-01-01T00:44:16.750Z",
+       "US",
+       "view",
+       231
+      ],
+      [
+       "2026-01-01T00:55:22.791Z",
+       "US",
+       "view",
+       215
+      ],
+      [
+       "2026-01-01T01:09:10.190Z",
+       "US",
+       "view",
+       115
+      ],
+      [
+       "2026-01-01T01:22:34.014Z",
+       "JP",
+       "click",
+       230
+      ],
+      [
+       "2026-01-01T02:09:46.844Z",
+       "DE",
+       "view",
+       137
+      ],
+      [
+       "2026-01-01T02:19:17.568Z",
+       "US",
+       "click",
+       163
+      ],
+      [
+       "2026-01-01T02:21:47.344Z",
+       "JP",
+       "purchase",
+       267
+      ],
+      [
+       "2026-01-01T02:24:36.586Z",
+       "US",
+       "view",
+       39
+      ],
+      [
+       "2026-01-01T03:20:08.137Z",
+       "US",
+       "view",
+       71
+      ],
+      [
+       "2026-01-01T03:24:28.000Z",
+       "BR",
+       "view",
+       190
+      ],
+      [
+       "2026-01-01T03:38:33.589Z",
+       "IN",
+       "view",
+       34
+      ],
+      [
+       "2026-01-01T04:03:38.355Z",
+       "BR",
+       "view",
+       20
+      ],
+      [
+       "2026-01-01T04:16:40.594Z",
+       "BR",
+       "click",
+       54
+      ],
+      [
+       "2026-01-01T04:39:15.216Z",
+       "US",
+       "view",
+       156
+      ],
+      [
+       "2026-01-01T04:45:18.470Z",
+       "US",
+       "view",
+       59
+      ],
+      [
+       "2026-01-01T04:54:11.950Z",
+       "IN",
+       "click",
+       52
+      ],
+      [
+       "2026-01-01T05:02:19.502Z",
+       "US",
+       "add_to_cart",
+       55
+      ],
+      [
+       "2026-01-01T05:11:33.950Z",
+       "BR",
+       "view",
+       649
+      ],
+      [
+       "2026-01-01T05:13:37.460Z",
+       "US",
+       "view",
+       31
+      ],
+      [
+       "2026-01-01T05:13:47.930Z",
+       "US",
+       "view",
+       406
+      ],
+      [
+       "2026-01-01T05:15:35.056Z",
+       "US",
+       "view",
+       50
+      ],
+      [
+       "2026-01-01T05:43:17.479Z",
+       "IN",
+       "view",
+       33
+      ],
+      [
+       "2026-01-01T06:10:49.483Z",
+       "IN",
+       "add_to_cart",
+       38
+      ],
+      [
+       "2026-01-01T06:13:08.416Z",
+       "JP",
+       "add_to_cart",
+       89
+      ],
+      [
+       "2026-01-01T06:40:21.028Z",
+       "JP",
+       "view",
+       144
+      ],
+      [
+       "2026-01-01T06:44:13.584Z",
+       "US",
+       "view",
+       34
+      ],
+      [
+       "2026-01-01T06:45:25.401Z",
+       "US",
+       "view",
+       50
+      ],
+      [
+       "2026-01-01T07:18:27.541Z",
+       "US",
+       "view",
+       64
+      ],
+      [
+       "2026-01-01T08:13:33.879Z",
+       "US",
+       "view",
+       57
+      ]
+     ],
+     "check": "match"
+    },
+    "Q11": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q11",
+     "best_ms": 0.468,
+     "median_ms": 0.505,
+     "rows": 1,
+     "result": [
+      [
+       245
+      ]
+     ],
+     "check": "match"
+    },
+    "Q12": {
+     "engine": "columnardb",
+     "kind": "query",
+     "id": "Q12",
+     "best_ms": 2.961,
+     "median_ms": 3.334,
+     "rows": 4,
+     "result": [
+      [
+       "android",
+       791788,
+       78665213
+      ],
+      [
+       "desktop",
+       791392,
+       78761092
+      ],
+      [
+       "ios",
+       791828,
+       78731530
+      ],
+      [
+       "web",
+       791373,
+       78634720
+      ]
+     ],
+     "check": "match"
+    }
+   },
+   "open_ms": 3.383
+  },
+  "duckdb": {
+   "load_best_s": 0.7721257919911295,
+   "load_median_s": 0.9575934580061585,
+   "load_cpu_median_s": 6.427216999999985,
+   "load_runs_s": [
+    0.7721257919911295,
+    1.4989077919744886,
+    0.9575934580061585,
+    1.1029894999810494,
+    0.8509098750073463
+   ],
+   "path": "<work>/duck.db",
+   "bytes": 96743424,
+   "load_durability": "CHECKPOINT with fsync_mode = STANDARD (fsync(2))",
+   "floor_best_ms": 0.06866699550300837,
+   "floor_median_ms": 0.0837499974295497,
+   "queries": {
+    "Q1": {
+     "best_ms": 0.1415410079061985,
+     "median_ms": 0.16549997963011265,
+     "result": [
+      [
+       5000000
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q2": {
+     "best_ms": 2.6382909854874015,
+     "median_ms": 2.8872500406578183,
+     "result": [
+      [
+       33619
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q3": {
+     "best_ms": 5.149749980773777,
+     "median_ms": 6.001417001243681,
+     "result": [
+      [
+       "add_to_cart",
+       533388,
+       99.318220507398
+      ],
+      [
+       "click",
+       1228469,
+       99.53124254661697
+      ],
+      [
+       "logout",
+       77575,
+       99.49936190783113
+      ],
+      [
+       "purchase",
+       232306,
+       99.47458524532298
+      ],
+      [
+       "signup",
+       100399,
+       99.46347075170071
+      ],
+      [
+       "view",
+       2827863,
+       99.42708610707096
+      ]
+     ],
+     "rows": 6,
+     "check": "match"
+    },
+    "Q4": {
+     "best_ms": 6.101125036366284,
+     "median_ms": 6.618375016842037,
+     "result": [
+      [
+       "US",
+       "desktop",
+       5831084.649999999
+      ],
+      [
+       "US",
+       "android",
+       5728562.529999997
+      ],
+      [
+       "US",
+       "ios",
+       5708732.65
+      ],
+      [
+       "US",
+       "web",
+       5682153.710000003
+      ],
+      [
+       "IN",
+       "ios",
+       3481541.430000002
+      ]
+     ],
+     "rows": 5,
+     "check": "match"
+    },
+    "Q5": {
+     "best_ms": 0.6945410277694464,
+     "median_ms": 0.7514169556088746,
+     "result": [
+      [
+       600000
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q6": {
+     "best_ms": 1.839167030993849,
+     "median_ms": 2.0774579606950283,
+     "result": [
+      [
+       31440,
+       499.99
+      ],
+      [
+       138322,
+       499.99
+      ],
+      [
+       119877,
+       499.98
+      ]
+     ],
+     "rows": 3,
+     "check": "match"
+    },
+    "Q7": {
+     "best_ms": 3.217416990082711,
+     "median_ms": 3.43129102839157,
+     "result": [
+      [
+       110998
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q8": {
+     "best_ms": 39.06025004107505,
+     "median_ms": 43.267999950330704,
+     "result": [
+      [
+       52164,
+       52
+      ],
+      [
+       124402,
+       50
+      ],
+      [
+       10733,
+       48
+      ]
+     ],
+     "rows": 3,
+     "check": "match"
+    },
+    "Q9": {
+     "best_ms": 0.42879197280853987,
+     "median_ms": 0.5108750192448497,
+     "result": [
+      [
+       "2026-01-01 00:00:00.003000",
+       "2026-01-01 08:19:59.998000",
+       1390
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q10": {
+     "best_ms": 1.8732920289039612,
+     "median_ms": 2.101499994751066,
+     "result": [
+      [
+       "2026-01-01 00:22:52.540000",
+       "DE",
+       "view",
+       27
+      ],
+      [
+       "2026-01-01 00:44:16.750000",
+       "US",
+       "view",
+       231
+      ],
+      [
+       "2026-01-01 00:55:22.791000",
+       "US",
+       "view",
+       215
+      ],
+      [
+       "2026-01-01 01:09:10.190000",
+       "US",
+       "view",
+       115
+      ],
+      [
+       "2026-01-01 01:22:34.014000",
+       "JP",
+       "click",
+       230
+      ],
+      [
+       "2026-01-01 02:09:46.844000",
+       "DE",
+       "view",
+       137
+      ],
+      [
+       "2026-01-01 02:19:17.568000",
+       "US",
+       "click",
+       163
+      ],
+      [
+       "2026-01-01 02:21:47.344000",
+       "JP",
+       "purchase",
+       267
+      ],
+      [
+       "2026-01-01 02:24:36.586000",
+       "US",
+       "view",
+       39
+      ],
+      [
+       "2026-01-01 03:20:08.137000",
+       "US",
+       "view",
+       71
+      ],
+      [
+       "2026-01-01 03:24:28",
+       "BR",
+       "view",
+       190
+      ],
+      [
+       "2026-01-01 03:38:33.589000",
+       "IN",
+       "view",
+       34
+      ],
+      [
+       "2026-01-01 04:03:38.355000",
+       "BR",
+       "view",
+       20
+      ],
+      [
+       "2026-01-01 04:16:40.594000",
+       "BR",
+       "click",
+       54
+      ],
+      [
+       "2026-01-01 04:39:15.216000",
+       "US",
+       "view",
+       156
+      ],
+      [
+       "2026-01-01 04:45:18.470000",
+       "US",
+       "view",
+       59
+      ],
+      [
+       "2026-01-01 04:54:11.950000",
+       "IN",
+       "click",
+       52
+      ],
+      [
+       "2026-01-01 05:02:19.502000",
+       "US",
+       "add_to_cart",
+       55
+      ],
+      [
+       "2026-01-01 05:11:33.950000",
+       "BR",
+       "view",
+       649
+      ],
+      [
+       "2026-01-01 05:13:37.460000",
+       "US",
+       "view",
+       31
+      ],
+      [
+       "2026-01-01 05:13:47.930000",
+       "US",
+       "view",
+       406
+      ],
+      [
+       "2026-01-01 05:15:35.056000",
+       "US",
+       "view",
+       50
+      ],
+      [
+       "2026-01-01 05:43:17.479000",
+       "IN",
+       "view",
+       33
+      ],
+      [
+       "2026-01-01 06:10:49.483000",
+       "IN",
+       "add_to_cart",
+       38
+      ],
+      [
+       "2026-01-01 06:13:08.416000",
+       "JP",
+       "add_to_cart",
+       89
+      ],
+      [
+       "2026-01-01 06:40:21.028000",
+       "JP",
+       "view",
+       144
+      ],
+      [
+       "2026-01-01 06:44:13.584000",
+       "US",
+       "view",
+       34
+      ],
+      [
+       "2026-01-01 06:45:25.401000",
+       "US",
+       "view",
+       50
+      ],
+      [
+       "2026-01-01 07:18:27.541000",
+       "US",
+       "view",
+       64
+      ],
+      [
+       "2026-01-01 08:13:33.879000",
+       "US",
+       "view",
+       57
+      ]
+     ],
+     "rows": 30,
+     "check": "match"
+    },
+    "Q11": {
+     "best_ms": 2.4154590209946036,
+     "median_ms": 3.662291041109711,
+     "result": [
+      [
+       245
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q12": {
+     "best_ms": 11.69370801653713,
+     "median_ms": 13.351707952097058,
+     "result": [
+      [
+       "android",
+       791788,
+       78665213
+      ],
+      [
+       "desktop",
+       791392,
+       78761092
+      ],
+      [
+       "ios",
+       791828,
+       78731530
+      ],
+      [
+       "web",
+       791373,
+       78634720
+      ]
+     ],
+     "rows": 4,
+     "check": "match"
+    }
+   },
+   "open_ms": 16.049458004999906
+  },
+  "chdb": {
+   "load_best_s": 1.41896712500602,
+   "load_median_s": 1.9284486250253394,
+   "load_cpu_median_s": 4.914768999999993,
+   "load_runs_s": [
+    1.41896712500602,
+    1.9424877910059877,
+    1.6514635829953477,
+    1.9964063330553472,
+    1.9284486250253394
+   ],
+   "path": "<work>/chdb",
+   "bytes": 123764736,
+   "inactive_bytes": 124239872,
+   "load_durability": "MergeTree defaults: fsync_after_insert = 0, fsync_part_directory = 0",
+   "floor_best_ms": 0.40441600140184164,
+   "floor_median_ms": 0.4713954986073077,
+   "queries": {
+    "Q1": {
+     "best_ms": 0.5301249912008643,
+     "median_ms": 0.572957971598953,
+     "result": [
+      [
+       5000000
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q2": {
+     "best_ms": 15.123624994885176,
+     "median_ms": 16.63933298550546,
+     "result": [
+      [
+       33619
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q3": {
+     "best_ms": 20.761292020324618,
+     "median_ms": 22.603999997954816,
+     "result": [
+      [
+       "add_to_cart",
+       533388,
+       99.318220507398
+      ],
+      [
+       "click",
+       1228469,
+       99.53124254661697
+      ],
+      [
+       "logout",
+       77575,
+       99.49936190783113
+      ],
+      [
+       "purchase",
+       232306,
+       99.47458524532298
+      ],
+      [
+       "signup",
+       100399,
+       99.46347075170071
+      ],
+      [
+       "view",
+       2827863,
+       99.42708610707096
+      ]
+     ],
+     "rows": 6,
+     "check": "match"
+    },
+    "Q4": {
+     "best_ms": 29.380584019236267,
+     "median_ms": 30.870874994434416,
+     "result": [
+      [
+       "US",
+       "desktop",
+       5831084.650000004
+      ],
+      [
+       "US",
+       "android",
+       5728562.5299999975
+      ],
+      [
+       "US",
+       "ios",
+       5708732.649999999
+      ],
+      [
+       "US",
+       "web",
+       5682153.710000001
+      ],
+      [
+       "IN",
+       "ios",
+       3481541.4300000006
+      ]
+     ],
+     "rows": 5,
+     "check": "match"
+    },
+    "Q5": {
+     "best_ms": 2.8599590295925736,
+     "median_ms": 3.818750032223761,
+     "result": [
+      [
+       600000
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q6": {
+     "best_ms": 3.359417023602873,
+     "median_ms": 4.009249969385564,
+     "result": [
+      [
+       31440,
+       499.99
+      ],
+      [
+       138322,
+       499.99
+      ],
+      [
+       119877,
+       499.98
+      ]
+     ],
+     "rows": 3,
+     "check": "match"
+    },
+    "Q7": {
+     "best_ms": 13.80979095119983,
+     "median_ms": 15.545125002972782,
+     "result": [
+      [
+       110998
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q8": {
+     "best_ms": 25.34908300731331,
+     "median_ms": 29.26958299940452,
+     "result": [
+      [
+       52164,
+       52
+      ],
+      [
+       124402,
+       50
+      ],
+      [
+       10733,
+       48
+      ]
+     ],
+     "rows": 3,
+     "check": "match"
+    },
+    "Q9": {
+     "best_ms": 10.461041005328298,
+     "median_ms": 12.126334011554718,
+     "result": [
+      [
+       "2026-01-01 00:00:00.003",
+       "2026-01-01 08:19:59.998",
+       1390
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q10": {
+     "best_ms": 6.577750027645379,
+     "median_ms": 7.432999962475151,
+     "result": [
+      [
+       "2026-01-01 00:22:52.540",
+       "DE",
+       "view",
+       27
+      ],
+      [
+       "2026-01-01 00:44:16.750",
+       "US",
+       "view",
+       231
+      ],
+      [
+       "2026-01-01 00:55:22.791",
+       "US",
+       "view",
+       215
+      ],
+      [
+       "2026-01-01 01:09:10.190",
+       "US",
+       "view",
+       115
+      ],
+      [
+       "2026-01-01 01:22:34.014",
+       "JP",
+       "click",
+       230
+      ],
+      [
+       "2026-01-01 02:09:46.844",
+       "DE",
+       "view",
+       137
+      ],
+      [
+       "2026-01-01 02:19:17.568",
+       "US",
+       "click",
+       163
+      ],
+      [
+       "2026-01-01 02:21:47.344",
+       "JP",
+       "purchase",
+       267
+      ],
+      [
+       "2026-01-01 02:24:36.586",
+       "US",
+       "view",
+       39
+      ],
+      [
+       "2026-01-01 03:20:08.137",
+       "US",
+       "view",
+       71
+      ],
+      [
+       "2026-01-01 03:24:28.000",
+       "BR",
+       "view",
+       190
+      ],
+      [
+       "2026-01-01 03:38:33.589",
+       "IN",
+       "view",
+       34
+      ],
+      [
+       "2026-01-01 04:03:38.355",
+       "BR",
+       "view",
+       20
+      ],
+      [
+       "2026-01-01 04:16:40.594",
+       "BR",
+       "click",
+       54
+      ],
+      [
+       "2026-01-01 04:39:15.216",
+       "US",
+       "view",
+       156
+      ],
+      [
+       "2026-01-01 04:45:18.470",
+       "US",
+       "view",
+       59
+      ],
+      [
+       "2026-01-01 04:54:11.950",
+       "IN",
+       "click",
+       52
+      ],
+      [
+       "2026-01-01 05:02:19.502",
+       "US",
+       "add_to_cart",
+       55
+      ],
+      [
+       "2026-01-01 05:11:33.950",
+       "BR",
+       "view",
+       649
+      ],
+      [
+       "2026-01-01 05:13:37.460",
+       "US",
+       "view",
+       31
+      ],
+      [
+       "2026-01-01 05:13:47.930",
+       "US",
+       "view",
+       406
+      ],
+      [
+       "2026-01-01 05:15:35.056",
+       "US",
+       "view",
+       50
+      ],
+      [
+       "2026-01-01 05:43:17.479",
+       "IN",
+       "view",
+       33
+      ],
+      [
+       "2026-01-01 06:10:49.483",
+       "IN",
+       "add_to_cart",
+       38
+      ],
+      [
+       "2026-01-01 06:13:08.416",
+       "JP",
+       "add_to_cart",
+       89
+      ],
+      [
+       "2026-01-01 06:40:21.028",
+       "JP",
+       "view",
+       144
+      ],
+      [
+       "2026-01-01 06:44:13.584",
+       "US",
+       "view",
+       34
+      ],
+      [
+       "2026-01-01 06:45:25.401",
+       "US",
+       "view",
+       50
+      ],
+      [
+       "2026-01-01 07:18:27.541",
+       "US",
+       "view",
+       64
+      ],
+      [
+       "2026-01-01 08:13:33.879",
+       "US",
+       "view",
+       57
+      ]
+     ],
+     "rows": 30,
+     "check": "match"
+    },
+    "Q11": {
+     "best_ms": 4.280708031728864,
+     "median_ms": 5.579749995376915,
+     "result": [
+      [
+       245
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q12": {
+     "best_ms": 34.0481250314042,
+     "median_ms": 39.55154202412814,
+     "result": [
+      [
+       "android",
+       791788,
+       78665213
+      ],
+      [
+       "desktop",
+       791392,
+       78761092
+      ],
+      [
+       "ios",
+       791828,
+       78731530
+      ],
+      [
+       "web",
+       791373,
+       78634720
+      ]
+     ],
+     "rows": 4,
+     "check": "match"
+    }
+   },
+   "open_ms": 29.97974999016151
+  },
+  "sqlite": {
+   "load_best_s": 11.524905124970246,
+   "load_median_s": 12.07470304198796,
+   "load_cpu_median_s": 11.82991400000001,
+   "load_runs_s": [
+    11.567435417033266,
+    11.524905124970246,
+    12.07470304198796,
+    12.995301457995083,
+    13.923946666996926
+   ],
+   "path": "<work>/lite.db",
+   "bytes": 352387072,
+   "load_durability": "sqlite3 shell defaults: journal_mode = delete, synchronous = 2 (fsync(2) per commit), fullfsync = 0",
+   "floor_best_ms": 0.0009999494068324566,
+   "floor_median_ms": 0.001104490365833044,
+   "queries": {
+    "Q1": {
+     "best_ms": 55.6413329904899,
+     "median_ms": 69.85116598661989,
+     "result": [
+      [
+       5000000
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q2": {
+     "best_ms": 193.98937502410263,
+     "median_ms": 200.09495900012553,
+     "result": [
+      [
+       33619
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q3": {
+     "best_ms": 1271.2126250262372,
+     "median_ms": 1503.490416042041,
+     "result": [
+      [
+       "add_to_cart",
+       533388,
+       99.318220507398
+      ],
+      [
+       "click",
+       1228469,
+       99.53124254661697
+      ],
+      [
+       "logout",
+       77575,
+       99.49936190783113
+      ],
+      [
+       "purchase",
+       232306,
+       99.47458524532298
+      ],
+      [
+       "signup",
+       100399,
+       99.46347075170071
+      ],
+      [
+       "view",
+       2827863,
+       99.42708610707096
+      ]
+     ],
+     "rows": 6,
+     "check": "match"
+    },
+    "Q4": {
+     "best_ms": 298.93645900301635,
+     "median_ms": 340.0784580153413,
+     "result": [
+      [
+       "US",
+       "desktop",
+       5831084.65
+      ],
+      [
+       "US",
+       "android",
+       5728562.53
+      ],
+      [
+       "US",
+       "ios",
+       5708732.65
+      ],
+      [
+       "US",
+       "web",
+       5682153.71
+      ],
+      [
+       "IN",
+       "ios",
+       3481541.43
+      ]
+     ],
+     "rows": 5,
+     "check": "match"
+    },
+    "Q5": {
+     "best_ms": 229.08962500514463,
+     "median_ms": 285.0023749633692,
+     "result": [
+      [
+       600000
+      ]
+     ],
+     "rows": 1,
+     "note": "text timestamps",
+     "check": "match"
+    },
+    "Q6": {
+     "best_ms": 219.0820419928059,
+     "median_ms": 246.64658401161432,
+     "result": [
+      [
+       31440,
+       499.99
+      ],
+      [
+       138322,
+       499.99
+      ],
+      [
+       119877,
+       499.98
+      ]
+     ],
+     "rows": 3,
+     "check": "match"
+    },
+    "Q7": {
+     "best_ms": 491.26262502977625,
+     "median_ms": 558.6539170471951,
+     "result": [
+      [
+       110998
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q8": {
+     "best_ms": 1414.2768750316463,
+     "median_ms": 1880.9221659903415,
+     "result": [
+      [
+       52164,
+       52
+      ],
+      [
+       124402,
+       50
+      ],
+      [
+       10733,
+       48
+      ]
+     ],
+     "rows": 3,
+     "check": "match"
+    },
+    "Q9": {
+     "best_ms": 398.4160419786349,
+     "median_ms": 465.0345419649966,
+     "result": [
+      [
+       "2026-01-01T00:00:00.003Z",
+       "2026-01-01T08:19:59.998Z",
+       1390
+      ]
+     ],
+     "rows": 1,
+     "note": "text timestamps",
+     "check": "match"
+    },
+    "Q10": {
+     "best_ms": 161.49137495085597,
+     "median_ms": 195.44637494254857,
+     "result": [
+      [
+       "2026-01-01T00:22:52.540Z",
+       "DE",
+       "view",
+       27
+      ],
+      [
+       "2026-01-01T00:44:16.750Z",
+       "US",
+       "view",
+       231
+      ],
+      [
+       "2026-01-01T00:55:22.791Z",
+       "US",
+       "view",
+       215
+      ],
+      [
+       "2026-01-01T01:09:10.190Z",
+       "US",
+       "view",
+       115
+      ],
+      [
+       "2026-01-01T01:22:34.014Z",
+       "JP",
+       "click",
+       230
+      ],
+      [
+       "2026-01-01T02:09:46.844Z",
+       "DE",
+       "view",
+       137
+      ],
+      [
+       "2026-01-01T02:19:17.568Z",
+       "US",
+       "click",
+       163
+      ],
+      [
+       "2026-01-01T02:21:47.344Z",
+       "JP",
+       "purchase",
+       267
+      ],
+      [
+       "2026-01-01T02:24:36.586Z",
+       "US",
+       "view",
+       39
+      ],
+      [
+       "2026-01-01T03:20:08.137Z",
+       "US",
+       "view",
+       71
+      ],
+      [
+       "2026-01-01T03:24:28.000Z",
+       "BR",
+       "view",
+       190
+      ],
+      [
+       "2026-01-01T03:38:33.589Z",
+       "IN",
+       "view",
+       34
+      ],
+      [
+       "2026-01-01T04:03:38.355Z",
+       "BR",
+       "view",
+       20
+      ],
+      [
+       "2026-01-01T04:16:40.594Z",
+       "BR",
+       "click",
+       54
+      ],
+      [
+       "2026-01-01T04:39:15.216Z",
+       "US",
+       "view",
+       156
+      ],
+      [
+       "2026-01-01T04:45:18.470Z",
+       "US",
+       "view",
+       59
+      ],
+      [
+       "2026-01-01T04:54:11.950Z",
+       "IN",
+       "click",
+       52
+      ],
+      [
+       "2026-01-01T05:02:19.502Z",
+       "US",
+       "add_to_cart",
+       55
+      ],
+      [
+       "2026-01-01T05:11:33.950Z",
+       "BR",
+       "view",
+       649
+      ],
+      [
+       "2026-01-01T05:13:37.460Z",
+       "US",
+       "view",
+       31
+      ],
+      [
+       "2026-01-01T05:13:47.930Z",
+       "US",
+       "view",
+       406
+      ],
+      [
+       "2026-01-01T05:15:35.056Z",
+       "US",
+       "view",
+       50
+      ],
+      [
+       "2026-01-01T05:43:17.479Z",
+       "IN",
+       "view",
+       33
+      ],
+      [
+       "2026-01-01T06:10:49.483Z",
+       "IN",
+       "add_to_cart",
+       38
+      ],
+      [
+       "2026-01-01T06:13:08.416Z",
+       "JP",
+       "add_to_cart",
+       89
+      ],
+      [
+       "2026-01-01T06:40:21.028Z",
+       "JP",
+       "view",
+       144
+      ],
+      [
+       "2026-01-01T06:44:13.584Z",
+       "US",
+       "view",
+       34
+      ],
+      [
+       "2026-01-01T06:45:25.401Z",
+       "US",
+       "view",
+       50
+      ],
+      [
+       "2026-01-01T07:18:27.541Z",
+       "US",
+       "view",
+       64
+      ],
+      [
+       "2026-01-01T08:13:33.879Z",
+       "US",
+       "view",
+       57
+      ]
+     ],
+     "rows": 30,
+     "note": "text timestamps",
+     "check": "match"
+    },
+    "Q11": {
+     "best_ms": 187.5186249963008,
+     "median_ms": 221.57850000075996,
+     "result": [
+      [
+       245
+      ]
+     ],
+     "rows": 1,
+     "check": "match"
+    },
+    "Q12": {
+     "best_ms": 1187.3370410175994,
+     "median_ms": 1421.8653329880908,
+     "result": [
+      [
+       "android",
+       791788,
+       78665213
+      ],
+      [
+       "desktop",
+       791392,
+       78761092
+      ],
+      [
+       "ios",
+       791828,
+       78731530
+      ],
+      [
+       "web",
+       791373,
+       78634720
+      ]
+     ],
+     "rows": 4,
+     "check": "match"
+    }
+   },
+   "open_ms": 1109.1206669807434
+  }
+ },
+ "fsync_probe": [
+  {
+   "sync": "Go File.Sync (F_FULLFSYNC on macOS)",
+   "syncs": 500,
+   "per_sec": 245.57581358192644,
+   "ms_each": 4.072062
+  },
+  {
+   "sync": "fsync(2)",
+   "syncs": 500,
+   "per_sec": 43540.88781089392,
+   "ms_each": 0.022966
+  }
+ ],
+ "inserts": {
+  "process": {
+   "columnardb": {
+    "per_s": 305156.3411296964,
+    "rows": 100000,
+    "setting": "DurabilityProcess"
+   },
+   "duckdb": {
+    "per_s": 4942.299253502581,
+    "rows": 100000,
+    "setting": "fsync_mode = NONE"
+   },
+   "chdb": {
+    "per_s": 490.90432523398306,
+    "rows": 2000,
+    "setting": "MergeTree defaults (no fsync)"
+   },
+   "sqlite": {
+    "per_s": 110633.19623163145,
+    "rows": 100000,
+    "setting": "WAL, synchronous = NORMAL, fullfsync = OFF"
+   }
+  },
+  "fsync": {
+   "columnardb": {
+    "na": "no fsync(2) mode: Go's File.Sync issues F_FULLFSYNC on macOS"
+   },
+   "duckdb": {
+    "per_s": 4973.263181542797,
+    "rows": 3000,
+    "setting": "fsync_mode = STANDARD"
+   },
+   "chdb": {
+    "per_s": 615.8198025437789,
+    "rows": 2000,
+    "setting": "fsync_after_insert = 1, fsync_part_directory = 1"
+   },
+   "sqlite": {
+    "per_s": 22705.26272710219,
+    "rows": 3000,
+    "setting": "WAL, synchronous = FULL, fullfsync = OFF"
+   }
+  },
+  "fullfsync": {
+   "columnardb": {
+    "per_s": 266.05623020825715,
+    "rows": 3000,
+    "setting": "DurabilitySync"
+   },
+   "duckdb": {
+    "per_s": 234.90203468295965,
+    "rows": 3000,
+    "setting": "fsync_mode = FULL"
+   },
+   "chdb": {
+    "na": "no setting selects F_FULLFSYNC; the settings that mention fsync are fsync_after_insert, fsync_metadata, fsync_part_directory, min_compressed_bytes_to_fsync_after_fetch, min_compressed_bytes_to_fsync_after_merge, min_rows_to_fsync_after_merge"
+   },
+   "sqlite": {
+    "per_s": 254.82034262664055,
+    "rows": 3000,
+    "setting": "WAL, synchronous = FULL, fullfsync = ON"
+   }
+  }
+ },
+ "concurrent": {
+  "columnardb/1": {
+   "queries": 6689,
+   "median_ms": 0.553,
+   "commits": 211,
+   "rows": 211,
+   "window_s": 4.000916004180908,
+   "window": [
+    1797635833.674757,
+    1797635837.675673
+   ]
+  },
+  "columnardb/1000": {
+   "queries": 5721,
+   "median_ms": 0.644,
+   "commits": 206,
+   "rows": 206000,
+   "window_s": 4.000743865966797,
+   "window": [
+    1797635839.7578251,
+    1797635843.758569
+   ]
+  },
+  "duckdb/1": {
+   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held in /Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python (PID 50959) by user izaan. See also https://duckdb.org/docs/current/connect/concurrency"
+  },
+  "duckdb/1000": {
+   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held in /Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python (PID 57090) by user izaan. See also https://duckdb.org/docs/current/connect/concurrency"
+  },
+  "chdb/1": {
+   "error": "Failed to create connection: Code: 36. DB::Exception: Error initializing EmbeddedServer: Code: 76. DB::Exception: Cannot lock file <work>/concurrent/chdb/chdb/status. Another server instance in same directory is already running. (CANNOT_OPEN_FILE)"
+  },
+  "chdb/1000": {
+   "error": "Failed to create connection: Code: 36. DB::Exception: Error initializing EmbeddedServer: Code: 76. DB::Exception: Cannot lock file <work>/concurrent/chdb/chdb/status. Another server instance in same directory is already running. (CANNOT_OPEN_FILE)"
+  },
+  "sqlite/1": {
+   "queries": 10,
+   "median_ms": 429.03891700552776,
+   "commits": 1126,
+   "rows": 1126,
+   "window_s": 4.207688093185425,
+   "window": [
+    1797635876.366395,
+    1797635880.574083
+   ]
+  },
+  "sqlite/1000": {
+   "queries": 9,
+   "median_ms": 462.84645795822144,
+   "commits": 482,
+   "rows": 482000,
+   "window_s": 4.186322927474976,
+   "window": [
+    1797635882.710361,
+    1797635886.896684
+   ]
+  }
+ },
+ "concurrent_throttled": {
+  "columnardb/1": {
+   "queries": 3926,
+   "median_ms": 0.906,
+   "commits": 80,
+   "rows": 80,
+   "window_s": 4.0009050369262695,
+   "window": [
+    1797635888.907056,
+    1797635892.9079611
+   ]
+  },
+  "columnardb/1000": {
+   "queries": 3792,
+   "median_ms": 0.949,
+   "commits": 80,
+   "rows": 80000,
+   "window_s": 4.000925064086914,
+   "window": [
+    1797635894.980852,
+    1797635898.981777
+   ]
+  },
+  "duckdb/1": {
+   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held in /Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python (PID 4662) by user izaan. See also https://duckdb.org/docs/current/connect/concurrency"
+  },
+  "duckdb/1000": {
+   "error": "IO Error: Could not set lock on file \"<work>/concurrent/duckdb/duck.db\": Conflicting lock is held in /Library/Frameworks/Python.framework/Versions/3.13/Resources/Python.app/Contents/MacOS/Python (PID 10546) by user izaan. See also https://duckdb.org/docs/current/connect/concurrency"
+  },
+  "chdb/1": {
+   "error": "Failed to create connection: Code: 36. DB::Exception: Error initializing EmbeddedServer: Code: 76. DB::Exception: Cannot lock file <work>/concurrent/chdb/chdb/status. Another server instance in same directory is already running. (CANNOT_OPEN_FILE)"
+  },
+  "chdb/1000": {
+   "error": "Failed to create connection: Code: 36. DB::Exception: Error initializing EmbeddedServer: Code: 76. DB::Exception: Cannot lock file <work>/concurrent/chdb/chdb/status. Another server instance in same directory is already running. (CANNOT_OPEN_FILE)"
+  },
+  "sqlite/1": {
+   "queries": 10,
+   "median_ms": 419.9654370022472,
+   "commits": 84,
+   "rows": 84,
+   "window_s": 4.154178142547607,
+   "window": [
+    1797635928.201123,
+    1797635932.3553011
+   ]
+  },
+  "sqlite/1000": {
+   "queries": 11,
+   "median_ms": 374.5202499558218,
+   "commits": 86,
+   "rows": 86000,
+   "window_s": 4.278592109680176,
+   "window": [
+    1797635934.527578,
+    1797635938.8061702
+   ]
+  }
+ },
+ "concurrent_sql": "SELECT count(*) FROM e WHERE event = 'view'",
+ "concurrent_secs": 4,
+ "concurrent_batches": [
+  1,
+  1000
+ ],
+ "concurrent_durability": {
+  "columnardb": "InsertBatch then Flush: a segment synced with F_FULLFSYNC, the only commit other processes see",
+  "duckdb": "fsync_mode = FULL (F_FULLFSYNC)",
+  "chdb": "fsync_after_insert = 1, fsync_part_directory = 1 (no F_FULLFSYNC setting)",
+  "sqlite": "WAL, synchronous = FULL, fullfsync = ON (F_FULLFSYNC)"
+ },
+ "concurrent_rate": 20,
+ "commit_syncs": {
+  "commits": 194,
+  "window_s": 4.001968860626221,
+  "queries": 4134,
+  "median_ms": 0.89,
+  "sites": {
+   "segments directory": {
+    "syncs": 195,
+    "per_commit": 1.0051546391752577,
+    "median_ms": 3.662084,
+    "mean_ms": 3.673883169230769,
+    "max_ms": 10.280417,
+    "errors": []
+   },
+   "WAL directory": {
+    "syncs": 194,
+    "per_commit": 1.0,
+    "median_ms": 3.6710625,
+    "mean_ms": 3.600221211340206,
+    "max_ms": 9.745083,
+    "errors": []
+   },
+   "manifest file": {
+    "syncs": 194,
+    "per_commit": 1.0,
+    "median_ms": 3.530438,
+    "mean_ms": 3.5041436752577315,
+    "max_ms": 8.723792,
+    "errors": []
+   },
+   "store directory (manifest rename)": {
+    "syncs": 194,
+    "per_commit": 1.0,
+    "median_ms": 3.5674165,
+    "mean_ms": 3.5061630206185566,
+    "max_ms": 5.376792,
+    "errors": []
+   },
+   "segment file": {
+    "syncs": 194,
+    "per_commit": 1.0,
+    "median_ms": 3.649375,
+    "mean_ms": 3.645316613402062,
+    "max_ms": 10.139625,
+    "errors": []
+   }
+  },
+  "sync_ms_per_commit": 17.948665231958763,
+  "ms_per_commit": 20.62870546714547
+ },
+ "loadavg_after": [
+  5.31103515625,
+  4.734375,
+  5.06396484375
+ ]
+}
