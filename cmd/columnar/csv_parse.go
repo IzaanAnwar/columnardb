@@ -159,17 +159,20 @@ func (e *parseError) Unwrap() error { return e.err }
 
 // errorAt reports err at offset at of s; from is an offset of the same
 // record at or before it that lies on line p.line. An error at the end of
-// input that ends in a newline belongs to the line that newline ends, as
-// encoding/csv reports it.
+// input that ends in a line break belongs to the line that break ends, and
+// its column counts a CRLF as one byte, as encoding/csv reports it.
 func (p *csvParser) errorAt(s string, from, at int, err error) error {
-	lineEnd := at
+	lineEnd, col := at, at
 	if at == len(s) && at > from && s[at-1] == '\n' {
 		lineEnd--
+		if lineEnd > from && s[lineEnd-1] == '\r' {
+			col--
+		}
 	}
 	return &parseError{
 		start:  p.start,
 		line:   p.line + strings.Count(s[from:lineEnd], "\n"),
-		column: at - strings.LastIndexByte(s[:lineEnd], '\n'),
+		column: col - strings.LastIndexByte(s[:lineEnd], '\n'),
 		err:    err,
 	}
 }

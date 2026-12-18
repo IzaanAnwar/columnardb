@@ -69,11 +69,11 @@ func (s source) open() (*input, error) {
 	}
 	in := &input{format: s.format, file: f}
 	if s.format == "jsonl" {
-		in.chunks = newChunker(f, scanLines, chunkBuffers())
+		in.chunks = newChunker(f, &lineScanner{})
 		return in, nil
 	}
 	comma := in.comma()
-	in.chunks = newChunker(f, csvScanner(comma), chunkBuffers())
+	in.chunks = newChunker(f, newCSVScanner(comma))
 	if in.header, err = readHeader(in.chunks, comma); err != nil {
 		_ = f.Close()
 		return nil, err

@@ -4,94 +4,116 @@ import (
 	"bytes"
 	"errors"
 	"io"
+	"sync/atomic"
 )
 
-// A recordScanner finds where records end in buf, which starts at a record
-// boundary. It returns the offset just past the last of at most want
-// complete records and how many records that is. With atEOF set, bytes
-// after the last record terminator form a final record and end is
-// len(buf) whenever fewer than want records were found.
-type recordScanner func(buf []byte, want int, atEOF bool) (end, records int)
+// A recordScanner finds record ends incrementally. buf starts at the first
+// byte the chunker has not handed out, which is a record boundary, and only
+// grows at its end between calls, so each byte is scanned once.
+type recordScanner interface {
+	// next returns the offset just past the next complete record, whether
+	// it holds a record rather than a blank line, and false when buf holds
+	// no further complete record yet. With atEOF set, bytes after the last
+	// terminator form a final record.
+	next(buf []byte, atEOF bool) (end int, isRecord, ok bool)
+	// consumed reports that the first n bytes of buf were handed out.
+	consumed(n int)
+}
 
 // chunk is a run of whole records cut from the input.
 type chunk struct {
 	data []byte
 	line int // line number of the first byte of data, counting from 1
 	rows int
+	buf  *buffer
+}
+
+// buffer is a read buffer shared by the chunker and the chunks cut from
+// it. It is reused once the last of them lets go of it.
+type buffer struct {
+	data []byte
+	refs atomic.Int32
 }
 
 const minChunkBytes = 256 << 10
 
 // chunker cuts a stream into chunks of whole records. Reading and finding
 // record boundaries is all it does, so one chunker keeps many parsers busy.
+//
+// Chunks are slices of the read buffer, so a cut copies nothing; when the
+// buffer fills, the bytes not yet handed out move to another buffer, at
+// least twice as large when they fill over half of the old one. A buffer
+// is reused once every chunk cut from it is released.
 type chunker struct {
 	r       io.Reader
 	scan    recordScanner
-	pending []byte
+	cur     *buffer
+	buf     []byte // cur.data, as far as it is filled
+	free    chan *buffer
+	start   int // first byte not handed out
+	end     int // just past the last complete record scanned
+	rows    int // records in buf[start:end]
 	isEOF   bool
+	isShort bool // the last read returned less than it asked for
 	readErr error
-	scanned int // len(pending) when a scan last found too few records
 	line    int
 	estSize int
-	free    chan []byte
 }
 
-func newChunker(r io.Reader, scan recordScanner, buffers int) *chunker {
-	return &chunker{r: r, scan: scan, line: 1, estSize: minChunkBytes, free: make(chan []byte, buffers)}
+func newChunker(r io.Reader, scan recordScanner) *chunker {
+	return &chunker{r: r, scan: scan, line: 1, estSize: minChunkBytes, free: make(chan *buffer, inflightChunks()+1)}
 }
 
-// next returns the next chunk of up to want records, or io.EOF. The chunk's
-// data belongs to the caller until it hands it back with release. After a
-// read error, the complete records read before it come first, then the
-// error.
+// next returns the next chunk of up to want records, or io.EOF. It cuts
+// fewer than want when the last read came up short, since the next one may
+// wait on a pipe: records that have arrived are never held back for more
+// input. After a read error the records read before it come first.
 func (c *chunker) next(want int) (chunk, error) {
 	for {
-		// Rescanning only once the pending bytes have doubled keeps the
-		// scanning of a record longer than many reads linear in its size.
-		if c.isEOF || c.readErr != nil || len(c.pending) >= 2*c.scanned {
-			end, n := c.scan(c.pending, want, c.isEOF)
-			if n == want || c.isEOF {
-				if c.isEOF && len(c.pending) == 0 {
-					return chunk{}, io.EOF
-				}
-				return c.cut(end, n), nil
+		for c.rows < want {
+			end, isRecord, ok := c.scan.next(c.buf[c.start:], c.isEOF)
+			if !ok {
+				break
 			}
-			if c.readErr != nil {
-				if n > 0 {
-					return c.cut(end, n), nil
-				}
-				return chunk{}, c.readErr
+			c.end = c.start + end
+			if isRecord {
+				c.rows++
 			}
-			c.scanned = len(c.pending)
+		}
+		switch {
+		case c.rows == want, c.rows > 0 && (c.isShort || c.isEOF || c.readErr != nil):
+			return c.cut(want), nil
+		case c.isEOF:
+			return chunk{}, io.EOF
+		case c.readErr != nil:
+			return chunk{}, c.readErr
 		}
 		c.readErr = c.fill()
 	}
 }
 
-func (c *chunker) cut(end, rows int) chunk {
-	out := chunk{data: c.pending[:end], line: c.line, rows: rows}
-	c.scanned = 0
+func (c *chunker) cut(want int) chunk {
+	out := chunk{data: c.buf[c.start:c.end:c.end], line: c.line, rows: c.rows, buf: c.cur}
+	c.cur.refs.Add(1)
 	c.line += bytes.Count(out.data, []byte{'\n'})
-	c.estSize = max(minChunkBytes, end+end/8)
-	tail := c.pending[end:]
-	next := c.buffer(len(tail) + c.estSize)
-	c.pending = append(next, tail...)
+	if c.rows == want {
+		c.estSize = max(minChunkBytes, len(out.data)+len(out.data)/8)
+	}
+	c.scan.consumed(c.end - c.start)
+	c.start, c.rows = c.end, 0
 	return out
 }
 
-// fill reads up to about one more chunk's worth of input, doubling the
-// buffer when it is too small.
 func (c *chunker) fill() error {
-	want := max(len(c.pending)+c.estSize/4, c.estSize)
-	if want > cap(c.pending) {
-		grown := make([]byte, len(c.pending), max(want, 2*cap(c.pending)))
-		copy(grown, c.pending)
-		c.pending = grown
+	if len(c.buf) == cap(c.buf) {
+		c.moveToNewBuffer()
 	}
 	// One Read, not ReadFull: a pipe's records are cut as they arrive
 	// instead of waiting for a buffer's worth.
-	n, err := c.r.Read(c.pending[len(c.pending):want])
-	c.pending = c.pending[:len(c.pending)+n]
+	free := c.buf[len(c.buf):cap(c.buf)]
+	n, err := c.r.Read(free)
+	c.buf = c.buf[:len(c.buf)+n]
+	c.isShort = n < len(free)
 	if errors.Is(err, io.EOF) {
 		c.isEOF = true
 		return nil
@@ -99,56 +121,82 @@ func (c *chunker) fill() error {
 	return err
 }
 
-func (c *chunker) buffer(size int) []byte {
+// moveToNewBuffer copies the bytes not handed out to the front of another
+// buffer; chunks still being parsed may hold the old one.
+func (c *chunker) moveToNewBuffer() {
+	pending := c.buf[c.start:]
+	size := max(cap(c.buf), c.estSize)
+	if 2*len(pending) > size {
+		size *= 2
+	}
+	next := c.buffer(size)
+	next.data = append(next.data, pending...)
+	if c.cur != nil {
+		c.unref(c.cur)
+	}
+	c.cur, c.buf, c.end, c.start = next, next.data, c.end-c.start, 0
+}
+
+// buffer returns an empty buffer of at least size bytes, held once.
+func (c *chunker) buffer(size int) *buffer {
 	select {
 	case b := <-c.free:
-		if cap(b) >= size {
-			return b[:0]
+		if cap(b.data) >= size {
+			b.data = b.data[:0]
+			b.refs.Store(1)
+			return b
 		}
 	default:
 	}
-	return make([]byte, 0, size)
+	b := &buffer{data: make([]byte, 0, size)}
+	b.refs.Store(1)
+	return b
 }
 
-// release hands a chunk's buffer back for reuse.
-func (c *chunker) release(ch chunk) {
-	select {
-	case c.free <- ch.data[:0]:
-	default:
+// release hands back a chunk's hold on its buffer; its data must not be
+// used afterwards.
+func (c *chunker) release(ch chunk) { c.unref(ch.buf) }
+
+func (c *chunker) unref(b *buffer) {
+	if b.refs.Add(-1) == 0 {
+		select {
+		case c.free <- b:
+		default:
+		}
 	}
 }
 
 // skipBOM drops a UTF-8 byte order mark at the start of the input.
 func (c *chunker) skipBOM() error {
-	for len(c.pending) < 3 && !c.isEOF {
+	for len(c.buf) < 3 && !c.isEOF {
 		if err := c.fill(); err != nil {
 			return err
 		}
 	}
-	c.pending = bytes.TrimPrefix(c.pending, []byte("\ufeff"))
+	if bytes.HasPrefix(c.buf, []byte("\ufeff")) {
+		c.start, c.end = 3, 3
+	}
 	return nil
 }
 
-// scanLines treats every line holding more than whitespace as a record.
-func scanLines(buf []byte, want int, atEOF bool) (end, records int) {
-	pos := 0
-	for records < want {
-		nl := bytes.IndexByte(buf[pos:], '\n')
-		if nl < 0 {
-			break
-		}
-		if !isBlank(buf[pos : pos+nl]) {
-			records++
-		}
-		pos += nl + 1
-	}
-	if records < want && atEOF {
-		if !isBlank(buf[pos:]) {
-			records++
-		}
-		pos = len(buf)
-	}
-	return pos, records
+// lineScanner treats every line holding more than whitespace as a record.
+type lineScanner struct {
+	recStart, pos int
 }
+
+func (s *lineScanner) next(buf []byte, atEOF bool) (int, bool, bool) {
+	end := len(buf)
+	if nl := bytes.IndexByte(buf[s.pos:], '\n'); nl >= 0 {
+		end = s.pos + nl + 1
+	} else if !atEOF || s.recStart == len(buf) {
+		s.pos = len(buf)
+		return 0, false, false
+	}
+	isRecord := !isBlank(buf[s.recStart:end])
+	s.recStart, s.pos = end, end
+	return end, isRecord, true
+}
+
+func (s *lineScanner) consumed(n int) { s.recStart, s.pos = s.recStart-n, s.pos-n }
 
 func isBlank(b []byte) bool { return len(bytes.TrimSpace(b)) == 0 }

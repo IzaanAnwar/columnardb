@@ -23,7 +23,7 @@ func load(ctx context.Context, db *columnardb.DB, src source) (int64, error) {
 	var rows int64
 	// Batches are recycled because a reset batch keeps its column sizes,
 	// so the next chunk fills it without growing a slice.
-	spare := make(chan *columnardb.Batch, chunkBuffers())
+	spare := make(chan *columnardb.Batch, inflightChunks()+1)
 	err = forEachChunk(ctx, in.chunks, 0, func(c chunk) (*columnardb.Batch, error) {
 		var b *columnardb.Batch
 		select {

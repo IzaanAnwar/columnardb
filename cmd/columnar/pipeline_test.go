@@ -16,12 +16,12 @@ func TestForEachChunk_StopsWhileReadBlocks(t *testing.T) {
 	errBad := errors.New("bad chunk")
 	tests := []struct {
 		name    string
-		lines   int
+		input   string
 		cancel  bool
 		wantErr error
 	}{
-		{name: "canceled", lines: 3, cancel: true, wantErr: context.Canceled},
-		{name: "worker error", lines: 3*chunkRows + 5, wantErr: errBad},
+		{name: "canceled", input: "x", cancel: true, wantErr: context.Canceled},
+		{name: "worker error", input: strings.Repeat("x\n", 3*chunkRows+5), wantErr: errBad},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -30,14 +30,14 @@ func TestForEachChunk_StopsWhileReadBlocks(t *testing.T) {
 			t.Cleanup(func() { _ = pw.Close() })
 			written := make(chan struct{})
 			go func() {
-				_, _ = io.WriteString(pw, strings.Repeat("x\n", tt.lines))
+				_, _ = io.WriteString(pw, tt.input)
 				close(written)
 			}()
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			done := make(chan error, 1)
 			go func() {
-				done <- forEachChunk(ctx, newChunker(pr, scanLines, chunkBuffers()), 0,
+				done <- forEachChunk(ctx, newChunker(pr, &lineScanner{}), 0,
 					func(c chunk) (int, error) {
 						if c.line > 1 {
 							return 0, nil

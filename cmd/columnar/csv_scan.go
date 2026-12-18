@@ -2,93 +2,122 @@ package main
 
 import "bytes"
 
-// csvScanner returns a recordScanner for RFC 4180 input. A quote opens a
-// quoted field only at the start of a field, and inside one a quote is
-// closing only before a delimiter or line end; this matches the parser in
-// lenient mode, so a newline inside quotes is never taken for a record
-// end. Blank lines are not records, as encoding/csv skips them.
+// csvScanner finds RFC 4180 record ends. A quote opens a quoted field only
+// at the start of a field, and inside one a quote is closing only before a
+// delimiter or line end; this matches the parser in lenient mode, so a
+// newline inside quotes is never taken for a record end. Blank lines are
+// not records, as encoding/csv skips them.
 //
 // Scanning jumps from quote to quote and from line end to line end with
-// bytes.IndexByte, so input without quotes costs one search per record.
-func csvScanner(comma byte) recordScanner {
-	return func(buf []byte, want int, atEOF bool) (end, records int) {
-		start, pos := 0, 0
-		quote, nl := nextIndex(buf, 0, '"'), -1
-		for records < want {
-			if quote < pos {
-				quote = nextIndex(buf, pos, '"')
-			}
-			if nl < pos {
-				nl = nextIndex(buf, pos, '\n')
-			}
-			if nl < quote {
-				if !isEmptyLine(buf[start:nl]) {
-					records++
-				}
-				start, pos = nl+1, nl+1
-				continue
-			}
-			if quote == len(buf) {
+// bytes.IndexByte, and resumes where it stopped when more input arrives.
+type csvScanner struct {
+	comma         byte
+	recStart, pos int
+	isQuoted      bool // pos is inside a quoted field
+	quote, nl     finder
+}
+
+func newCSVScanner(comma byte) *csvScanner {
+	return &csvScanner{comma: comma, quote: finder{c: '"', at: -1}, nl: finder{c: '\n', at: -1}}
+}
+
+func (s *csvScanner) next(buf []byte, atEOF bool) (int, bool, bool) {
+	for {
+		if s.isQuoted {
+			if !s.skipQuoted(buf, atEOF) {
 				break
 			}
-			if quote > start && buf[quote-1] != comma {
-				pos = quote + 1
-				continue
-			}
-			after, ok := skipQuoted(buf, quote+1, comma, atEOF)
-			if !ok {
-				pos = len(buf)
-				break
-			}
-			pos = after
+			continue
 		}
-		if records < want && atEOF {
-			if start < len(buf) && !isEmptyLine(buf[start:]) {
-				records++
-			}
-			start = len(buf)
+		quote, nl := s.quote.find(buf, s.pos), s.nl.find(buf, s.pos)
+		if nl < quote {
+			isRecord := !isEmptyLine(buf[s.recStart:nl])
+			s.recStart, s.pos = nl+1, nl+1
+			return nl + 1, isRecord, true
 		}
-		return start, records
+		if quote == len(buf) {
+			s.pos = len(buf)
+			break
+		}
+		s.pos = quote + 1
+		s.isQuoted = quote == s.recStart || buf[quote-1] == s.comma
+	}
+	if !atEOF || s.recStart == len(buf) {
+		return 0, false, false
+	}
+	isRecord := !isEmptyLine(buf[s.recStart:])
+	s.recStart, s.pos, s.isQuoted = len(buf), len(buf), false
+	return len(buf), isRecord, true
+}
+
+// skipQuoted moves pos past the closing quote of the quoted field it is
+// in, or reports false when buf ends first; pos then marks where to
+// resume.
+func (s *csvScanner) skipQuoted(buf []byte, atEOF bool) bool {
+	for {
+		q := s.quote.find(buf, s.pos)
+		if q == len(buf) {
+			s.pos = len(buf)
+			return false
+		}
+		next := byte(0)
+		switch {
+		case q+1 < len(buf):
+			next = buf[q+1]
+		case !atEOF:
+			s.pos = q
+			return false
+		}
+		switch {
+		case next == '"':
+			s.pos = q + 2
+			continue
+		case next == '\r' && q+2 == len(buf) && !atEOF:
+			s.pos = q
+			return false
+		case q+1 == len(buf), next == s.comma, next == '\n',
+			next == '\r' && (q+2 == len(buf) || buf[q+2] == '\n'):
+			s.pos, s.isQuoted = q+1, false
+			return true
+		}
+		s.pos = q + 1
 	}
 }
 
-// nextIndex is bytes.IndexByte from pos that reports a miss as len(buf).
-func nextIndex(buf []byte, pos int, c byte) int {
-	if i := bytes.IndexByte(buf[pos:], c); i >= 0 {
-		return pos + i
+func (s *csvScanner) consumed(n int) {
+	s.recStart -= n
+	s.pos -= n
+	s.quote.consumed(n)
+	s.nl.consumed(n)
+}
+
+// finder remembers how far a search for c got, so a search that reached
+// the end of the buffer resumes there once more input arrives.
+type finder struct {
+	c    byte
+	at   int // offset of the last c found, or -1
+	from int // no c in buf[from:] at the last search when at < from
+}
+
+// find returns the offset of the first c at or after pos, or len(buf).
+func (f *finder) find(buf []byte, pos int) int {
+	if f.at >= pos {
+		return f.at
 	}
+	f.from = max(f.from, pos)
+	if i := bytes.IndexByte(buf[f.from:], f.c); i >= 0 {
+		f.at = f.from + i
+		return f.at
+	}
+	f.at, f.from = -1, len(buf)
 	return len(buf)
 }
 
-// skipQuoted returns the offset just past the closing quote of a quoted
-// field whose content starts at i, or false when buf ends first.
-func skipQuoted(buf []byte, i int, comma byte, atEOF bool) (int, bool) {
-	for {
-		q := bytes.IndexByte(buf[i:], '"')
-		if q < 0 {
-			return 0, false
-		}
-		q += i
-		if q+1 == len(buf) {
-			return q + 1, atEOF
-		}
-		switch buf[q+1] {
-		case '"':
-			i = q + 2
-		case comma, '\n':
-			return q + 1, true
-		case '\r':
-			if q+2 == len(buf) {
-				return q + 1, atEOF
-			}
-			if buf[q+2] == '\n' {
-				return q + 1, true
-			}
-			i = q + 1
-		default:
-			i = q + 1
-		}
+func (f *finder) consumed(n int) {
+	if f.at >= 0 {
+		f.at -= n
 	}
+	f.from = max(f.from-n, 0)
 }
 
 func isEmptyLine(b []byte) bool {

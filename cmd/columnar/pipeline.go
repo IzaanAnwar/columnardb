@@ -13,9 +13,8 @@ import (
 // small remainder.
 const chunkRows = 1 << 14
 
-// chunkBuffers is how many chunk buffers the chunker keeps for reuse: one
-// per chunk that can be in flight.
-func chunkBuffers() int { return 2*runtime.GOMAXPROCS(0) + 1 }
+// inflightChunks is how many chunks can be cut and not yet consumed.
+func inflightChunks() int { return 2 * runtime.GOMAXPROCS(0) }
 
 type result[R any] struct {
 	done chan struct{}
@@ -32,7 +31,7 @@ func forEachChunk[R any](ctx context.Context, c *chunker, limit int, work func(c
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	workers := runtime.GOMAXPROCS(0)
-	inflight := make(chan struct{}, chunkBuffers()-1)
+	inflight := make(chan struct{}, inflightChunks())
 	order := make(chan *result[R], 2*workers)
 	jobs := make(chan func())
 	var wg sync.WaitGroup

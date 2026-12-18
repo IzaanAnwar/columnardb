@@ -17,7 +17,7 @@ import (
 // splitCSV cuts input into chunks of want records, reading through r, and
 // parses every chunk on its own, the way an import does.
 func splitCSV(r io.Reader, comma byte, want int) ([][]string, error) {
-	c := newChunker(r, csvScanner(comma), 2)
+	c := newChunker(r, newCSVScanner(comma))
 	var out [][]string
 	for {
 		ch, err := c.next(want)
@@ -45,7 +45,6 @@ func splitCSV(r io.Reader, comma byte, want int) ([][]string, error) {
 		if rows != ch.rows {
 			return nil, errors.New("chunk record count disagrees with its parse")
 		}
-		c.release(ch)
 	}
 }
 
@@ -163,6 +162,7 @@ func TestImport_QuoteErrorPosition(t *testing.T) {
 	}{
 		{"bad quote on a later line", "a,b\n\"one\ntwo\"oops,3\n", `line 3, column 4 (record from line 2): extraneous or missing " in a quoted field`},
 		{"unterminated at eof", "a\n\"abc\n", `line 2, column 6: extraneous or missing " in a quoted field`},
+		{"unterminated at eof after crlf", "a\r\n\"abc\r\n", `line 2, column 6: extraneous or missing " in a quoted field`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -187,9 +187,9 @@ func TestCSVScanner_WideQuotedLineIsLinear(t *testing.T) {
 	b.WriteString(`"` + strings.Repeat("y", 2<<20) + "\"\n")
 	buf := []byte(b.String())
 	start := time.Now()
-	end, n := csvScanner(',')(buf, 1, false)
-	if end != len(buf) || n != 1 {
-		t.Fatalf("got end %d and %d records, want %d and 1", end, n, len(buf))
+	end, isRecord, ok := newCSVScanner(',').next(buf, false)
+	if !ok || !isRecord || end != len(buf) {
+		t.Fatalf("got end %d, record %v, ok %v; want the whole %d-byte line", end, isRecord, ok, len(buf))
 	}
 	if d := time.Since(start); d > 100*time.Millisecond {
 		t.Fatalf("scanning one %d-byte line took %s", len(buf), d)

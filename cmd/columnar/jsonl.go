@@ -114,3 +114,11 @@ func rawCell(raw []byte) (cell, error) {
 	}
 	return cell{text: string(raw), kind: kindNumber}, nil
 }
+
+// nextIndex is bytes.IndexByte from pos that reports a miss as len(buf).
+func nextIndex(buf []byte, pos int, c byte) int {
+	if i := bytes.IndexByte(buf[pos:], c); i >= 0 {
+		return pos + i
+	}
+	return len(buf)
+}
