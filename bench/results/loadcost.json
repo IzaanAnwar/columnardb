@@ -12,8 +12,7 @@
   "machine": "arm64, Apple M4, macOS 27.2.1"
  },
  "patches": {
-  "nosync.patch": "7f5d9dc377600dbc33f57e0039073337bbb56322f7727a1f79ec2c7975b38c1a",
-  "cpuprofile.patch": "bd90c79a1ea4d4748b921a8e1160fc5d7f747759637ee04e1103b697664f6b84"
+  "nosync.patch": "7f5d9dc377600dbc33f57e0039073337bbb56322f7727a1f79ec2c7975b38c1a"
  },
  "loadavg_before": [
   5.31103515625,
@@ -72,53 +71,6 @@
     1.1977424580254592,
     1.2140727500081994
    ]
-  }
- },
- "profile": {
-  "sampled_s": 5.13,
-  "flat_top_s": {
-   "main.(*csvParser).fieldEnd": 0.34,
-   "runtime.usleep": 0.33,
-   "runtime.pthread_cond_wait": 0.29,
-   "github.com/IzaanAnwar/columnardb/internal/format.localCodes": 0.27,
-   "runtime.findObject": 0.25,
-   "runtime.pthread_cond_signal": 0.21,
-   "main.(*csvParser).unquoted": 0.21,
-   "runtime.madvise": 0.2,
-   "runtime.memmove": 0.19,
-   "syscall.syscall": 0.18,
-   "main.(*columnGuess).observe": 0.17,
-   "github.com/IzaanAnwar/columnardb.(*ColumnBuilder).String": 0.14,
-   "main.(*csvIter).next": 0.13,
-   "main.parseSmallInt": 0.11,
-   "main.appendCell": 0.11
-  },
-  "scheduling_s": {
-   "runtime.pthread_cond_wait": {
-    "total": 0.29,
-    "by_stack": {
-     "runtime.semasleep < runtime.notesleep < runtime.mPark < runtime.stopm < runtime.findRunnable < runtime.schedule": 0.27,
-     "runtime.semasleep < runtime.notesleep < runtime.mPark < runtime.stopm < runtime.gcstopm < runtime.findRunnable": 0.01,
-     "runtime.semasleep < runtime.lock2 < runtime.lockWithRank < runtime.lock < runtime.goschedImpl < runtime.gopreempt_m": 0.01
-    }
-   },
-   "runtime.pthread_cond_signal": {
-    "total": 0.21,
-    "by_stack": {
-     "runtime.semawakeup < runtime.notewakeup < runtime.startm < runtime.wakep < runtime.ready < runtime.closechan.goready.func1": 0.1,
-     "runtime.semawakeup < runtime.notewakeup < runtime.startm < runtime.wakep < runtime.ready < runtime.send.goready.func1": 0.09,
-     "runtime.semawakeup < runtime.notewakeup < runtime.startm < runtime.wakep < runtime.goschedImpl < runtime.gopreempt_m": 0.01,
-     "runtime.semawakeup < runtime.notewakeup < runtime.startm < runtime.wakep < runtime.newproc.func1 < runtime.systemstack": 0.01
-    }
-   },
-   "runtime.usleep": {
-    "total": 0.33,
-    "by_stack": {
-     "runtime.osyield < runtime.lock2 < runtime.lockWithRank < runtime.lock < runtime.goschedImpl < runtime.gopreempt_m": 0.16,
-     "runtime.runqgrab < runtime.runqsteal < runtime.stealWork < runtime.findRunnable < runtime.schedule < runtime.park_m": 0.13,
-     "runtime.osyield < runtime.lock2 < runtime.lockWithRank < runtime.lock < runtime.(*mheap).allocSpan < runtime.(*mheap).alloc.func1": 0.04
-    }
-   }
   }
  },
  "loadavg_after": [

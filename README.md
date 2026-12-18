@@ -142,7 +142,7 @@ The runs:
   Recorded in `bench/results/compare.json`, rendered by `bench/report.py`
   as `bench/results/compare.md`.
 - `bench/loadcost.sh`, run right after it: a load A/B with and without
-  columnardb's syncs, and a CPU profile of one import. Recorded in
+  columnardb's syncs. Recorded in
   `bench/results/loadcost.json` and `bench/results/loadcost.md`.
 
 **What was measured.** A local merge of these branch heads, all on
@@ -349,49 +349,7 @@ modes. DuckDB is timed inside the harness process, as in the main run.
 | duckdb, fsync_mode = STANDARD | 1.175 | 1.238 | 7.50 |
 | duckdb, fsync_mode = FULL | 1.177 | 1.215 | 7.36 |
 
-It then profiles one import with a build from
-`bench/patches/cpuprofile.patch`, which writes a Go CPU profile. The
-profile sampled 5.13 s. The functions with the most samples:
-
-| function | s |
-|---|---|
-| `main.(*csvParser).fieldEnd` | 0.34 |
-| `runtime.usleep` | 0.33 |
-| `runtime.pthread_cond_wait` | 0.29 |
-| `github.com/IzaanAnwar/columnardb/internal/format.localCodes` | 0.27 |
-| `runtime.findObject` | 0.25 |
-| `runtime.pthread_cond_signal` | 0.21 |
-| `main.(*csvParser).unquoted` | 0.21 |
-| `runtime.madvise` | 0.20 |
-| `runtime.memmove` | 0.19 |
-| `syscall.syscall` | 0.18 |
-| `main.(*columnGuess).observe` | 0.17 |
-| `github.com/IzaanAnwar/columnardb.(*ColumnBuilder).String` | 0.14 |
-| `main.(*csvIter).next` | 0.13 |
-| `main.parseSmallInt` | 0.11 |
-| `main.appendCell` | 0.11 |
-
-Go runtime scheduling functions, by the stack that led to them:
-
-| function | s | stack | s |
-|---|---|---|---|
-| `runtime.pthread_cond_wait` | 0.29 | `runtime.semasleep < runtime.notesleep < runtime.mPark < runtime.stopm < runtime.findRunnable < runtime.schedule` | 0.27 |
-|  |  | `runtime.semasleep < runtime.notesleep < runtime.mPark < runtime.stopm < runtime.gcstopm < runtime.findRunnable` | 0.01 |
-|  |  | `runtime.semasleep < runtime.lock2 < runtime.lockWithRank < runtime.lock < runtime.goschedImpl < runtime.gopreempt_m` | 0.01 |
-| `runtime.pthread_cond_signal` | 0.21 | `runtime.semawakeup < runtime.notewakeup < runtime.startm < runtime.wakep < runtime.ready < runtime.closechan.goready.func1` | 0.10 |
-|  |  | `runtime.semawakeup < runtime.notewakeup < runtime.startm < runtime.wakep < runtime.ready < runtime.send.goready.func1` | 0.09 |
-|  |  | `runtime.semawakeup < runtime.notewakeup < runtime.startm < runtime.wakep < runtime.goschedImpl < runtime.gopreempt_m` | 0.01 |
-|  |  | `runtime.semawakeup < runtime.notewakeup < runtime.startm < runtime.wakep < runtime.newproc.func1 < runtime.systemstack` | 0.01 |
-| `runtime.usleep` | 0.33 | `runtime.osyield < runtime.lock2 < runtime.lockWithRank < runtime.lock < runtime.goschedImpl < runtime.gopreempt_m` | 0.16 |
-|  |  | `runtime.runqgrab < runtime.runqsteal < runtime.stealWork < runtime.findRunnable < runtime.schedule < runtime.park_m` | 0.13 |
-|  |  | `runtime.osyield < runtime.lock2 < runtime.lockWithRank < runtime.lock < runtime.(*mheap).allocSpan < runtime.(*mheap).alloc.func1` | 0.04 |
-
 - **Syncs.** In `bench/loadcost.sh`'s 6 rounds, columnardb's load took 1.007 to 1.210 s with its syncs and 0.950 to 1.227 s without them. The medians were 1.093 and 1.109 s. In this run the syncs made no difference larger than the spread between rounds. The machine was busy during it: the 1-minute load average rose from 5.31 to 12.26. DuckDB took 1.175 to 1.311 s at `fsync_mode = STANDARD` and 1.177 to 1.326 s at `FULL`.
-- **CPU.** Of the profile's 5.13 s of samples, 0.83 s are Go runtime scheduling activity in three functions:
-  - `pthread_cond_wait`, 0.29 s: 0.27 s of it is idle threads parking (`stopm` from `findRunnable`).
-  - `pthread_cond_signal`, 0.21 s: 0.21 s of it is `wakep` starting an idle thread. Of that, 0.10 s follows a channel close and 0.09 s a channel send that made a goroutine runnable.
-  - `usleep`, 0.33 s: 0.16 s yielding while waiting for a runtime lock in the preemption path (`gopreempt_m`), 0.13 s in work stealing (`runqsteal`), and the rest waiting for other runtime locks.
-- No comparative profile of the other engines was taken, so these numbers do not explain any difference in CPU time between them.
 
 ### Method
 
