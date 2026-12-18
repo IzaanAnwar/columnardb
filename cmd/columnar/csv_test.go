@@ -213,6 +213,27 @@ func TestImport_QuoteErrorPosition(t *testing.T) {
 	}
 }
 
+// Input with no header, whatever it holds instead, is reported as empty.
+func TestImport_EmptyInput(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, in string }{
+		{"no bytes", ""},
+		{"blank lines", "\n\n"},
+		{"crlf blank lines", "\r\n\r\n"},
+		{"only a byte order mark", "\ufeff"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			_, err := runCLI(t, "", "import", filepath.Join(tmp, "db"), writeFile(t, tmp, "in.csv", tt.in))
+			if err == nil || !strings.HasSuffix(err.Error(), "in.csv: the input is empty") {
+				t.Fatalf("got %v, want an error ending in.csv: the input is empty", err)
+			}
+		})
+	}
+}
+
 // Many short quoted fields ahead of one long field on the same line must
 // not search the long field for a newline once per short field.
 func TestCSVScanner_WideQuotedLineIsLinear(t *testing.T) {

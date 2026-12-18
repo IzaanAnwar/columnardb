@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -241,5 +242,57 @@ func TestChunker_CopiesLinearlyAfterALongRecord(t *testing.T) {
 	}
 	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 4*uint64(len(input)) {
 		t.Fatalf("chunking %d bytes allocated %d bytes", len(input), allocated)
+	}
+}
+
+// Blank lines are not records, but they must not stay pending until one
+// arrives: a long run of them would otherwise grow the buffer to its size.
+func TestChunker_BlankRunsDoNotGrowTheBuffer(t *testing.T) {
+	t.Parallel()
+	const blankBytes = 32 << 20
+	tests := []struct {
+		name     string
+		blank    string
+		scan     func() recordScanner
+		tail     string
+		wantRows int
+	}{
+		{"csv mid-file", "\n", func() recordScanner { return newCSVScanner(',') }, "x\n", 1},
+		{"csv at end of input", "\r\n", func() recordScanner { return newCSVScanner(',') }, "", 0},
+		{"jsonl mid-file", " \n", func() recordScanner { return &lineScanner{} }, "{}\n", 1},
+		{"jsonl at end of input", "\t\n", func() recordScanner { return &lineScanner{} }, "", 0},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			blanks := strings.Repeat(tt.blank, blankBytes/len(tt.blank))
+			c := newChunker(strings.NewReader("h\n"+blanks+tt.tail), tt.scan())
+			var chunks []chunk
+			for {
+				ch, err := c.next(chunkRows)
+				if errors.Is(err, io.EOF) {
+					break
+				}
+				if err != nil {
+					t.Fatal(err)
+				}
+				// A chunk may start with blank lines; its last line holds
+				// its last record.
+				last := ch.line + bytes.Count(ch.data[:len(ch.data)-1], []byte{'\n'})
+				chunks = append(chunks, chunk{line: last, rows: ch.rows})
+				c.release(ch)
+			}
+			if held := cap(c.cur.data); held > 2*maxReadBytes {
+				t.Fatalf("a run of %d blank bytes grew the buffer to %d MiB", blankBytes, held>>20)
+			}
+			if len(chunks) != 1+tt.wantRows || chunks[0].rows != 1 {
+				t.Fatalf("got chunks %+v, want the header then %d row(s)", chunks, tt.wantRows)
+			}
+			if tt.wantRows > 0 {
+				if want := 2 + strings.Count(blanks, "\n"); chunks[1].line != want {
+					t.Fatalf("the row after the blank run is on line %d, want %d", chunks[1].line, want)
+				}
+			}
+		})
 	}
 }

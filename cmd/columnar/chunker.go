@@ -92,6 +92,7 @@ func (c *chunker) next(want int) (chunk, error) {
 		case c.readErr != nil:
 			return chunk{}, c.readErr
 		}
+		c.dropBlankLines()
 		c.readErr = c.fill()
 	}
 }
@@ -103,6 +104,15 @@ func (c *chunker) cut() chunk {
 	c.scan.consumed(c.end - c.start)
 	c.start, c.rows = c.end, 0
 	return out
+}
+
+// dropBlankLines discards the blank lines scanned since the last cut,
+// counting their lines, so a long run of them does not stay pending and
+// grow the buffer. The scanner's next record starts at c.end.
+func (c *chunker) dropBlankLines() {
+	c.line += bytes.Count(c.buf[c.start:c.end], []byte{'\n'})
+	c.scan.consumed(c.end - c.start)
+	c.start = c.end
 }
 
 func (c *chunker) fill() error {

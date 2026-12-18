@@ -1,7 +1,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"strings"
 	"unicode"
 )
@@ -84,17 +86,16 @@ func readHeader(c *chunker, comma byte) ([]string, error) {
 		return nil, err
 	}
 	ch, err := c.next(1)
+	if errors.Is(err, io.EOF) {
+		return nil, errors.New("the input is empty")
+	}
 	if err != nil {
 		return nil, err
 	}
 	defer c.release(ch)
 	p := csvParser{comma: comma, lenient: comma != ',', line: 1}
-	_, ok, err := p.record(string(ch.data), 0)
-	if err != nil {
+	if _, _, err := p.record(string(ch.data), 0); err != nil {
 		return nil, err
-	}
-	if !ok {
-		return nil, fmt.Errorf("the input is empty")
 	}
 	return columnNames(p.fields), nil
 }
