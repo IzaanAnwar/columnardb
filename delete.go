@@ -104,8 +104,7 @@ func (db *DB) commitDeletes(snap *snapshot, tasks []blockTask, hits []bitset.Bit
 		kept = append(kept, seg)
 	}
 	m.Segments = kept
-	if err := db.commitManifest(m); err != nil {
-		removeFiles(db, written)
+	if err := db.commitManifest(m, written); err != nil {
 		return 0, err
 	}
 	db.removeObsolete(obsolete)

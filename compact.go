@@ -187,8 +187,7 @@ func (db *DB) commitCompaction(base, work *manifest.Manifest, runs []segmentRun,
 	}
 	current.Segments = append(next, current.Segments[len(base.Segments):]...)
 	current.NextSegmentID = max(current.NextSegmentID, work.NextSegmentID)
-	if err := db.commitManifest(current); err != nil {
-		removeFiles(db, written)
+	if err := db.commitManifest(current, written); err != nil {
 		return stats, err
 	}
 	db.removeObsolete(obsolete)

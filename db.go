@@ -41,6 +41,12 @@ type DB struct {
 	segs     []*liveSegment
 	mem      *memtable
 	log      *wal.Writer
+	// broken is set when a commit may or may not have reached the disk;
+	// only a reopen, which reads what did, can continue from there.
+	broken error
+	// flushAt is the buffered row count at which a failed automatic flush
+	// is retried.
+	flushAt int
 
 	// nextSegID hands out segment ids to flushes and compactions, which
 	// may run at the same time.
@@ -181,7 +187,7 @@ func (db *DB) Close() error {
 		return nil
 	}
 	var errs []error
-	if !db.opts.isReadOnly {
+	if !db.opts.isReadOnly && db.broken == nil {
 		errs = append(errs, db.flushLocked())
 		if db.log != nil {
 			errs = append(errs, db.log.Close())
@@ -202,5 +208,5 @@ func (db *DB) checkWritable() error {
 	if db.opts.isReadOnly {
 		return ErrReadOnly
 	}
-	return nil
+	return db.broken
 }

@@ -24,6 +24,14 @@ func (db *DB) flushLocked() error {
 	if db.mem == nil || db.mem.rows == 0 {
 		return nil
 	}
+	if err := db.flushRows(); err != nil {
+		return err
+	}
+	db.flushAt = 0
+	return nil
+}
+
+func (db *DB) flushRows() error {
 	m := db.man.Clone()
 	var written []string
 	for from := 0; from < db.mem.rows; from += db.opts.segmentRows {
@@ -40,13 +48,30 @@ func (db *DB) flushLocked() error {
 		written = append(written, seg.File)
 		m.Segments = append(m.Segments, seg)
 	}
-	m.WALFlushed = db.log.Seq()
-	if err := db.commitManifest(m); err != nil {
+	// The next log exists before the manifest retires the current one, so
+	// no insert is ever acknowledged into a log recovery will discard.
+	logDir := filepath.Join(db.dir, walDir)
+	next, err := wal.Create(logDir, db.log.Seq()+1)
+	if err != nil {
 		removeFiles(db, written)
+		return fmt.Errorf("columnardb: %w", err)
+	}
+	m.WALFlushed = db.log.Seq()
+	if err := db.commitManifest(m, written); err != nil {
+		_ = next.Close()
+		if db.broken == nil {
+			_ = os.Remove(wal.Path(logDir, next.Seq()))
+		}
 		return err
 	}
 	db.mem.reset(m.Schema)
-	return db.rotateLog()
+	old := db.log
+	db.log = next
+	// Recovery deletes logs the manifest has retired, so a failure here
+	// loses nothing.
+	_ = old.Close()
+	_ = os.Remove(wal.Path(logDir, old.Seq()))
+	return nil
 }
 
 // writeSegment sorts vecs by the schema's sort key and writes them as a new
@@ -96,9 +121,18 @@ func writeSegmentFile(path string, specs []format.ColumnSpec, vecs []*vector.Vec
 	return size, nil
 }
 
-func (db *DB) commitManifest(m *manifest.Manifest) error {
+// commitManifest publishes m. If it fails before the new manifest is in
+// place, the new files in written are removed. If the manifest may already
+// be in place, they are kept, since it names them, and the handle is broken
+// until reopened.
+func (db *DB) commitManifest(m *manifest.Manifest, written []string) error {
 	m.Generation++
 	if err := manifest.Save(db.dir, m); err != nil {
+		if errors.Is(err, fsutil.ErrUnsynced) {
+			db.broken = fmt.Errorf("columnardb: a commit may not be durable, reopen the datastore: %w", err)
+			return db.broken
+		}
+		removeFiles(db, written)
 		return fmt.Errorf("columnardb: %w", err)
 	}
 	info, err := os.Stat(filepath.Join(db.dir, manifest.FileName))
@@ -106,16 +140,6 @@ func (db *DB) commitManifest(m *manifest.Manifest) error {
 		return fmt.Errorf("columnardb: stat manifest: %w", err)
 	}
 	return db.applyManifest(m, info)
-}
-
-func (db *DB) rotateLog() error {
-	old := db.log
-	next, err := wal.Create(filepath.Join(db.dir, walDir), old.Seq()+1)
-	if err != nil {
-		return fmt.Errorf("columnardb: %w", err)
-	}
-	db.log = next
-	return errors.Join(old.Close(), os.Remove(wal.Path(filepath.Join(db.dir, walDir), old.Seq())))
 }
 
 func removeFiles(db *DB, names []string) {

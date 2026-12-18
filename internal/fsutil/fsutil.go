@@ -2,10 +2,15 @@
 package fsutil
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 )
+
+// ErrUnsynced means a file was renamed into place but its directory could
+// not be synced: the new file may or may not survive a crash.
+var ErrUnsynced = errors.New("renamed into place, directory sync failed")
 
 // SyncDir fsyncs a directory so that entries created, renamed or removed
 // in it survive a crash.
@@ -49,5 +54,8 @@ func WriteFileAtomic(path string, data []byte) error {
 		_ = os.Remove(name)
 		return fmt.Errorf("rename into place: %w", err)
 	}
-	return SyncDir(dir)
+	if err := SyncDir(dir); err != nil {
+		return fmt.Errorf("%w: %w", ErrUnsynced, err)
+	}
+	return nil
 }

@@ -29,7 +29,7 @@ func (db *DB) AddColumn(c Column) error {
 		return fmt.Errorf("columnardb: %w", err)
 	}
 	schema.InitializeSchema(m.Schema)
-	if err := db.commitManifest(m); err != nil {
+	if err := db.commitManifest(m, nil); err != nil {
 		return err
 	}
 	db.mem.reset(m.Schema)

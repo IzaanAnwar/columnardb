@@ -52,8 +52,13 @@ func (db *DB) InsertBatch(b *Batch) error {
 		}
 	}
 	db.mem.append(b.vecs)
-	if db.mem.rows >= db.opts.segmentRows {
-		return db.flushLocked()
+	if db.mem.rows >= max(db.opts.segmentRows, db.flushAt) {
+		// The rows are inserted whatever happens here: an error would invite
+		// a retry that inserts them twice. Flush and Close retry a failed
+		// flush and report it; inserts retry after another segment's rows.
+		if err := db.flushLocked(); err != nil {
+			db.flushAt = db.mem.rows + db.opts.segmentRows
+		}
 	}
 	return nil
 }
