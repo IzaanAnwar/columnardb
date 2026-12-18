@@ -15,7 +15,7 @@ Columnar is:
 
 - Local and embedded (no server, no network)
 - Column-oriented (not row-based)
-- Append-only with immutable segments (a delete marks rows in a deletion vector; data is never rewritten in place)
+- Append-only with immutable segments (a delete that leaves rows in a segment writes a deletion vector for it, and a segment whose rows are all deleted is dropped; data is never rewritten in place)
 - Schema-driven and strongly typed
 - Optimized for scans, filters, and aggregations
 
@@ -88,7 +88,7 @@ datastore/
 ├── manifest.json                 schema and the list of live segments
 ├── segments/
 │   ├── 000000000001.seg          one file per segment, all columns
-│   ├── 000000000001.2.del        deletion vector, if rows were deleted
+│   ├── 000000000001.2.del        deletion vector, if some of its rows were deleted
 │   └── ...
 └── wal/                          log of inserts not yet in a segment
 
