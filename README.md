@@ -376,6 +376,7 @@ modes. DuckDB is timed inside the harness process, as in the main run.
 - **Inserts.**
   - Rows per engine: 100,000 without a sync, 3,000 with one; chDB is capped at 2,000.
   - Each engine inserts the same values: DuckDB binds a native timestamp, SQLite an integer of milliseconds, and chDB takes them as SQL literals.
+  - columnardb's insert loop runs in Go, in `bench/cdbbench`. The other engines' loops run in Python, so their rates include each Python call into the driver.
 - **Reads during writes.**
   - Each writer prints `ready` once it can commit, and the reader starts only then.
   - A row counts the writer's commits that landed inside the reader's window, and gives that window's measured length.
