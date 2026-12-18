@@ -5,7 +5,6 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
-	"math"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -197,22 +196,17 @@ func checkFloatEncoding(t schema.ColumnType, k *Chunk) error {
 }
 
 // checkDecimalStats ties a decimal chunk's base and offsets to its stats:
-// the base decodes to the minimum and the maximum is an offset the width
-// can hold, so a damaged base can neither shift values nor defeat pruning.
+// the base is the integer the writer picks for the minimum and the maximum
+// is an offset the width can hold, so a damaged base can neither shift
+// values nor defeat pruning.
 func checkDecimalStats(k *Chunk) error {
-	maxD := int64(1)<<(8*int64(k.Width)) - 1
-	if k.Base < -maxDecimal || k.Base > maxDecimal-maxD {
-		return fmt.Errorf("decimal base %d out of range", k.Base)
-	}
-	if !(math.Abs(k.RemHi) <= maxDecimal && math.Abs(k.RemLo) <= maxDecimal) {
-		return fmt.Errorf("decimal remainder %g%+g out of range", k.RemHi, k.RemLo)
-	}
 	if !k.HasStats {
-		return nil
+		return fmt.Errorf("decimal chunk without values")
 	}
+	maxD := int64(1)<<(8*int64(k.Width)) - 1
 	p := pow10[k.Exp]
-	if math.Float64bits(decodeDecimal(k.Base, p)) != k.Min {
-		return fmt.Errorf("decimal base %d does not decode to the chunk minimum", k.Base)
+	if base, ok := toDecimal(k.MinFloat(), p); !ok || base != k.Base {
+		return fmt.Errorf("decimal base %d is not the minimum's integer", k.Base)
 	}
 	n, ok := toDecimal(k.MaxFloat(), p)
 	if !ok || n < k.Base || n-k.Base > maxD {

@@ -1,31 +1,29 @@
 package columnardb
 
 import (
-	"math"
 	"math/bits"
+	"sync"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/kernel"
 )
 
-// updateDecimals aggregates a decimal chunk. The sum is the decoded
-// floats' sum, as for any other float block: when every value is selected
-// it comes from the integers and the footer's remainder, otherwise from
-// the decoded values.
-func updateDecimals(acc *accumulator, cv format.ChunkView, rows int, eff bitset.Bits, cnt int64, needsSum bool) {
-	if needsSum && cnt == int64(cv.Rows)-int64(cv.Nulls) {
-		sum := sumOffsets(cv, rows, eff)
-		sum.AddMul(cv.Base, uint64(cnt))
-		p := format.DecimalScale(cv.Exp)
-		s := divideExact(sum, p)
-		s.Add(-cv.RemHi / p)
-		s.Add(-cv.RemLo / p)
-		acc.fsum.Merge(s)
-		return
-	}
+// updateDecimals aggregates a decimal chunk. Its sum must be bit-identical
+// to the same values stored plain, so the selected values are decoded into
+// place and summed by the plain path's kernel in the plain path's order:
+// any shortcut through the integers rounds differently on ties.
+func updateDecimals(acc *accumulator, cv format.ChunkView, rows int, eff bitset.Bits, needsSum bool) {
 	if needsSum {
-		acc.fsum.Merge(sumDecoded(cv, eff))
+		buf := decodedPool.Get().(*[]float64)
+		if cap(*buf) < rows {
+			*buf = make([]float64, rows)
+		}
+		d := (*buf)[:rows]
+		decodeSelected(cv, d, eff)
+		sum, _ := kernel.SumFloatSelected(d, eff)
+		acc.fsum.Merge(sum)
+		decodedPool.Put(buf)
 		return
 	}
 	if eff == nil {
@@ -36,52 +34,34 @@ func updateDecimals(acc *accumulator, cv format.ChunkView, rows int, eff bitset.
 	acc.mergeFloatRange(format.DecimalValue(cv.Chunk, lo), format.DecimalValue(cv.Chunk, hi))
 }
 
-// divideExact returns s/p as an unevaluated sum Hi+Lo good to about 106
-// bits, so a block's exact sum enters the compensated float sum without a
-// rounding error of its own.
-func divideExact(s kernel.Int128, p float64) kernel.Float2 {
-	// s = h*2^32 + l. Both halves convert exactly while |s| < 2^85, far
-	// above any block sum, and Float2 adds them without loss.
-	h := s.Hi<<32 | int64(s.Lo>>32)
-	l := s.Lo & (1<<32 - 1)
-	var n kernel.Float2
-	n.Add(float64(h) * (1 << 32))
-	n.Add(float64(l))
-	q := n.Hi / p
-	// The remainder of a correctly rounded division is exactly
-	// representable, and FMA computes it with no intermediate rounding.
-	r := math.FMA(-q, p, n.Hi)
-	return kernel.Float2{Hi: q, Lo: (r + n.Lo) / p}
-}
+var decodedPool = sync.Pool{New: func() any { return new([]float64) }}
 
-func sumDecoded(cv format.ChunkView, eff bitset.Bits) kernel.Float2 {
+// decodeSelected decodes the rows of eff (every row when nil) into d at
+// their own positions; other positions are left as they are.
+func decodeSelected(cv format.ChunkView, d []float64, eff bitset.Bits) {
 	p := format.DecimalScale(cv.Exp)
 	switch cv.Width {
 	case 1:
-		return sumDecodedOf(format.View[uint8](cv.Data), cv.Base, p, eff)
+		decodeSelectedOf(format.View[uint8](cv.Data)[:len(d)], cv.Base, p, d, eff)
 	case 2:
-		return sumDecodedOf(format.View[uint16](cv.Data), cv.Base, p, eff)
+		decodeSelectedOf(format.View[uint16](cv.Data)[:len(d)], cv.Base, p, d, eff)
+	default:
+		decodeSelectedOf(format.View[uint32](cv.Data)[:len(d)], cv.Base, p, d, eff)
 	}
-	return sumDecodedOf(format.View[uint32](cv.Data), cv.Base, p, eff)
 }
 
-func sumDecodedOf[T format.Unsigned](d []T, base int64, p float64, eff bitset.Bits) kernel.Float2 {
-	var buf [1024]float64
-	var sum kernel.Float2
-	n := 0
-	for wi, w := range eff {
-		if n > len(buf)-64 {
-			s, _ := kernel.SumFloatSelected(buf[:n], nil)
-			sum.Merge(s)
-			n = 0
+func decodeSelectedOf[T format.Unsigned](src []T, base int64, p float64, d []float64, eff bitset.Bits) {
+	if eff == nil {
+		for i, o := range src {
+			d[i] = float64(base+int64(o)) / p
 		}
-		at := d[wi<<6:]
+		return
+	}
+	for wi, w := range eff {
+		at := wi << 6
 		for ; w != 0; w &= w - 1 {
-			buf[n] = float64(base+int64(at[bits.TrailingZeros64(w)])) / p
-			n++
+			i := at + bits.TrailingZeros64(w)
+			d[i] = float64(base+int64(src[i])) / p
 		}
 	}
-	s, _ := kernel.SumFloatSelected(buf[:n], nil)
-	sum.Merge(s)
-	return sum
 }

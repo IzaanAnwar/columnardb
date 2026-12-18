@@ -29,6 +29,8 @@ func TestDecimalSum_IsTheDecodedFloatsSum(t *testing.T) {
 		vals []float64
 	}{
 		{name: "decimals whose float sum is not their decimal sum", vals: []float64{0.1, 0.2, -0.3}},
+		{name: "a float sum exactly on a rounding tie", vals: []float64{-0.035, 0.013}},
+		{name: "integers at the edge of exact floats", vals: []float64{9007199254740991, 9007199254740992}},
 		{name: "random cents", vals: random},
 	}
 	for _, tt := range tests {

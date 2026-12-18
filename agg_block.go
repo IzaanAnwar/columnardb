@@ -152,7 +152,7 @@ func updateFloats(acc *accumulator, cv format.ChunkView, rows int, eff bitset.Bi
 		acc.mergeFloatRange(x, x)
 		return
 	case format.EncDecimal:
-		updateDecimals(acc, cv, rows, eff, cnt, needsSum)
+		updateDecimals(acc, cv, rows, eff, needsSum)
 		return
 	}
 	d := format.View[float64](cv.Data)[:rows]

@@ -243,6 +243,17 @@ func TestCheckChunkShape_DecimalBaseMustMatchStats(t *testing.T) {
 	if err := checkChunkShape(schema.TypeFloat64, &k); err == nil {
 		t.Fatal("a base that shifts every value by one step was accepted")
 	}
+	// Near 2^53 two adjacent integers decode to the same float, so only the
+	// writer's own choice of base may pass.
+	big := Chunk{Enc: EncDecimal, Width: 1, Exp: 1, Base: 9007199254739992, Rows: 2, Data: Region{Len: 2},
+		HasStats: true, Min: math.Float64bits(900719925473999.2), Max: math.Float64bits(900719925473999.4)}
+	if err := checkChunkShape(schema.TypeFloat64, &big); err != nil {
+		t.Fatalf("intact chunk near 2^53 rejected: %v", err)
+	}
+	big.Base++
+	if err := checkChunkShape(schema.TypeFloat64, &big); err == nil {
+		t.Fatal("a base one above the writer's, decoding to the same minimum, was accepted")
+	}
 }
 
 func TestEncodeFloat_DecimalWhenRoundingPicksTheWrongNeighbour(t *testing.T) {
@@ -255,7 +266,8 @@ func TestEncodeFloat_DecimalWhenRoundingPicksTheWrongNeighbour(t *testing.T) {
 
 func TestCheckChunkShape_Decimal(t *testing.T) {
 	t.Parallel()
-	good := Chunk{Enc: EncDecimal, Width: 2, Exp: 2, Rows: 4, Data: Region{Len: 8}}
+	good := Chunk{Enc: EncDecimal, Width: 2, Exp: 2, Base: 100, Rows: 4, Data: Region{Len: 8},
+		HasStats: true, Min: math.Float64bits(1), Max: math.Float64bits(2)}
 	tests := []struct {
 		name    string
 		typ     schema.ColumnType
