@@ -83,28 +83,29 @@ func Load(dir string) (*Manifest, os.FileInfo, error) {
 	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, nil, fmt.Errorf("parse manifest: %w", err)
+		return nil, nil, fmt.Errorf("%w: parse manifest: %w", format.ErrCorrupt, err)
 	}
 	if m.Format != CurrentFormat {
 		return nil, nil, fmt.Errorf("unsupported datastore format %d", m.Format)
 	}
-	if m.Schema == nil {
-		return nil, nil, fmt.Errorf("manifest has no schema")
-	}
-	if err := schema.ValidateSchema(m.Schema); err != nil {
-		return nil, nil, fmt.Errorf("manifest schema: %w", err)
-	}
-	if err := m.validateSegments(); err != nil {
+	if err := m.validate(); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", format.ErrCorrupt, err)
 	}
 	schema.InitializeSchema(m.Schema)
 	return &m, st, nil
 }
 
-// validateSegments holds a manifest to the names and ids this package
-// writes, so a damaged or hostile one can never point reads or deletes
-// outside the datastore, or hand out an id that is already in use.
-func (m *Manifest) validateSegments() error {
+// validate holds a manifest to a valid schema and to the names and ids
+// this package writes, so a damaged or hostile one can never point reads
+// or deletes outside the datastore, or hand out an id that is already in
+// use.
+func (m *Manifest) validate() error {
+	if m.Schema == nil {
+		return fmt.Errorf("manifest has no schema")
+	}
+	if err := schema.ValidateSchema(m.Schema); err != nil {
+		return fmt.Errorf("manifest schema: %w", err)
+	}
 	if m.NextSegmentID == 0 {
 		return fmt.Errorf("manifest: next_segment_id is zero")
 	}

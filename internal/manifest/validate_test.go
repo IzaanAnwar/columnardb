@@ -35,6 +35,8 @@ func TestLoad_RejectsSegmentsItDidNotName(t *testing.T) {
 		{name: "deletion file of another segment", spoil: func(m *Manifest) { m.Segments[1].DeleteFile = "segments/000000000001.3.del" }},
 		{name: "next id already in use", spoil: func(m *Manifest) { m.NextSegmentID = 2 }},
 		{name: "next id zero without segments", spoil: func(m *Manifest) { m.NextSegmentID = 0; m.Segments = nil }},
+		{name: "schema version zero", spoil: func(m *Manifest) { m.Schema.Version = 0 }},
+		{name: "no schema", spoil: func(m *Manifest) { m.Schema = nil }},
 		{name: "repeated id", spoil: func(m *Manifest) { m.Segments[1].ID = 1; m.Segments[1].File = m.Segments[0].File }},
 		{name: "more deleted than rows", spoil: func(m *Manifest) { m.Segments[1].Deleted = 11 }},
 	}
