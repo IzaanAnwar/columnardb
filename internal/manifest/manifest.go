@@ -65,7 +65,7 @@ func Load(dir string) (*Manifest, os.FileInfo, error) {
 	// The identity and the bytes come from one open file: the writer
 	// replaces the manifest by rename, so a path-based stat could describe
 	// a newer file than the one read.
-	f, err := os.Open(filepath.Join(dir, FileName))
+	f, err := fsutil.OpenShared(filepath.Join(dir, FileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, ErrNotExist
 	}

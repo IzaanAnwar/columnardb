@@ -319,6 +319,61 @@ func TestInsert_FailedLogSyncBreaksTheWriter(t *testing.T) {
 	}
 }
 
+// A reader in another process may hold the manifest, a segment or a
+// deletion vector open, the way it opens them, while the writer replaces
+// or removes it; Windows refuses that unless the reader shares deletion.
+func TestCommit_SucceedsWhileReadersHoldFilesOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithSegmentRows(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i := 0; i < 2; i++ {
+		if err := db.InsertRow(int64(i), "x"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Delete(ctx, Eq("id", 0)); err != nil {
+		t.Fatal(err)
+	}
+	held := []string{filepath.Join(dir, manifest.FileName)}
+	for _, s := range db.man.Segments {
+		held = append(held, filepath.Join(dir, s.File))
+		if s.DeleteFile != "" {
+			held = append(held, filepath.Join(dir, s.DeleteFile))
+		}
+	}
+	for _, p := range held {
+		f, err := fsutil.OpenShared(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+	}
+	if err := db.InsertRow(int64(2), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatalf("flush while a reader holds the manifest: %v", err)
+	}
+	if _, err := db.Compact(ctx); err != nil {
+		t.Fatalf("compaction while a reader holds its inputs: %v", err)
+	}
+	// Windows may keep a removed file pending deletion while a handle to it
+	// is open; either way it can no longer be opened.
+	for _, p := range held[1:] {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s survived the compaction that made it obsolete", p)
+		}
+	}
+}
+
 func TestInsertBatch_RejectsBatchFromAnotherLayout(t *testing.T) {
 	t.Parallel()
 	ab := &Schema{Columns: []Column{{Name: "a", Type: Int64}, {Name: "b", Type: Int64}}}
