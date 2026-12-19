@@ -1,0 +1,108 @@
+{
+  "format": 2,
+  "generation": 6,
+  "schema": {
+    "version": 2,
+    "columns": [
+      {
+        "name": "id",
+        "type": "int64",
+        "nullable": false
+      },
+      {
+        "name": "small",
+        "type": "int64",
+        "nullable": true
+      },
+      {
+        "name": "wide",
+        "type": "int64",
+        "nullable": false
+      },
+      {
+        "name": "huge",
+        "type": "int64",
+        "nullable": false
+      },
+      {
+        "name": "konst",
+        "type": "int64",
+        "nullable": false
+      },
+      {
+        "name": "ts",
+        "type": "timestamp",
+        "nullable": false
+      },
+      {
+        "name": "price",
+        "type": "float64",
+        "nullable": true
+      },
+      {
+        "name": "ratio",
+        "type": "float64",
+        "nullable": false
+      },
+      {
+        "name": "flag",
+        "type": "bool",
+        "nullable": false
+      },
+      {
+        "name": "always",
+        "type": "bool",
+        "nullable": false
+      },
+      {
+        "name": "city",
+        "type": "string",
+        "nullable": true
+      },
+      {
+        "name": "uid",
+        "type": "string",
+        "nullable": false
+      },
+      {
+        "name": "batch",
+        "type": "int64",
+        "nullable": false
+      },
+      {
+        "name": "zone",
+        "type": "string",
+        "nullable": false
+      },
+      {
+        "name": "note",
+        "type": "string",
+        "nullable": true
+      }
+    ]
+  },
+  "next_segment_id": 4,
+  "wal_flushed": 3,
+  "segments": [
+    {
+      "id": 1,
+      "file": "segments/000000000001.seg",
+      "rows": 4160,
+      "bytes": 183171
+    },
+    {
+      "id": 2,
+      "file": "segments/000000000002.seg",
+      "rows": 300,
+      "bytes": 14861,
+      "deleted": 20,
+      "delete_file": "segments/000000000002.4.del"
+    },
+    {
+      "id": 3,
+      "file": "segments/000000000003.seg",
+      "rows": 200,
+      "bytes": 10136
+    }
+  ]
+}

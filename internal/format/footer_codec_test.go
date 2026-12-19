@@ -15,8 +15,9 @@ import (
 )
 
 // everyEncoding writes a segment holding every encoding a footer records:
-// FOR at each width, constants, decimals, plain floats, bitmaps, and
-// dictionary and plain strings, with nulls.
+// FOR at each width, constants, decimals, plain floats, bitmaps, runs of
+// integers and of dictionary codes, and dictionary and plain strings, with
+// nulls.
 func everyEncoding(t testing.TB) []byte {
 	t.Helper()
 	const rows = 4608
@@ -32,6 +33,9 @@ func everyEncoding(t testing.TB) []byte {
 		{Name: "always", Type: schema.TypeBool},
 		{Name: "city", Type: schema.TypeString},
 		{Name: "uid", Type: schema.TypeString},
+		{Name: "runs1", Type: schema.TypeInt64},
+		{Name: "runs8", Type: schema.TypeTimestamp},
+		{Name: "runcity", Type: schema.TypeString},
 	}
 	vecs := make([]*vector.Vector, len(cols))
 	for c, spec := range cols {
@@ -55,6 +59,9 @@ func everyEncoding(t testing.TB) []byte {
 		vecs[8].AppendBool(true)
 		vecs[9].AppendString([]string{"lima", "oslo", "kyiv"}[i%3])
 		vecs[10].AppendString(fmt.Sprintf("u%05d", i))
+		vecs[11].AppendInt(int64(i / 16 % 7))
+		vecs[12].AppendInt(int64(i/32) * (math.MaxInt64 / rows))
+		vecs[13].AppendString([]string{"lima", "oslo", "kyiv"}[i/64%3])
 	}
 	raw, _, err := Marshal(cols, vecs, WriteOptions{BlockRows: 1024})
 	if err != nil {
@@ -82,12 +89,16 @@ func TestFooter_RoundTripsEveryEncoding(t *testing.T) {
 	for _, c := range f.Columns {
 		for _, k := range c.Chunks {
 			seen[fmt.Sprintf("enc %d width %d exp %d", k.Enc, k.Width, k.Exp)] = true
+			if c.StrKind == StrDict && k.Enc == EncRLE {
+				seen["dictionary code runs"] = true
+			}
 		}
 		seen[fmt.Sprintf("string kind %d", c.StrKind)] = true
 	}
 	for _, want := range []string{
 		"enc 0 width 0 exp 0", "enc 1 width 1 exp 0", "enc 1 width 2 exp 0", "enc 1 width 4 exp 0", "enc 1 width 8 exp 0",
-		"enc 2 width 0 exp 0", "enc 3 width 0 exp 0", "enc 4 width 2 exp 2", "string kind 1", "string kind 2",
+		"enc 2 width 0 exp 0", "enc 3 width 0 exp 0", "enc 4 width 2 exp 2", "enc 5 width 1 exp 0", "enc 5 width 8 exp 0",
+		"dictionary code runs", "string kind 1", "string kind 2",
 	} {
 		if !seen[want] {
 			t.Fatalf("fixture lacks %s; it has %v", want, seen)

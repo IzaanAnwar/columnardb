@@ -68,6 +68,12 @@ const (
 	// fractional digits. Value = float64(Base + offset) / 10^Exp, with
 	// offsets stored as in EncFOR.
 	EncDecimal uint8 = 4
+	// EncRLE: runs of equal integers (or dictionary codes). Data holds each
+	// run's value as an EncFOR offset of Width bytes; Aux holds each run's
+	// last row as a uint16, ascending, the final one the block's last row.
+	// Last rows rather than run lengths keep any row's run a binary search
+	// away, and fit a block of 65536 rows in 16 bits.
+	EncRLE uint8 = 5
 )
 
 // String column kinds.

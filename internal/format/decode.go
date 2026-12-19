@@ -19,6 +19,8 @@ func (s *Segment) AppendBlock(dst *vector.Vector, col, blk int, sel bitset.Bits)
 	if err != nil {
 		return err
 	}
+	cv, release := Expanded(cv)
+	defer release()
 	var dict *Dict
 	if s.Footer.Columns[col].StrKind == StrDict {
 		if dict, err = s.Dict(col); err != nil {
@@ -80,11 +82,15 @@ func (s *Segment) AppendBlock(dst *vector.Vector, col, blk int, sel bitset.Bits)
 }
 
 // IntReader returns a function reading row i of an integer chunk (or the
-// codes of a dictionary string chunk).
+// codes of a dictionary string chunk). On runs each read is a binary
+// search: a caller reading most rows should expand them first.
 func IntReader(cv ChunkView) func(i int) int64 {
 	base := cv.Base
-	if cv.Enc == EncConst {
+	switch cv.Enc {
+	case EncConst:
 		return func(int) int64 { return base }
+	case EncRLE:
+		return runReader(cv)
 	}
 	switch cv.Width {
 	case 1:

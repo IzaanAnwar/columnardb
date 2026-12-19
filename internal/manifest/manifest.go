@@ -23,9 +23,10 @@ const FileName = "manifest.json"
 
 // CurrentFormat is the datastore format version Save writes. Format 2
 // datastores may hold segments with version 2 footers, which releases that
-// read only format 1 cannot open; format 1 datastores are still read, and
-// become format 2 at their next commit.
-const CurrentFormat = 2
+// read only format 1 cannot open; format 3 ones may hold run-length encoded
+// chunks, which releases that read only format 2 cannot. Older datastores
+// are still read, and become format 3 at their next commit.
+const CurrentFormat = 3
 
 // oldestFormat is the oldest datastore format Load reads.
 const oldestFormat = 1

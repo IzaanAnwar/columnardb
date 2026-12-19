@@ -1,0 +1,137 @@
+package format
+
+import (
+	"encoding/binary"
+	"math"
+	"sort"
+	"sync"
+
+	"github.com/IzaanAnwar/columnardb/internal/bitset"
+)
+
+const (
+	// maxRLERows is the largest block whose run ends fit in a uint16.
+	maxRLERows = math.MaxUint16 + 1
+	// minRunRows is the average run length from which a block is stored as
+	// runs. Shorter runs would still save bytes, but every reader that
+	// cannot work on runs pays to expand them first.
+	minRunRows = 4
+)
+
+// rleWins reports whether runs of n rows at value width w are worth
+// storing instead of the n FOR offsets.
+func rleWins(n, runs int, w uint8) bool {
+	return n <= maxRLERows && runs >= 2 && runs*minRunRows <= n && runs*(int(w)+2) < n*int(w)
+}
+
+// encodeRuns writes vals as runs. A null row joins the run before it (the
+// first run, before any value), so nulls never split a run; readers mask
+// them with the validity bitmap as they do FOR offsets.
+func encodeRuns(rw *regionWriter, k *Chunk, vals []int64, valid bitset.Bits, runs int) {
+	k.Enc = EncRLE
+	w := int(k.Width)
+	ends := make([]uint16, 0, runs)
+	buf := rw.buffer(runs * w)
+	cur, started := int64(0), false
+	for i, x := range vals {
+		if !isValidAt(valid, i) {
+			continue
+		}
+		if !started {
+			cur, started = x, true
+			continue
+		}
+		if x != cur {
+			putOffset(buf, w, len(ends), uint64(cur)-uint64(k.Base))
+			ends = append(ends, uint16(i-1))
+			cur = x
+		}
+	}
+	putOffset(buf, w, len(ends), uint64(cur)-uint64(k.Base))
+	ends = append(ends, uint16(len(vals)-1))
+	k.Data = rw.region(buf)
+	endBuf := rw.buffer(2 * len(ends))
+	for i, e := range ends {
+		binary.LittleEndian.PutUint16(endBuf[2*i:], e)
+	}
+	k.Aux = rw.region(endBuf)
+}
+
+// RunEnds returns the last row of each run of an EncRLE chunk.
+func RunEnds(cv ChunkView) []uint16 { return View[uint16](cv.Aux) }
+
+// ExpandRLE returns an EncRLE chunk as the EncFOR chunk holding the same
+// offsets, written to buf when it has room. Readers that have no kernel for
+// runs work on the result unchanged.
+func ExpandRLE(cv ChunkView, buf []byte) (ChunkView, []byte) {
+	n := int(cv.Rows) * int(cv.Width)
+	if cap(buf) < n {
+		buf = make([]byte, n)
+	}
+	buf = buf[:n]
+	ends := RunEnds(cv)
+	switch cv.Width {
+	case 1:
+		expandRuns(View[uint8](cv.Data), ends, View[uint8](buf))
+	case 2:
+		expandRuns(View[uint16](cv.Data), ends, View[uint16](buf))
+	case 4:
+		expandRuns(View[uint32](cv.Data), ends, View[uint32](buf))
+	default:
+		expandRuns(View[uint64](cv.Data), ends, View[uint64](buf))
+	}
+	k := *cv.Chunk
+	k.Enc, k.Aux = EncFOR, Region{}
+	return ChunkView{Chunk: &k, Data: buf, Valid: cv.Valid}, buf
+}
+
+// expandBufs recycles the offsets Expanded writes.
+var expandBufs = sync.Pool{New: func() any { return new([]byte) }}
+
+func noRelease() {}
+
+// Expanded returns cv with its runs, if it has any, expanded to FOR
+// offsets in pooled scratch, and a function that returns the scratch. The
+// view must not be used after the release.
+func Expanded(cv ChunkView) (ChunkView, func()) {
+	if cv.Enc != EncRLE {
+		return cv, noRelease
+	}
+	buf := expandBufs.Get().(*[]byte)
+	cv, *buf = ExpandRLE(cv, *buf)
+	return cv, func() { expandBufs.Put(buf) }
+}
+
+func expandRuns[T Unsigned](vals []T, ends []uint16, dst []T) {
+	start := 0
+	for j, e := range ends {
+		run := dst[start : int(e)+1]
+		x := vals[j]
+		for i := range run {
+			run[i] = x
+		}
+		start = int(e) + 1
+	}
+}
+
+// runReader reads row i of an EncRLE chunk by binary search over its runs.
+// It keeps no cursor, so like the other readers it may be shared.
+func runReader(cv ChunkView) func(i int) int64 {
+	ends := RunEnds(cv)
+	at := func(i int) int { return sort.Search(len(ends), func(j int) bool { return int(ends[j]) >= i }) }
+	base := cv.Base
+	switch cv.Width {
+	case 1:
+		d := View[uint8](cv.Data)
+		return func(i int) int64 { return base + int64(d[at(i)]) }
+	case 2:
+		d := View[uint16](cv.Data)
+		return func(i int) int64 { return base + int64(d[at(i)]) }
+	case 4:
+		d := View[uint32](cv.Data)
+		return func(i int) int64 { return base + int64(d[at(i)]) }
+	default:
+		d := View[uint64](cv.Data)
+		return func(i int) int64 { return int64(uint64(base) + d[at(i)]) }
+	}
+}

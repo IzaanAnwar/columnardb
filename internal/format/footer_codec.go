@@ -84,7 +84,7 @@ func encodeFooterVersion(f *Footer, v uint32) []byte {
 // chunkParams writes the parameters k's encoding needs, after their length.
 func (e *enc) chunkParams(k *Chunk) {
 	switch k.Enc {
-	case EncFOR:
+	case EncFOR, EncRLE:
 		e.uv(1)
 		e.u8(k.Width)
 	case EncDecimal:
@@ -318,7 +318,7 @@ func (d *dec) chunkParams(k *Chunk) {
 		if len(p) == 0 {
 			return
 		}
-	case EncFOR:
+	case EncFOR, EncRLE:
 		if len(p) == 1 {
 			k.Width = p[0]
 			return
