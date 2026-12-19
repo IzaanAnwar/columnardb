@@ -1,4 +1,4 @@
-package columnardb
+package sql
 
 import (
 	"fmt"
@@ -8,112 +8,80 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
 
-// sqlProjection reorders an aggregate result to the SELECT list's order:
-// the engine returns group columns first, then aggregates. It works by
-// position, since outputs may share a name.
-type sqlProjection struct {
-	cols []int
-}
-
-func (pr sqlProjection) apply(res *Result) *Result {
-	if pr.cols == nil {
-		return res
-	}
-	out := &Result{}
-	for _, i := range pr.cols {
-		out.Columns = append(out.Columns, res.Columns[i])
-		out.vecs = append(out.vecs, res.vecs[i])
-	}
-	return out
-}
-
 var sqlAggs = map[string]plan.AggFunc{"SUM": plan.AggSum, "AVG": plan.AggAvg, "MIN": plan.AggMin, "MAX": plan.AggMax, "COUNT": plan.AggCount}
 
-func (db *DB) parseSelect(text string) (*Query, sqlProjection, error) {
+// Parse parses a single-table SELECT.
+func Parse(text string) (plan.Query, error) {
 	toks, err := lexSQL(text)
 	if err != nil {
-		return nil, sqlProjection{}, fmt.Errorf("columnardb: sql: %w", err)
+		return plan.Query{}, fmt.Errorf("sql: %w", err)
 	}
 	p := &sqlParser{toks: toks}
-	q, proj, err := p.selectStatement(db.Query())
-	if err != nil {
-		return nil, sqlProjection{}, fmt.Errorf("columnardb: %w", err)
-	}
-	return q, proj, nil
+	return p.selectStatement()
 }
 
-func (p *sqlParser) selectStatement(q *Query) (*Query, sqlProjection, error) {
-	var proj sqlProjection
+func (p *sqlParser) selectStatement() (plan.Query, error) {
+	q := plan.Query{Limit: -1}
 	if err := p.expectKeyword("SELECT"); err != nil {
-		return nil, proj, err
+		return q, err
 	}
 	cols, aggs, items, err := p.selectList()
 	if err != nil {
-		return nil, proj, err
+		return q, err
 	}
 	if err := p.expectKeyword("FROM"); err != nil {
-		return nil, proj, err
+		return q, err
 	}
 	if _, err := p.ident(); err != nil {
-		return nil, proj, p.errorf("expected a table name")
+		return q, p.errorf("expected a table name")
 	}
 	if p.acceptKeyword("WHERE") {
-		e, err := p.expr()
-		if err != nil {
-			return nil, proj, err
+		if q.Filter, err = p.expr(); err != nil {
+			return q, err
 		}
-		q = q.Where(e)
 	}
-	var groupBy []string
 	if p.acceptKeyword("GROUP") {
-		if groupBy, err = p.byList(); err != nil {
-			return nil, proj, err
+		if q.GroupBy, err = p.byList(); err != nil {
+			return q, err
 		}
 	}
-	if len(aggs) > 0 || len(groupBy) > 0 {
-		q = q.GroupBy(groupBy...)
-		q.spec.Aggs = aggs
+	if len(aggs) > 0 || len(q.GroupBy) > 0 {
+		q.Aggs = aggs
 		for _, it := range items {
-			i := len(groupBy) + it.Agg
+			i := len(q.GroupBy) + it.Agg
 			if it.Agg < 0 {
-				if i = slices.Index(groupBy, it.Column); i < 0 {
-					return nil, proj, fmt.Errorf("sql: %q is neither grouped nor aggregated", it.Column)
+				if i = slices.Index(q.GroupBy, it.Column); i < 0 {
+					return q, fmt.Errorf("sql: %q is neither grouped nor aggregated", it.Column)
 				}
 			}
-			proj.cols = append(proj.cols, i)
+			q.Output = append(q.Output, i)
 		}
-	} else if cols != nil {
-		q = q.Select(cols...)
+	} else {
+		q.Columns = cols
 	}
-	var orders []plan.OrderTarget
-	if q, orders, err = p.tail(q); err != nil {
-		return nil, proj, err
+	orders, err := p.tail(&q)
+	if err != nil {
+		return q, err
 	}
-	if len(orders) > 0 {
-		var at []int
-		by := make([]Order, len(orders))
-		for i, o := range orders {
-			by[i] = Order{Column: o.Name, IsDesc: o.Desc}
-			if proj.cols == nil {
-				if o.IsAgg {
-					return nil, proj, plan.AggNotSelected(o)
-				}
-				continue
+	for _, o := range orders {
+		q.Order = append(q.Order, plan.Order{Column: o.Name, IsDesc: o.Desc})
+		if q.Output == nil {
+			if o.IsAgg {
+				return q, plan.AggNotSelected(o)
 			}
-			c, err := plan.ResolveOrder(o, items, proj.cols, aggs, groupBy)
-			if err != nil {
-				return nil, proj, err
-			}
-			at = append(at, c)
+			continue
 		}
-		q = q.OrderBy(by...)
-		q.spec.OrderAt = at
+		c, err := plan.ResolveOrder(o, items, q.Output, aggs, q.GroupBy)
+		if err != nil {
+			return q, err
+		}
+		q.OrderAt = append(q.OrderAt, c)
 	}
 	p.acceptSymbol(";")
 	if p.peek().kind != tokEOF {
-		return nil, proj, p.errorf("unexpected %q", p.peek().text)
+		return q, p.errorf("unexpected %q", p.peek().text)
 	}
-	return q, proj, nil
+	return q, nil
 }
 
 func (p *sqlParser) selectList() (cols []string, aggs []plan.Agg, items []plan.SelectItem, err error) {
@@ -187,16 +155,16 @@ func (p *sqlParser) byList() ([]string, error) {
 	}
 }
 
-func (p *sqlParser) tail(q *Query) (*Query, []plan.OrderTarget, error) {
+func (p *sqlParser) tail(q *plan.Query) ([]plan.OrderTarget, error) {
 	var orders []plan.OrderTarget
 	if p.acceptKeyword("ORDER") {
 		if err := p.expectKeyword("BY"); err != nil {
-			return nil, nil, err
+			return nil, err
 		}
 		for {
 			o, err := p.orderTarget()
 			if err != nil {
-				return nil, nil, err
+				return nil, err
 			}
 			if p.acceptKeyword("DESC") {
 				o.Desc = true
@@ -212,18 +180,18 @@ func (p *sqlParser) tail(q *Query) (*Query, []plan.OrderTarget, error) {
 	if p.acceptKeyword("LIMIT") {
 		n, err := p.count()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		q = q.Limit(n)
+		q.Limit = n
 	}
 	if p.acceptKeyword("OFFSET") {
 		n, err := p.count()
 		if err != nil {
-			return nil, nil, err
+			return nil, err
 		}
-		q = q.Offset(n)
+		q.Offset = n
 	}
-	return q, orders, nil
+	return orders, nil
 }
 
 // orderTarget accepts a column, an alias, or an aggregate written out in

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/IzaanAnwar/columnardb/internal/plan"
+	"github.com/IzaanAnwar/columnardb/internal/sql"
 )
 
 // Query describes a read: filter, then either project rows or aggregate
@@ -38,6 +39,36 @@ func (q *Query) clone() *Query {
 	c.spec.Aggs = append([]plan.Agg(nil), q.spec.Aggs...)
 	c.spec.Order = append([]plan.Order(nil), q.spec.Order...)
 	return &c
+}
+
+// SQL runs a single-table SELECT:
+//
+//	SELECT * | col, ... | agg(col) [AS name], ...
+//	FROM anything
+//	[WHERE filter] [GROUP BY col, ...] [ORDER BY col [ASC|DESC], ...]
+//	[LIMIT n] [OFFSET m]
+//
+// Filters support =, !=, <>, <, <=, >, >=, [NOT] BETWEEN, [NOT] IN,
+// IS [NOT] NULL, [NOT] LIKE with a pattern of the form 'abc', 'abc%' or
+// '%abc%', and AND, OR, NOT and parentheses. Aggregates are COUNT(*),
+// COUNT, SUM, AVG, MIN and MAX. There are no joins or expressions: this is
+// a front end for the query builder, not a general SQL engine.
+func (db *DB) SQL(ctx context.Context, query string) (*Result, error) {
+	spec, err := sql.Parse(query)
+	if err != nil {
+		return nil, fmt.Errorf("columnardb: %w", err)
+	}
+	return (&Query{db: db, spec: spec}).Run(ctx)
+}
+
+// ParseFilter parses a WHERE clause on its own, such as "age > 30 AND
+// city = 'oslo'".
+func ParseFilter(text string) (Expr, error) {
+	e, err := sql.ParseFilter(text)
+	if err != nil {
+		return nil, fmt.Errorf("columnardb: %w", err)
+	}
+	return e, nil
 }
 
 // Where adds filters; several filters, in one call or many, are ANDed.

@@ -36,7 +36,24 @@ func (q *Query) runAggregate(ctx context.Context, sc *scan) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return q.orderResult(res)
+	if res, err = q.orderResult(res); err != nil {
+		return nil, err
+	}
+	return pickColumns(res, q.spec.Output), nil
+}
+
+// pickColumns returns the result's columns at positions cols, or all of
+// them when cols is nil.
+func pickColumns(res *Result, cols []int) *Result {
+	if cols == nil {
+		return res
+	}
+	out := &Result{}
+	for _, i := range cols {
+		out.Columns = append(out.Columns, res.Columns[i])
+		out.vecs = append(out.vecs, res.vecs[i])
+	}
+	return out
 }
 
 func runGlobalAggregate(ctx context.Context, sc *scan, aggs []boundAgg) (*Result, error) {

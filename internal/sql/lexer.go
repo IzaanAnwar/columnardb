@@ -1,4 +1,4 @@
-package columnardb
+package sql
 
 import (
 	"fmt"

@@ -1,42 +1,18 @@
-package columnardb
+package sql
 
 import (
-	"context"
 	"fmt"
 	"strconv"
 	"strings"
+
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
 
-// SQL runs a single-table SELECT:
-//
-//	SELECT * | col, ... | agg(col) [AS name], ...
-//	FROM anything
-//	[WHERE filter] [GROUP BY col, ...] [ORDER BY col [ASC|DESC], ...]
-//	[LIMIT n] [OFFSET m]
-//
-// Filters support =, !=, <>, <, <=, >, >=, [NOT] BETWEEN, [NOT] IN,
-// IS [NOT] NULL, [NOT] LIKE with a pattern of the form 'abc', 'abc%' or
-// '%abc%', and AND, OR, NOT and parentheses. Aggregates are COUNT(*),
-// COUNT, SUM, AVG, MIN and MAX. There are no joins or expressions: this is
-// a front end for the query builder, not a general SQL engine.
-func (db *DB) SQL(ctx context.Context, query string) (*Result, error) {
-	q, proj, err := db.parseSelect(query)
-	if err != nil {
-		return nil, err
-	}
-	res, err := q.Run(ctx)
-	if err != nil {
-		return nil, err
-	}
-	return proj.apply(res), nil
-}
-
-// ParseFilter parses a WHERE clause on its own, such as "age > 30 AND
-// city = 'oslo'".
-func ParseFilter(text string) (Expr, error) {
+// ParseFilter parses a WHERE clause on its own.
+func ParseFilter(text string) (plan.Expr, error) {
 	toks, err := lexSQL(text)
 	if err != nil {
-		return nil, fmt.Errorf("columnardb: %w", err)
+		return nil, err
 	}
 	p := &sqlParser{toks: toks}
 	e, err := p.expr()
@@ -44,7 +20,7 @@ func ParseFilter(text string) (Expr, error) {
 		err = p.errorf("unexpected %q", p.peek().text)
 	}
 	if err != nil {
-		return nil, fmt.Errorf("columnardb: %w", err)
+		return nil, err
 	}
 	return e, nil
 }
@@ -125,8 +101,8 @@ func (p *sqlParser) ident() (string, error) {
 	return t.text, nil
 }
 
-func (p *sqlParser) expr() (Expr, error) {
-	terms := []Expr{}
+func (p *sqlParser) expr() (plan.Expr, error) {
+	terms := []plan.Expr{}
 	for {
 		e, err := p.andExpr()
 		if err != nil {
@@ -140,11 +116,11 @@ func (p *sqlParser) expr() (Expr, error) {
 	if len(terms) == 1 {
 		return terms[0], nil
 	}
-	return Or(terms...), nil
+	return plan.Or(terms...), nil
 }
 
-func (p *sqlParser) andExpr() (Expr, error) {
-	terms := []Expr{}
+func (p *sqlParser) andExpr() (plan.Expr, error) {
+	terms := []plan.Expr{}
 	for {
 		e, err := p.notExpr()
 		if err != nil {
@@ -158,16 +134,16 @@ func (p *sqlParser) andExpr() (Expr, error) {
 	if len(terms) == 1 {
 		return terms[0], nil
 	}
-	return And(terms...), nil
+	return plan.And(terms...), nil
 }
 
-func (p *sqlParser) notExpr() (Expr, error) {
+func (p *sqlParser) notExpr() (plan.Expr, error) {
 	if p.acceptKeyword("NOT") {
 		e, err := p.notExpr()
 		if err != nil {
 			return nil, err
 		}
-		return Not(e), nil
+		return plan.Not(e), nil
 	}
 	if p.acceptSymbol("(") {
 		e, err := p.expr()
@@ -179,7 +155,7 @@ func (p *sqlParser) notExpr() (Expr, error) {
 	return p.predicate()
 }
 
-func (p *sqlParser) predicate() (Expr, error) {
+func (p *sqlParser) predicate() (plan.Expr, error) {
 	col, err := p.ident()
 	if err != nil {
 		return nil, err
@@ -190,15 +166,15 @@ func (p *sqlParser) predicate() (Expr, error) {
 			return nil, err
 		}
 		if isNot {
-			return NotNull(col), nil
+			return plan.NotNull(col), nil
 		}
-		return IsNull(col), nil
+		return plan.IsNull(col), nil
 	}
 	isNot := p.acceptKeyword("NOT")
 	e, err := p.keywordPredicate(col)
 	if err != nil || e != nil {
 		if isNot && e != nil {
-			e = Not(e)
+			e = plan.Not(e)
 		}
 		return e, err
 	}
@@ -208,7 +184,7 @@ func (p *sqlParser) predicate() (Expr, error) {
 	return p.comparison(col)
 }
 
-func (p *sqlParser) keywordPredicate(col string) (Expr, error) {
+func (p *sqlParser) keywordPredicate(col string) (plan.Expr, error) {
 	switch {
 	case p.acceptKeyword("BETWEEN"):
 		lo, err := p.literal()
@@ -222,7 +198,7 @@ func (p *sqlParser) keywordPredicate(col string) (Expr, error) {
 		if err != nil {
 			return nil, err
 		}
-		return Between(col, lo, hi), nil
+		return plan.Between(col, lo, hi), nil
 	case p.acceptKeyword("IN"):
 		if err := p.expectSymbol("("); err != nil {
 			return nil, err
@@ -238,7 +214,7 @@ func (p *sqlParser) keywordPredicate(col string) (Expr, error) {
 				break
 			}
 		}
-		return In(col, vals...), p.expectSymbol(")")
+		return plan.In(col, vals...), p.expectSymbol(")")
 	case p.acceptKeyword("LIKE"):
 		t := p.next()
 		if t.kind != tokString {
@@ -250,7 +226,7 @@ func (p *sqlParser) keywordPredicate(col string) (Expr, error) {
 }
 
 // likeExpr supports the patterns that map onto the engine's fast paths.
-func likeExpr(col, pattern string) (Expr, error) {
+func likeExpr(col, pattern string) (plan.Expr, error) {
 	inner := strings.Trim(pattern, "%")
 	if strings.ContainsAny(inner, "%_") {
 		return nil, fmt.Errorf("sql: LIKE supports 'abc', 'abc%%' and '%%abc%%' patterns only, got %q", pattern)
@@ -258,20 +234,20 @@ func likeExpr(col, pattern string) (Expr, error) {
 	starts, ends := strings.HasPrefix(pattern, "%"), strings.HasSuffix(pattern, "%") && len(pattern) > 1
 	switch {
 	case starts && ends:
-		return Contains(col, inner), nil
+		return plan.Contains(col, inner), nil
 	case ends:
-		return HasPrefix(col, inner), nil
+		return plan.HasPrefix(col, inner), nil
 	case starts:
 		return nil, fmt.Errorf("sql: LIKE '%%abc' (suffix) is not supported; use '%%abc%%'")
 	}
-	return Eq(col, inner), nil
+	return plan.Eq(col, inner), nil
 }
 
-var comparisons = map[string]func(string, any) Expr{
-	"=": Eq, "!=": Ne, "<>": Ne, "<": Lt, "<=": Le, ">": Gt, ">=": Ge,
+var comparisons = map[string]func(string, any) plan.Expr{
+	"=": plan.Eq, "!=": plan.Ne, "<>": plan.Ne, "<": plan.Lt, "<=": plan.Le, ">": plan.Gt, ">=": plan.Ge,
 }
 
-func (p *sqlParser) comparison(col string) (Expr, error) {
+func (p *sqlParser) comparison(col string) (plan.Expr, error) {
 	t := p.peek()
 	build, ok := comparisons[t.text]
 	if t.kind != tokSymbol || !ok {
