@@ -165,7 +165,16 @@ func writeCSV(w io.Writer, res *columnardb.Result) error {
 	return cw.Error()
 }
 
+// writeJSONL writes a JSON object per row. An object cannot hold a key
+// twice, so outputs sharing a name are refused rather than one dropped.
 func writeJSONL(w io.Writer, res *columnardb.Result) error {
+	seen := make(map[string]bool, len(res.Columns))
+	for _, c := range res.Columns {
+		if seen[c.Name] {
+			return fmt.Errorf("output column %q appears twice; give one an alias with AS", c.Name)
+		}
+		seen[c.Name] = true
+	}
 	enc := json.NewEncoder(w)
 	for r := 0; r < res.Len(); r++ {
 		if err := enc.Encode(res.Map(r)); err != nil {
