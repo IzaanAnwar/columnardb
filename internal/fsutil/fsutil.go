@@ -32,52 +32,38 @@ var (
 // remove on the strength of those entries.
 func SyncDir(dir string) (synced bool, err error) { return syncDir(dir, Full) }
 
-// MkdirAll is os.MkdirAll that syncs the parent of each directory it
-// creates, so the new directories survive a crash. If a step fails, it
-// removes the directories it created, deepest first, so that a retry
-// creates and syncs them again.
-func MkdirAll(dir string, perm os.FileMode) (err error) {
-	var missing []string
-	for d := filepath.Clean(dir); ; {
-		info, err := os.Stat(d)
+// SyncAncestors syncs every directory above dir, up to the file system
+// root, so that the entries leading to dir survive a crash whichever of
+// them a caller created, now or in an earlier attempt that failed. It
+// follows symbolic links to the directories that hold the real entries. A
+// directory it may not open for reading, such as an execute-only parent,
+// cannot be synced and is skipped, like one whose file system cannot sync
+// directories; any other error is returned. It is meant for the
+// directories a datastore is created in, which it does not own.
+func SyncAncestors(dir string) error {
+	real, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return fmt.Errorf("resolve %s: %w", dir, err)
+	}
+	if real, err = filepath.Abs(real); err != nil {
+		return fmt.Errorf("resolve %s: %w", dir, err)
+	}
+	for d := filepath.Dir(real); ; d = filepath.Dir(d) {
+		f, err := os.Open(d)
+		if err != nil && !errors.Is(err, os.ErrPermission) {
+			return fmt.Errorf("open dir for sync: %w", err)
+		}
 		if err == nil {
-			if !info.IsDir() {
-				return fmt.Errorf("mkdir %s: not a directory", d)
-			}
-			break
-		}
-		if !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		missing = append(missing, d)
-		parent := filepath.Dir(d)
-		if parent == d {
-			break
-		}
-		d = parent
-	}
-	var created []string
-	defer func() {
-		if err != nil {
-			for i := len(created) - 1; i >= 0; i-- {
-				err = errors.Join(err, os.Remove(created[i]))
+			_, err = syncOpenDir(f, Full)
+			_ = f.Close()
+			if err != nil {
+				return err
 			}
 		}
-	}()
-	for i := len(missing) - 1; i >= 0; i-- {
-		d := missing[i]
-		if err := os.Mkdir(d, perm); err != nil {
-			if errors.Is(err, os.ErrExist) {
-				continue
-			}
-			return err
-		}
-		created = append(created, d)
-		if _, err := SyncDir(filepath.Dir(d)); err != nil {
-			return err
+		if filepath.Dir(d) == d {
+			return nil
 		}
 	}
-	return nil
 }
 
 // OrderDir puts a barrier after the entries created, renamed or removed in
@@ -99,6 +85,10 @@ func syncDir(dir string, sync func(*os.File) error) (bool, error) {
 		return false, fmt.Errorf("open dir for sync: %w", err)
 	}
 	defer d.Close()
+	return syncOpenDir(d, sync)
+}
+
+func syncOpenDir(d *os.File, sync func(*os.File) error) (bool, error) {
 	if err := sync(d); err != nil {
 		if !isUnsupported(err) {
 			return false, fmt.Errorf("sync dir: %w", err)

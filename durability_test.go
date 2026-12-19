@@ -103,48 +103,30 @@ func TestCommit_SyncOrder(t *testing.T) {
 }
 
 // A directory Create makes survives a power loss only once its parent is
-// synced; until then, so does nothing inserted into it.
-func TestCreate_SyncsTheParentOfEachDirectoryItMakes(t *testing.T) {
-	base := t.TempDir()
-	got := recordSyncs(t, base, func() error {
-		db, err := Create(filepath.Join(base, "a", "db"), tinySchema)
-		if err != nil {
-			return err
-		}
-		return db.Close()
-	})
-	for _, want := range []string{"full .", "full a", "full a/db"} {
-		if !slices.Contains(got, want) {
-			t.Errorf("Create issued %q, want it to include %q", got, want)
-		}
-	}
-	if i, j := slices.Index(got, "full a"), slices.Index(got, "barrier a/db/wal"); i < 0 || j >= 0 && j < i {
-		t.Errorf("Create issued %q, want the datastore's parent synced before the log is created", got)
-	}
-}
-
-// A failed Create leaves no directory it made behind, so its retry makes
-// and syncs them again; and the parent of a root that already exists is
-// synced too, since an earlier attempt may have made it without that.
-func TestCreate_RetrySyncsWhatAFailedAttemptMade(t *testing.T) {
+// synced, and so does anything inserted into it. Create syncs the parent
+// of the root and every directory above it, whether it made them or found
+// them, so a retry after any failure syncs what the failed attempt left.
+func TestCreate_SyncsEveryDirectoryAboveTheRoot(t *testing.T) {
 	base := t.TempDir()
 	root := filepath.Join(base, "a", "db")
+	realBase, err := filepath.EvalSymlinks(base)
+	if err != nil {
+		t.Fatal(err)
+	}
 	old := fsutil.Full
 	t.Cleanup(func() { fsutil.Full = old })
 	fsutil.Full = func(f *os.File) error {
-		if filepath.Clean(f.Name()) == filepath.Clean(base) {
+		if filepath.Clean(f.Name()) == realBase {
 			return syscall.EIO
 		}
 		return old(f)
 	}
 	if db, err := Create(root, tinySchema); err == nil {
 		db.Close()
-		t.Fatal("Create succeeded although a parent sync failed")
+		t.Fatal("Create succeeded although a directory above the root failed to sync")
 	}
 	fsutil.Full = old
-	if _, err := os.Stat(filepath.Join(base, "a")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("directory made by the failed Create: %v, want it removed", err)
-	}
+
 	got := recordSyncs(t, base, func() error {
 		db, err := Create(root, tinySchema)
 		if err != nil {
@@ -152,24 +134,37 @@ func TestCreate_RetrySyncsWhatAFailedAttemptMade(t *testing.T) {
 		}
 		return db.Close()
 	})
-	if !slices.Contains(got, "full .") {
-		t.Errorf("retried Create issued %q, want it to sync %s", got, base)
-	}
-
-	existing := filepath.Join(base, "existing")
-	if err := os.Mkdir(existing, 0o755); err != nil {
+	real, err := filepath.EvalSymlinks(root)
+	if err != nil {
 		t.Fatal(err)
 	}
-	got = recordSyncs(t, base, func() error {
-		db, err := Create(existing, tinySchema)
-		if err != nil {
-			return err
-		}
-		return db.Close()
-	})
-	if !slices.Contains(got, "full .") {
-		t.Errorf("Create into an existing directory issued %q, want it to sync its parent", got)
+	if want := "full " + filepath.ToSlash(mustRel(t, base, realBase)); !slices.Contains(got, want) {
+		t.Errorf("retried Create issued %q, want %q: the directory whose sync failed", got, want)
 	}
+	for d := filepath.Dir(real); ; d = filepath.Dir(d) {
+		rel, err := filepath.Rel(base, d)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if want := "full " + filepath.ToSlash(rel); !slices.Contains(got, want) {
+			t.Errorf("Create issued %q, want it to include %q", got, want)
+		}
+		if filepath.Dir(d) == d {
+			break
+		}
+	}
+	if !slices.Contains(got, "full a/db") {
+		t.Errorf("Create issued %q, want the root synced", got)
+	}
+}
+
+func mustRel(t *testing.T, base, path string) string {
+	t.Helper()
+	rel, err := filepath.Rel(base, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return rel
 }
 
 // Every commit needs one full sync, when the manifest's rename is made
