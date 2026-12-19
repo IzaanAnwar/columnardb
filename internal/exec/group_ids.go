@@ -126,8 +126,12 @@ func (w *groupWorker) findGroups(n int, gids []uint32) {
 }
 
 // findSingle serves one-column keys: the key word itself is the hash
-// table key, and nulls go to a group of their own.
+// table key, and nulls go to a group of their own. A string's word is its
+// interned id, which is dense, so strGroups maps it without hashing.
 func (w *groupWorker) findSingle(words, masks []uint64, gids []uint32) {
+	if w.strKeys {
+		w.strGroups = extend(w.strGroups, len(w.strs.hashes)-len(w.strGroups), 0)
+	}
 	for i, word := range words {
 		if masks[i] != 0 {
 			if w.nullGroup == 0 {
@@ -135,6 +139,16 @@ func (w *groupWorker) findSingle(words, masks []uint64, gids []uint32) {
 				w.nullGroup = uint32(w.groups)
 			}
 			gids[i] = w.nullGroup - 1
+			continue
+		}
+		if w.strKeys {
+			g := w.strGroups[word]
+			if g == 0 {
+				w.addGroup(word, 0)
+				g = uint32(w.groups)
+				w.strGroups[word] = g
+			}
+			gids[i] = g - 1
 			continue
 		}
 		id, added := w.single.getOrAdd(word, uint32(w.groups))

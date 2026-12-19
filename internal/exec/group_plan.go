@@ -32,35 +32,49 @@ func (l packedLimits) direct(b uint, bytesPerGroup int) bool {
 	return bytesPerGroup<<b+(1<<b)/8 <= l.perWorker
 }
 
-// maxCodeArray bounds the dictionaries whose codes are translated through
-// an array; a larger one costs more than the few codes a selective query
-// meets, so its codes are interned as met.
-const maxCodeArray = 1 << denseKeyBits
-
-// segmentShare is what is left of a worker's share in a segment. The
-// dictionary code arrays are charged first, at the size of their
+// segmentShare is what a worker may spend on the arrays of a segment:
+// what is left of its share, in bytes, and the most entries one array may
+// have. The dictionary code arrays are charged first, at the size of their
 // dictionaries, and the packed key array gets the rest.
-type segmentShare int
+type segmentShare struct {
+	bytes   int
+	entries int
+}
+
+// newSegmentShare starts a worker's share of bytes in a segment of rows
+// rows scanned by workers workers. Its arrays are cleared on every segment
+// it enters, so their entries are bounded by the rows it can expect to
+// scan there, at segmentEntriesPerRow a row; 1<<denseKeyBits entries are
+// always allowed, as clearing so few costs little.
+func newSegmentShare(bytes int, rows uint64, workers int) segmentShare {
+	perWorker := rows * segmentEntriesPerRow / uint64(max(1, workers))
+	return segmentShare{bytes: bytes, entries: int(max(1<<denseKeyBits, min(perWorker, 1<<31)))}
+}
+
+// segmentEntriesPerRow is how many array entries a worker may clear per
+// row it scans: 32 bytes, about a nanosecond, less than finding a row's
+// group costs, so that clearing never dominates a scan.
+const segmentEntriesPerRow = 8
 
 // takeCodes reports whether a code array for a dictionary of n entries
 // fits, and charges it if so.
 func (s *segmentShare) takeCodes(n int) bool {
-	return n <= maxCodeArray && s.take(4*n)
+	return n <= s.entries && s.take(4*n)
 }
 
 // take reports whether n bytes fit, and charges them if so.
 func (s *segmentShare) take(n int) bool {
-	if n > int(*s) {
+	if n > s.bytes {
 		return false
 	}
-	*s -= segmentShare(n)
+	s.bytes -= n
 	return true
 }
 
 // bits returns the widest per-segment layout the rest allows.
 func (s segmentShare) bits() (uint, bool) {
-	b, ok := widestFitting(int(s), 4)
-	return min(denseKeyBits, b), ok
+	b, ok := widestFitting(s.bytes, 4)
+	return min(uint(bits.Len(uint(s.entries)))-1, b), ok
 }
 
 // widestFitting returns the most bits b with bytesPerKey<<b <= budget,

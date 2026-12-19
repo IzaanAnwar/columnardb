@@ -39,9 +39,15 @@ type keyColumn struct {
 	bit      uint64
 	idx      int
 	dict     *format.Dict
+	// dictID is dict's index in the worker's interner, and tableDict the
+	// dictionary a computed key's codes were last interned from, at
+	// tableDictID.
+	dictID      uint32
+	tableDict   *format.Dict
+	tableDictID uint32
 	// codeIDs maps the segment's dictionary codes to interned id + 1,
-	// filled as codes are met. Without room in the share, codes are
-	// interned row by row instead.
+	// filled as codes are met. Without room in the share, or when a packed
+	// key array maps the codes to groups, codes are interned as met.
 	codeIDs []uint32
 	floats  []float64
 }
@@ -54,8 +60,10 @@ func newKeyColumns(keys []groupKey) []keyColumn {
 	return out
 }
 
-func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare) error {
-	k.dict, k.codeIDs = nil, k.codeIDs[:0]
+// enterSegment readies k for seg's blocks, with a code array for its
+// dictionary when codes is set and share has room.
+func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare, strs *strInterner, codes bool) error {
+	k.dict, k.tableDict, k.codeIDs = nil, nil, k.codeIDs[:0]
 	if k.expr != nil {
 		k.exprCols = resize(k.exprCols, len(k.expr.cols))
 		for i, c := range k.expr.cols {
@@ -67,7 +75,7 @@ func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare) error
 		// A computed string's code array saves evaluating it per row as
 		// well as interning, which pays for a dictionary of any size.
 		if c := k.expr.codeInput(); c >= 0 && k.exprCols[c] >= 0 {
-			if col := &seg.Footer.Columns[k.exprCols[c]]; col.StrKind == format.StrDict && share.take(4*int(col.DictLen)) {
+			if col := &seg.Footer.Columns[k.exprCols[c]]; codes && col.StrKind == format.StrDict && share.take(4*int(col.DictLen)) {
 				k.useCodeIDs(int(col.DictLen))
 			}
 		}
@@ -81,8 +89,8 @@ func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare) error
 	if err != nil {
 		return err
 	}
-	k.dict = dict
-	if n := dict.Len(); share.takeCodes(n) {
+	k.dict, k.dictID = dict, strs.addDict(dict)
+	if n := dict.Len(); codes && share.takeCodes(n) {
 		k.useCodeIDs(n)
 	}
 	return nil
@@ -166,12 +174,12 @@ func (k *keyColumn) internStrings(cv format.ChunkView, rows []int32, words, vali
 		}
 		code := base + words[i]
 		if len(k.codeIDs) == 0 {
-			words[i] = uint64(strs.intern(k.dict.Bytes(int(code))))
+			words[i] = uint64(strs.internCode(k.dictID, int(code)))
 			continue
 		}
 		id := k.codeIDs[code]
 		if id == 0 {
-			id = strs.intern(k.dict.Bytes(int(code))) + 1
+			id = strs.internCode(k.dictID, int(code)) + 1
 			k.codeIDs[code] = id
 		}
 		words[i] = uint64(id - 1)
@@ -251,20 +259,32 @@ func (k *keyColumn) internComputed(v batchValues, valid bitset.Bits, words []uin
 		}
 		return
 	}
+	if d := v.table.dict; d != nil && d != k.tableDict {
+		k.tableDict, k.tableDictID = d, strs.addDict(d)
+	}
 	for i, code := range v.ints {
 		switch {
 		case valid != nil && !valid.Get(i):
 		case len(k.codeIDs) == 0:
-			words[i] = uint64(strs.intern(v.table.bytes(code)))
+			words[i] = uint64(k.internTableCode(v.table, code, strs))
 		default:
 			id := k.codeIDs[code]
 			if id == 0 {
-				id = strs.intern(v.table.bytes(code)) + 1
+				id = k.internTableCode(v.table, code, strs) + 1
 				k.codeIDs[code] = id
 			}
 			words[i] = uint64(id - 1)
 		}
 	}
+}
+
+// internTableCode interns code of table, by reference when the table is
+// a dictionary's: a rewritten string lives in scratch and is copied.
+func (k *keyColumn) internTableCode(t *codeTable, code int64, strs *strInterner) uint32 {
+	if t.dict != nil {
+		return strs.internCode(k.tableDictID, int(code))
+	}
+	return strs.intern(t.bytes(code))
 }
 
 // release returns a computed key's scratch to the pool.

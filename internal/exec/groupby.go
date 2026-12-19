@@ -48,10 +48,12 @@ type groupWorker struct {
 	wide      *wideTable
 	inline    inlineKeys
 	strKeys   bool // some key column holds strings
+	strGroups []uint32
 	states    *groupStates
 
 	global     *keyLayout
 	share      int
+	workers    int
 	direct     bool
 	present    bitset.Bits
 	packedKeys []uint32
@@ -91,6 +93,8 @@ type groupBuffers struct {
 	arena      []uint64
 	slab       []uint64
 	packedKeys []uint32
+	strGroups  []uint32
+	codeIDs    [][]uint32
 	present    []uint64
 	entries    []groupEntry
 	buckets    []groupEntry
@@ -103,7 +107,7 @@ const maxRetainedBytes = 4 << 20
 
 func newGroupWorker(keys []groupKey, states *groupStates, plan *groupPlan) *groupWorker {
 	w := &groupWorker{keys: newKeyColumns(keys), maskWords: (len(keys) + 63) >> 6}
-	w.global, w.direct, w.share = plan.global, plan.direct, plan.share
+	w.global, w.direct, w.share, w.workers = plan.global, plan.direct, plan.share, plan.workers
 	w.width = len(keys) + w.maskWords
 	w.states = states
 	b := groupBufferPool.Get().(*groupBuffers)
@@ -123,9 +127,15 @@ func newGroupWorker(keys []groupKey, states *groupStates, plan *groupPlan) *grou
 		w.strKeys = w.strKeys || k.Type == schema.TypeString
 	}
 	w.strs = b.strs.reuse()
-	w.arena, w.packedKeys = b.arena[:0], b.packedKeys[:0]
+	w.arena, w.packedKeys, w.strGroups = b.arena[:0], b.packedKeys[:0], b.strGroups[:0]
 	states.slab = b.slab[:0]
 	b.words = resize(b.words, len(keys))
+	if n := len(keys) - len(b.codeIDs); n > 0 {
+		b.codeIDs = append(b.codeIDs, make([][]uint32, n)...)
+	}
+	for i := range w.keys {
+		w.keys[i].codeIDs = b.codeIDs[i][:0]
+	}
 	b.key = resize(b.key, w.width)
 	return w
 }
@@ -152,8 +162,10 @@ func (w *groupWorker) release() {
 	if w.present != nil {
 		b.present = w.present
 	}
-	b.slab, b.arena, b.packedKeys, b.strs = w.states.slab, w.arena, w.packedKeys, w.strs
+	w.strs.forgetDicts()
+	b.slab, b.arena, b.packedKeys, b.strGroups, b.strs = w.states.slab, w.arena, w.packedKeys, w.strGroups, w.strs
 	for i := range w.keys {
+		b.codeIDs[i] = w.keys[i].codeIDs
 		w.keys[i].release()
 	}
 	w.argScratch.release()
@@ -191,6 +203,10 @@ func (b *groupBuffers) retain(fits func(bytes int) bool) {
 	trimSlice(fits, &b.part.slots)
 	trimSlice(fits, &b.part.slab)
 	trimSlice(fits, &b.packedKeys)
+	trimSlice(fits, &b.strGroups)
+	for i := range b.codeIDs {
+		trimSlice(fits, &b.codeIDs[i])
+	}
 	trimSlice(fits, &b.present)
 	if !fits(b.strs.size()) {
 		b.strs = strInterner{}
@@ -324,9 +340,15 @@ const groupBatchRows = 2048
 
 func (w *groupWorker) enterSegment(seg *format.Segment) error {
 	w.seg = seg
-	share := segmentShare(w.share)
+	share := newSegmentShare(w.share, seg.Footer.Rows, w.workers)
+	w.packer = nil
+	if w.global == nil && len(w.keys) == 1 {
+		// A one-column key's packed key array maps its codes straight to
+		// groups, which leaves a code array nothing to do.
+		w.packer = segmentPacker(seg, w.keys, share)
+	}
 	for i := range w.keys {
-		if err := w.keys[i].enterSegment(seg, &share); err != nil {
+		if err := w.keys[i].enterSegment(seg, &share, &w.strs, w.packer == nil); err != nil {
 			return err
 		}
 	}
@@ -342,15 +364,24 @@ func (w *groupWorker) enterSegment(seg *format.Segment) error {
 		}
 		return nil
 	}
-	w.packer = nil
-	if b, ok := share.bits(); ok {
-		w.packer = newKeyPacker(seg, w.keys, b)
+	if w.packer == nil {
+		w.packer = segmentPacker(seg, w.keys, share)
 	}
 	if w.packer == nil {
 		return nil
 	}
 	w.useDense(1 << w.packer.totalBits)
 	return nil
+}
+
+// segmentPacker returns the packer of keys in seg whose packed key array
+// fits share, or nil.
+func segmentPacker(seg *format.Segment, keys []keyColumn, share segmentShare) *keyPacker {
+	b, ok := share.bits()
+	if !ok {
+		return nil
+	}
+	return newKeyPacker(seg, keys, b)
 }
 
 func resize[T any](s []T, n int) []T {
