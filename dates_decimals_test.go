@@ -140,3 +140,24 @@ func TestSQL_IntervalOutOfRange(t *testing.T) {
 		{query: "SELECT count(*) FROM t WHERE ts < DATE '2020-01-01' + INTERVAL '7979' YEAR", want: "[[5]]"},
 	})
 }
+
+// A timestamp compared with a number is a type error, in scan filters, in
+// expressions and after aggregation, rather than a comparison with epoch
+// milliseconds.
+func TestSQL_TimestampComparedWithNumber(t *testing.T) {
+	t.Parallel()
+	db := newDateStore(t)
+	const want = "cannot compare"
+	runDateQueries(t, db, []struct{ query, want, wantErr string }{
+		{query: "SELECT count(*) FROM t WHERE ts > 1.0", wantErr: want},
+		{query: "SELECT count(*) FROM t WHERE ts > 0.5 + 0.5", wantErr: want},
+		{query: "SELECT count(*) FROM t WHERE ts = 1", wantErr: want},
+		{query: "SELECT count(*) FROM t WHERE ts IN (1, 2)", wantErr: want},
+		{query: "SELECT count(*) FROM t WHERE ts BETWEEN 0 AND 2", wantErr: want},
+		{query: "SELECT sum(CASE WHEN ts > 1 THEN x ELSE 0 END) FROM t", wantErr: want},
+		{query: "SELECT n, max(ts) FROM t GROUP BY n HAVING max(ts) > 1", wantErr: want},
+		{query: "SELECT n, max(ts) FROM t GROUP BY n HAVING max(ts) > 1.5", wantErr: want},
+		{query: "SELECT count(*) FROM t WHERE ts > '2020-02-29'", want: "[[3]]"},
+		{query: "SELECT n, max(ts) FROM t GROUP BY n HAVING max(ts) > '2021-01-01'", want: "[[5 2021-02-28 12:00:00 +0000 UTC]]"},
+	})
+}

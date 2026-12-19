@@ -358,6 +358,8 @@ func compareVectors(op plan.Op, a, b *vector.Vector) (truth, error) {
 	c := make([]int8, n)
 	isInt := func(t schema.ColumnType) bool { return t == schema.TypeInt64 || t == schema.TypeTimestamp }
 	switch {
+	case (a.Type == schema.TypeTimestamp) != (b.Type == schema.TypeTimestamp):
+		return truth{}, fmt.Errorf("cannot compare a %s value with a %s value", a.Type, b.Type)
 	case isInt(a.Type) && isInt(b.Type):
 		compareSlices(c, a.Ints, b.Ints)
 	case (isInt(a.Type) || a.Type == schema.TypeFloat64) && (isInt(b.Type) || b.Type == schema.TypeFloat64):
