@@ -452,6 +452,7 @@ func isWordToken(t token, word string) bool {
 	return (t.kind == tokIdent || t.kind == tokKeyword) && strings.EqualFold(t.text, word)
 }
 
+// acceptWord consumes the next token if it is word, in any case.
 func (p *sqlParser) acceptWord(word string) bool {
 	if p.isWord(word) {
 		p.i++

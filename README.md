@@ -44,7 +44,9 @@ Columnar is **not**:
   no joins, subqueries, `SELECT DISTINCT`, other functions or `CASE`, and
   no `INSERT`, `UPDATE` or `DELETE` statements: rows are inserted and
   deleted through the Go API or the CLI. As in SQL, `GROUP BY` without `ORDER BY` returns groups in no
-  particular order
+  particular order. `ORDER BY` orders as DuckDB does: nulls come last in
+  either direction unless `NULLS FIRST` asks otherwise, and NaN, which
+  only arithmetic such as `0 / 0` produces, sorts above every number
 - A transactional system: one `InsertBatch` call is atomic, but there are
   no transactions across calls
 - A multi-writer store: one process writes at a time (a second writer gets

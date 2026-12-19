@@ -276,16 +276,16 @@ func TestCountDistinct_OrderByWithLimitAndOffset(t *testing.T) {
 	for k, g := range want {
 		all = append(all, group{k, len(g.distinct["x"])})
 	}
-	// Ties fall back to the group key, ascending with null first.
+	// Ties fall back to the group key, ascending with null last.
 	slices.SortFunc(all, func(a, b group) int {
 		if a.n != b.n {
 			return b.n - a.n
 		}
 		switch {
 		case a.key == "null":
-			return -1
-		case b.key == "null":
 			return 1
+		case b.key == "null":
+			return -1
 		}
 		return strings.Compare(a.key, b.key)
 	})

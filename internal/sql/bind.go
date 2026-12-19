@@ -52,7 +52,7 @@ func (b *binder) bindPlain(q plan.Query) (plan.Query, error) {
 		} else {
 			return q, fmt.Errorf("sql: ORDER BY an expression in a SELECT without aggregates or GROUP BY is not supported yet")
 		}
-		q.Order = append(q.Order, plan.Order{Column: name, IsDesc: o.desc})
+		q.Order = append(q.Order, plan.Order{Column: name, IsDesc: o.desc, NullsFirst: o.nullsFirst})
 	}
 	return q, nil
 }
@@ -94,7 +94,7 @@ func (b *binder) bindAggregate(q plan.Query) (plan.Query, error) {
 		if err != nil {
 			return q, err
 		}
-		q.Order = append(q.Order, plan.Order{Column: plan.Name(o.value, b.aggs), IsDesc: o.desc})
+		q.Order = append(q.Order, plan.Order{Column: plan.Name(o.value, b.aggs), IsDesc: o.desc, NullsFirst: o.nullsFirst})
 		q.OrderAt = append(q.OrderAt, at)
 	}
 	return q, nil

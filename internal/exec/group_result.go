@@ -23,8 +23,8 @@ type groupTop struct {
 
 // resultOrder sorts by result column col.
 type resultOrder struct {
-	col  int
-	desc bool
+	col int
+	dir direction
 }
 
 // groupResult builds the result rows of the partitions' groups, each
@@ -215,17 +215,17 @@ func topRows(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *
 	var cmps []func(a, b int) int
 	for _, o := range top.order {
 		if o.col < len(keys) {
-			cmps = append(cmps, keyComparator(workers, gp, o.col, o.desc))
+			cmps = append(cmps, keyComparator(workers, gp, o.col, o.dir))
 			continue
 		}
 		v, err := aggValues(&aggs[o.col-len(keys)], o.col-len(keys), gp)
 		if err != nil {
 			return nil, err
 		}
-		cmps = append(cmps, columnComparator(columnOrder{v, o.desc}))
+		cmps = append(cmps, columnComparator(columnOrder{v, o.dir}))
 	}
 	for c := range keys {
-		cmps = append(cmps, keyComparator(workers, gp, c, false))
+		cmps = append(cmps, keyComparator(workers, gp, c, direction{}))
 	}
 	if err := checkSums(aggs, gp); err != nil {
 		return nil, err
@@ -276,32 +276,30 @@ func checkSums(aggs []boundAgg, gp *groupPartition) error {
 	return nil
 }
 
-// keyComparator orders rows of gp by key column c as vector.Compare
-// orders values, reading the keys where the workers hold them.
-func keyComparator(workers []*groupWorker, gp *groupPartition, c int, desc bool) func(a, b int) int {
+// keyComparator orders rows of gp by key column c as columnComparator
+// orders the column built from it, reading the keys where the workers
+// hold them.
+func keyComparator(workers []*groupWorker, gp *groupPartition, c int, dir direction) func(a, b int) int {
 	width := workers[0].width
 	bufA, bufB := make([]uint64, width), make([]uint64, width)
 	return func(a, b int) int {
-		if desc {
-			a, b = b, a
-		}
 		ra, rb := gp.refs[a], gp.refs[b]
 		wa, wb := workers[ra.w], workers[rb.w]
 		ka, kb := wa.groupKey(ra.k, bufA), wb.groupKey(rb.k, bufB)
 		na, nb := wa.isNullKey(ka, c), wb.isNullKey(kb, c)
 		if na || nb {
-			return cmp.Compare(btoi(nb), btoi(na))
+			return dir.compareNulls(na, nb)
 		}
 		x, y := ka[c], kb[c]
 		switch wa.keys[c].col.Type {
 		case schema.TypeInt64, schema.TypeTimestamp:
-			return cmp.Compare(int64(x), int64(y))
+			return dir.orient(cmp.Compare(int64(x), int64(y)))
 		case schema.TypeFloat64:
-			return cmp.Compare(math.Float64frombits(x), math.Float64frombits(y))
+			return dir.orient(compareFloats(math.Float64frombits(x), math.Float64frombits(y)))
 		case schema.TypeString:
-			return bytes.Compare(wa.strs.bytes(uint32(x)), wb.strs.bytes(uint32(y)))
+			return dir.orient(bytes.Compare(wa.strs.bytes(uint32(x)), wb.strs.bytes(uint32(y))))
 		}
-		return cmp.Compare(x, y)
+		return dir.orient(cmp.Compare(x, y))
 	}
 }
 

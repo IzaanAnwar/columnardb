@@ -37,10 +37,10 @@ func TestSQL_CaseEdges(t *testing.T) {
 		{"SELECT SUM(CASE WHEN s IS NULL THEN 100 ELSE i END), COUNT(CASE WHEN i > 0 THEN 1 END), SUM(CASE WHEN i > 0 THEN 1 ELSE 2 END) FROM t", "[[110 2 8]]"},
 		// After aggregation, over groups.
 		{"SELECT s, CASE WHEN COUNT(*) > 1 THEN 'many' ELSE 'one' END AS n FROM t GROUP BY s ORDER BY s",
-			"[[<nil> one] [ one] [a many] [b one]]"},
+			"[[ one] [a many] [b one] [<nil> one]]"},
 		{"SELECT s, COUNT(*) FROM t GROUP BY s HAVING CASE WHEN s = 'a' THEN 0 ELSE COUNT(*) END > 0 ORDER BY s",
-			"[[<nil> 1] [ 1] [b 1]]"},
-		{"SELECT i, CASE WHEN i > 0 THEN i * 2 END AS d FROM t GROUP BY i ORDER BY d DESC, i", "[[5 10] [<nil> <nil>] [-3 <nil>] [0 <nil>]]"},
+			"[[ 1] [b 1] [<nil> 1]]"},
+		{"SELECT i, CASE WHEN i > 0 THEN i * 2 END AS d FROM t GROUP BY i ORDER BY d DESC, i", "[[5 10] [-3 <nil>] [0 <nil>] [<nil> <nil>]]"},
 	}
 	for _, tt := range tests {
 		res, err := db.SQL(context.Background(), tt.query)
@@ -108,31 +108,31 @@ func TestSQL_CaseBranchesOnlyForChosenGroups(t *testing.T) {
 	// The answers are DuckDB's.
 	tests := []struct{ query, want string }{
 		{"SELECT g, CASE WHEN g = 0 THEN 0 ELSE 7 % g END AS k, COUNT(*) FROM t GROUP BY g, k ORDER BY g",
-			"[[<nil> <nil> 72] [0 0 143] [1 0 143] [2 1 142]]"},
+			"[[0 0 143] [1 0 143] [2 1 142] [<nil> <nil> 72]]"},
 		{"SELECT g, CASE WHEN g = 0 THEN 0 ELSE 7 % g END AS k FROM t GROUP BY g ORDER BY g",
-			"[[<nil> <nil>] [0 0] [1 0] [2 1]]"},
+			"[[0 0] [1 0] [2 1] [<nil> <nil>]]"},
 		{"SELECT CASE WHEN g = 0 THEN 0 ELSE 7 % g END AS k, COUNT(*) FROM t GROUP BY k ORDER BY k",
-			"[[<nil> 72] [0 286] [1 142]]"},
+			"[[0 286] [1 142] [<nil> 72]]"},
 		{"SELECT g, CASE WHEN MAX(id) < 1000 THEN 0 ELSE MAX(id) * 9223372036854775807 END FROM t GROUP BY g ORDER BY g",
-			"[[<nil> 0] [0 0] [1 0] [2 0]]"},
+			"[[0 0] [1 0] [2 0] [<nil> 0]]"},
 		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING CASE WHEN MAX(id) < 1000 THEN 1 ELSE MAX(id) * 9223372036854775807 END > 0 ORDER BY g",
-			"[[<nil> 72] [0 143] [1 143] [2 142]]"},
+			"[[0 143] [1 143] [2 142] [<nil> 72]]"},
 		{"SELECT g, CASE WHEN g IS NULL THEN -1 ELSE CASE WHEN g = 0 THEN 0 ELSE 7 % g END END AS k FROM t GROUP BY g ORDER BY g",
-			"[[<nil> -1] [0 0] [1 0] [2 1]]"},
+			"[[0 0] [1 0] [2 1] [<nil> -1]]"},
 		{"SELECT g, CASE WHEN g = 0 THEN 0 WHEN 7 % g > 1 THEN 1 END AS k FROM t GROUP BY g ORDER BY g",
-			"[[<nil> <nil>] [0 0] [1 <nil>] [2 <nil>]]"},
+			"[[0 0] [1 <nil>] [2 <nil>] [<nil> <nil>]]"},
 		{"SELECT g, SUM(CASE WHEN g = 0 THEN 0 ELSE 7 % g END) FROM t GROUP BY g ORDER BY g",
-			"[[<nil> <nil>] [0 0] [1 0] [2 142]]"},
+			"[[0 0] [1 0] [2 142] [<nil> <nil>]]"},
 		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING g <> 0 AND 7 % g > 0 ORDER BY g", "[[2 142]]"},
 		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING g = 0 OR 7 % g > 0 ORDER BY g", "[[0 143] [2 142]]"},
-		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING g IS NULL OR (g <> 0 AND 7 % g = 0) ORDER BY g", "[[<nil> 72] [1 143]]"},
+		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING g IS NULL OR (g <> 0 AND 7 % g = 0) ORDER BY g", "[[1 143] [<nil> 72]]"},
 		// Constants fold only where that does not fail.
 		{"SELECT CASE WHEN g = 5 THEN 7 % 0 ELSE 1 END AS k, COUNT(*) FROM t GROUP BY k", "[[1 500]]"},
 		{"SELECT CASE WHEN g = 5 THEN 9223372036854775807 + 1 ELSE g END AS k, COUNT(*) FROM t GROUP BY k ORDER BY k",
-			"[[<nil> 72] [0 143] [1 143] [2 142]]"},
+			"[[0 143] [1 143] [2 142] [<nil> 72]]"},
 		{"SELECT SUM(CASE WHEN g = 5 THEN 7 % 0 ELSE g END), SUM(id + 7 % 0) FROM t WHERE id > 1000", "[[<nil> <nil>]]"},
 		{"SELECT SUM(CASE WHEN g = 5 THEN 7 % 0 ELSE g END) FROM t", "[[427]]"},
-		{"SELECT g, CASE WHEN g = 5 THEN 7 % 0 ELSE 1 END AS k FROM t GROUP BY g ORDER BY g", "[[<nil> 1] [0 1] [1 1] [2 1]]"},
+		{"SELECT g, CASE WHEN g = 5 THEN 7 % 0 ELSE 1 END AS k FROM t GROUP BY g ORDER BY g", "[[0 1] [1 1] [2 1] [<nil> 1]]"},
 	}
 	for _, tt := range tests {
 		res, err := db.SQL(context.Background(), tt.query)

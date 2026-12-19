@@ -41,7 +41,7 @@ func TestSQL_TimeFunctions(t *testing.T) {
 		{query: "SELECT k, extract(year FROM MAX(t)) AS y, date_trunc('day', MIN(t)) FROM t GROUP BY k ORDER BY y",
 			want: "[[3 1900 1900-03-01 00:00:00 +0000 UTC] [2 1969 1969-12-31 00:00:00 +0000 UTC] [1 2000 1999-12-31 00:00:00 +0000 UTC]]"},
 		{query: "SELECT t, extract(second FROM t), date_trunc('year', t) FROM t GROUP BY t ORDER BY t",
-			want: "[[<nil> <nil> <nil>] [1900-03-01 00:00:00 +0000 UTC 0 1900-01-01 00:00:00 +0000 UTC] [1969-12-31 23:59:59.999 +0000 UTC 59 1969-01-01 00:00:00 +0000 UTC] [1999-12-31 23:59:59.5 +0000 UTC 59 1999-01-01 00:00:00 +0000 UTC] [2000-02-29 12:34:56 +0000 UTC 56 2000-01-01 00:00:00 +0000 UTC]]"},
+			want: "[[1900-03-01 00:00:00 +0000 UTC 0 1900-01-01 00:00:00 +0000 UTC] [1969-12-31 23:59:59.999 +0000 UTC 59 1969-01-01 00:00:00 +0000 UTC] [1999-12-31 23:59:59.5 +0000 UTC 59 1999-01-01 00:00:00 +0000 UTC] [2000-02-29 12:34:56 +0000 UTC 56 2000-01-01 00:00:00 +0000 UTC] [<nil> <nil> <nil>]]"},
 		{query: "SELECT k, extract(minute FROM NULL), date_trunc('day', NULL) FROM t GROUP BY k ORDER BY k", want: "[[1 <nil> <nil>] [2 <nil> <nil>] [3 <nil> <nil>]]"},
 		{query: "SELECT MAX(extract(week FROM t)) FROM t", wantErr: `extract("week") is not supported yet`},
 		{query: "SELECT MAX(extract(minute FROM k)) FROM t", wantErr: "extract needs a timestamp"},

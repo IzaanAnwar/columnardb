@@ -32,10 +32,11 @@ type selectItem struct {
 // clauseTerm is an expression of GROUP BY or ORDER BY, which, when it is a
 // single integer or name, may refer to a SELECT item.
 type clauseTerm struct {
-	value plan.Scalar
-	tok   token
-	alone bool
-	desc  bool
+	value      plan.Scalar
+	tok        token
+	alone      bool
+	desc       bool
+	nullsFirst bool
 }
 
 type statement struct {
@@ -155,12 +156,31 @@ func (p *sqlParser) clauseTerms(withDirection bool) ([]clauseTerm, error) {
 			} else {
 				p.acceptKeyword("ASC")
 			}
+			if t.nullsFirst, err = p.nullsOrder(); err != nil {
+				return nil, err
+			}
 		}
 		terms = append(terms, t)
 		if !p.acceptSymbol(",") {
 			return terms, nil
 		}
 	}
+}
+
+// nullsOrder parses an optional NULLS FIRST or NULLS LAST. The three are
+// words rather than keywords, as in PostgreSQL, so columns may still be
+// named first or last.
+func (p *sqlParser) nullsOrder() (nullsFirst bool, err error) {
+	if !p.acceptWord("NULLS") {
+		return false, nil
+	}
+	switch {
+	case p.acceptWord("FIRST"):
+		return true, nil
+	case p.acceptWord("LAST"):
+		return false, nil
+	}
+	return false, p.errorf("expected FIRST or LAST after NULLS")
 }
 
 func (p *sqlParser) limits(st *statement) error {

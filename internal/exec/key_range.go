@@ -129,21 +129,19 @@ func arithSpan(op plan.ArithOp, a, b span) (span, bool) {
 		}
 		return r, true
 	case plan.ArithMod:
-		// |x % y| < |y| and |x % y| <= |x|, with the sign of x.
-		m := max(absBound(b.lo), absBound(b.hi)) - 1
+		// |x % y| < |y| and |x % y| <= |x|, with the sign of x. |y| is
+		// taken in uint64, where |MinInt64| fits.
+		m := int64(max(magnitude(b.lo), magnitude(b.hi)) - 1)
 		lo, hi := max(-m, min(a.lo, 0)), min(m, max(a.hi, 0))
 		return span{lo, hi}, true
 	}
 	return span{}, false
 }
 
-// absBound is |x|, or MaxInt64 for MinInt64.
-func absBound(x int64) int64 {
-	switch {
-	case x == math.MinInt64:
-		return math.MaxInt64
-	case x < 0:
-		return -x
+// magnitude is |x|.
+func magnitude(x int64) uint64 {
+	if x < 0 {
+		return -uint64(x)
 	}
-	return x
+	return uint64(x)
 }

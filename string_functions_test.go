@@ -342,11 +342,11 @@ func TestSQL_StringFunctionEdges(t *testing.T) {
 		{"SELECT id, strlen(s), length(s) FROM t GROUP BY id, s ORDER BY id",
 			"[[0 0 0] [1 <nil> <nil>] [2 6 5] [3 3 3] [4 3 3] [5 6 2]]"},
 		{"SELECT strlen(s) AS n, length(s) AS c, COUNT(*) FROM t GROUP BY n, c ORDER BY n, c",
-			"[[<nil> <nil> 1] [0 0 1] [3 3 2] [6 2 1] [6 5 1]]"},
+			"[[0 0 1] [3 3 2] [6 2 1] [6 5 1] [<nil> <nil> 1]]"},
 		{"SELECT regexp_replace(s, 'a', 'b') AS r, regexp_replace(s, 'a', 'b', 'g') AS g, COUNT(*) FROM t WHERE id >= 4 GROUP BY r, g ORDER BY r",
 			"[[baa bbb 1] [日本 日本 1]]"},
 		{"SELECT regexp_replace(s, 'x', 'y') AS r, COUNT(*) FROM t WHERE id <= 2 GROUP BY r ORDER BY r",
-			"[[<nil> 1] [ 1] [héllo 1]]"},
+			"[[ 1] [héllo 1] [<nil> 1]]"},
 		{"SELECT SUM(strlen(s)), SUM(length(s)), COUNT(length(s)), AVG(strlen(s)) FROM t", "[[18 13 5 3.6]]"},
 		{"SELECT strlen(''), length('héllo'), regexp_replace('abc', 'b', '\\\\'), COUNT(*) FROM t WHERE id < 0", `[[0 5 a\c 0]]`},
 		{"SELECT strlen(NULL) AS a, regexp_replace(s, NULL, 'x') AS b, COUNT(*) FROM t GROUP BY a, b", "[[<nil> <nil> 6]]"},
@@ -417,8 +417,8 @@ func TestSQL_StringFunctionsOfNullSegments(t *testing.T) {
 	insert([]any{int64(2), nil}, []any{int64(3), nil})
 	insert([]any{int64(4), "abc"}, []any{int64(5), nil})
 	tests := []struct{ query, want string }{
-		{"SELECT regexp_replace(s, 'b', 'x') AS r, COUNT(*) FROM t GROUP BY r ORDER BY r", "[[<nil> 5] [axc 1]]"},
-		{"SELECT k % 2 AS m, length(s) AS n, COUNT(*) FROM t GROUP BY m, n ORDER BY m, n", "[[0 <nil> 2] [0 3 1] [1 <nil> 3]]"},
+		{"SELECT regexp_replace(s, 'b', 'x') AS r, COUNT(*) FROM t GROUP BY r ORDER BY r", "[[axc 1] [<nil> 5]]"},
+		{"SELECT k % 2 AS m, length(s) AS n, COUNT(*) FROM t GROUP BY m, n ORDER BY m, n", "[[0 3 1] [0 <nil> 2] [1 <nil> 3]]"},
 		{"SELECT k % 2 AS m, SUM(strlen(s)), AVG(length(regexp_replace(s, 'b', ''))) FROM t GROUP BY m ORDER BY m", "[[0 3 2] [1 <nil> <nil>]]"},
 	}
 	for _, tt := range tests {
