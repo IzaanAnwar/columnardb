@@ -1,7 +1,6 @@
 package columnardb
 
 import (
-	"cmp"
 	"errors"
 	"fmt"
 	"os"
@@ -198,7 +197,7 @@ func sortVectors(s *schema.Schema, vecs []*vector.Vector) []*vector.Vector {
 	}
 	slices.SortStableFunc(perm, func(a, b int) int {
 		for _, k := range keys {
-			if c := compareValues(k, a, b); c != 0 {
+			if c := vector.Compare(k, a, b); c != 0 {
 				return c
 			}
 		}
@@ -209,33 +208,4 @@ func sortVectors(s *schema.Schema, vecs []*vector.Vector) []*vector.Vector {
 		out[i] = v.Permute(perm)
 	}
 	return out
-}
-
-// compareValues orders rows a and b of v, nulls first.
-func compareValues(v *vector.Vector, a, b int) int {
-	na, nb := v.IsNull(a), v.IsNull(b)
-	switch {
-	case na && nb:
-		return 0
-	case na:
-		return -1
-	case nb:
-		return 1
-	}
-	switch v.Type {
-	case schema.TypeInt64, schema.TypeTimestamp:
-		return cmp.Compare(v.Ints[a], v.Ints[b])
-	case schema.TypeFloat64:
-		return cmp.Compare(v.Floats[a], v.Floats[b])
-	case schema.TypeBool:
-		x, y := v.Bools.Get(a), v.Bools.Get(b)
-		switch {
-		case x == y:
-			return 0
-		case !x:
-			return -1
-		}
-		return 1
-	}
-	return cmp.Compare(v.Strs[a], v.Strs[b])
 }

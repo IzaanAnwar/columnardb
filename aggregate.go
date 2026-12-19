@@ -102,7 +102,7 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 	}
 	compare := func(a, b int) int {
 		for i, o := range q.order {
-			c := compareValues(res.vecs[idx[i]], a, b)
+			c := vector.Compare(res.vecs[idx[i]], a, b)
 			if o.IsDesc {
 				c = -c
 			}
@@ -113,7 +113,7 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 		// Group keys are unique, so they settle ties in one order whichever
 		// worker met a group first.
 		for i := range q.groupBy {
-			if c := compareValues(res.vecs[i], a, b); c != 0 {
+			if c := vector.Compare(res.vecs[i], a, b); c != 0 {
 				return c
 			}
 		}

@@ -124,9 +124,5 @@ func (m *memtable) encode(from, n, blockRows int) (*format.Segment, error) {
 	for i, v := range m.vecs {
 		vecs[i] = v.Slice(from, n)
 	}
-	raw, _, err := format.Marshal(m.specs, vecs, format.WriteOptions{BlockRows: blockRows})
-	if err != nil {
-		return nil, err
-	}
-	return format.FromBytes(raw, format.OpenOptions{SkipChecksums: true})
+	return format.InMemory(m.specs, vecs, blockRows)
 }

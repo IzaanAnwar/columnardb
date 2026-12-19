@@ -145,6 +145,16 @@ func Marshal(cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions) ([]byt
 	return buf.Bytes(), f, nil
 }
 
+// InMemory encodes vecs into a segment that is read where it lies, with no
+// checksums to verify since the bytes never left memory.
+func InMemory(cols []ColumnSpec, vecs []*vector.Vector, blockRows int) (*Segment, error) {
+	raw, _, err := Marshal(cols, vecs, WriteOptions{BlockRows: blockRows})
+	if err != nil {
+		return nil, err
+	}
+	return FromBytes(raw, OpenOptions{SkipChecksums: true})
+}
+
 // encodeColumnsParallel encodes each column into its own buffer, with
 // offsets relative to that buffer, then appends the buffers in column order
 // and moves every column's regions to where its buffer landed. Regions are
