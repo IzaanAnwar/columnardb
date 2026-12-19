@@ -218,13 +218,13 @@ func (w *groupWorker) useDense(n int) {
 	clear(w.dense)
 }
 
-func runGroupBy(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg) (*Table, error) {
+func runGroupBy(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg, top *groupTop) (*Table, error) {
 	g, err := groupRows(ctx, sc, keys, aggs)
 	if err != nil {
 		return nil, err
 	}
 	defer g.release()
-	return groupResult(keys, aggs, g.workers, g.parts)
+	return groupResult(keys, aggs, g.workers, g.parts, top)
 }
 
 // grouped is the merged groups of a group-by, before they become rows.

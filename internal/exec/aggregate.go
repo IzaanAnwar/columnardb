@@ -3,6 +3,7 @@ package exec
 import (
 	"context"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
@@ -34,7 +35,7 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 	case len(keys) == 0:
 		res, err = runGlobalAggregate(ctx, sc, aggs)
 	default:
-		res, err = runGroupBy(ctx, sc, keys, aggs)
+		res, err = runGroupBy(ctx, sc, keys, aggs, groupTopOf(q))
 	}
 	if err != nil {
 		return nil, err
@@ -43,6 +44,23 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 		return nil, err
 	}
 	return pickColumns(res, q.Output), nil
+}
+
+// groupTopOf returns what of q's ORDER BY and LIMIT a group-by can apply
+// to each partition of its groups, or nil.
+func groupTopOf(q *plan.Query) *groupTop {
+	if len(q.Order) == 0 || q.Limit < 0 || q.Limit > math.MaxInt-q.Offset {
+		return nil
+	}
+	idx, err := q.OrderColumns()
+	if err != nil {
+		return nil
+	}
+	top := &groupTop{keep: q.Offset + q.Limit}
+	for i, c := range idx {
+		top.order = append(top.order, resultOrder{col: c, desc: q.Order[i].IsDesc})
+	}
+	return top
 }
 
 // pickColumns returns the table's columns at positions cols, or all of

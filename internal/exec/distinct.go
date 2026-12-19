@@ -79,7 +79,7 @@ func indexedGroups(ctx context.Context, sc *scan, keys []schema.Column, plain []
 		kb = w.keyBytes(kb[:0], key, len(keys))
 		rowOf[string(kb)] = int32(len(rowOf))
 	})
-	res, err := groupResult(keys, plain, g.workers, g.parts)
+	res, err := groupResult(keys, plain, g.workers, g.parts, nil)
 	return res, rowOf, err
 }
 

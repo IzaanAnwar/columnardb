@@ -23,6 +23,11 @@ func rowComparator(cols []columnOrder) func(a, b int) int {
 	for i, c := range cols {
 		cmps[i] = columnComparator(c)
 	}
+	return chainComparators(cmps)
+}
+
+// chainComparators orders by each of cmps in turn, then by row number.
+func chainComparators(cmps []func(a, b int) int) func(a, b int) int {
 	if len(cmps) == 1 {
 		first := cmps[0]
 		return func(a, b int) int {
