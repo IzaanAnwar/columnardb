@@ -65,3 +65,39 @@ func TestLoad_RejectsSegmentsItDidNotName(t *testing.T) {
 		})
 	}
 }
+
+// The format version is read first: without one the manifest is corrupt,
+// and with one this release does not know it is unsupported, whatever the
+// rest of the file holds.
+func TestLoad_ReadsTheFormatFirst(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, data  string
+		corrupt     bool
+		unsupported bool
+	}{
+		{name: "null", data: "null", corrupt: true},
+		{name: "missing format", data: `{"generation":1}`, corrupt: true},
+		{name: "format zero", data: `{"format":0}`, corrupt: true},
+		{name: "future layout", data: `{"format":2,"schema":"future layout"}`, unsupported: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, FileName), []byte(tt.data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := Load(dir)
+			if err == nil {
+				t.Fatal("Load accepted it")
+			}
+			if errors.Is(err, format.ErrCorrupt) != tt.corrupt {
+				t.Errorf("Load = %v; ErrCorrupt %v, want %v", err, !tt.corrupt, tt.corrupt)
+			}
+			if errors.Is(err, ErrUnsupportedFormat) != tt.unsupported {
+				t.Errorf("Load = %v; unsupported format %v, want %v", err, !tt.unsupported, tt.unsupported)
+			}
+		})
+	}
+}

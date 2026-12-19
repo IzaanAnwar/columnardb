@@ -60,6 +60,10 @@ type Manifest struct {
 // ErrNotExist means the directory holds no datastore.
 var ErrNotExist = errors.New("no datastore here")
 
+// ErrUnsupportedFormat means the manifest is in a format this release does
+// not know, such as one a newer release wrote.
+var ErrUnsupportedFormat = errors.New("unsupported datastore format")
+
 // Load reads the manifest in dir.
 func Load(dir string) (*Manifest, os.FileInfo, error) {
 	// The identity and the bytes come from one open file: the writer
@@ -81,12 +85,23 @@ func Load(dir string) (*Manifest, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("read manifest: %w", err)
 	}
+	// The version comes first: another format may lay out the rest
+	// differently.
+	var header struct {
+		Format int `json:"format"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return nil, nil, fmt.Errorf("%w: parse manifest: %w", format.ErrCorrupt, err)
+	}
+	if header.Format == 0 {
+		return nil, nil, fmt.Errorf("%w: manifest has no format version", format.ErrCorrupt)
+	}
+	if header.Format != CurrentFormat {
+		return nil, nil, fmt.Errorf("%w %d", ErrUnsupportedFormat, header.Format)
+	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, nil, fmt.Errorf("%w: parse manifest: %w", format.ErrCorrupt, err)
-	}
-	if m.Format != CurrentFormat {
-		return nil, nil, fmt.Errorf("unsupported datastore format %d", m.Format)
 	}
 	if err := m.validate(); err != nil {
 		return nil, nil, fmt.Errorf("%w: %w", format.ErrCorrupt, err)
