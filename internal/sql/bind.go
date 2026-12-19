@@ -171,6 +171,23 @@ func (b *binder) resolveAliases(s plan.Scalar) (plan.Scalar, error) {
 	case plan.Call:
 		args, err := b.resolveAll(x.Args)
 		return plan.Call{Fn: x.Fn, Args: args}, err
+	case plan.Case:
+		out := plan.Case{Whens: make([]plan.When, len(x.Whens))}
+		for i, w := range x.Whens {
+			v, err := b.resolveAliases(w.Then)
+			if err != nil {
+				return nil, err
+			}
+			out.Whens[i] = plan.When{Cond: w.Cond, Then: v}
+		}
+		if x.Else != nil {
+			v, err := b.resolveAliases(x.Else)
+			if err != nil {
+				return nil, err
+			}
+			out.Else = v
+		}
+		return out, nil
 	}
 	return s, nil
 }
@@ -207,6 +224,26 @@ func (b *binder) checkGrouped(s plan.Scalar) error {
 			if err := b.checkGrouped(a); err != nil {
 				return err
 			}
+		}
+	case plan.Case:
+		for _, w := range x.Whens {
+			var err error
+			walkConditions(w.Cond, func(c plan.CompareScalar) {
+				for _, a := range c.Args {
+					if err == nil {
+						err = b.checkGrouped(a)
+					}
+				}
+			})
+			if err != nil {
+				return err
+			}
+			if err := b.checkGrouped(w.Then); err != nil {
+				return err
+			}
+		}
+		if x.Else != nil {
+			return b.checkGrouped(x.Else)
 		}
 	}
 	return nil

@@ -19,22 +19,60 @@ type groupEnv struct {
 	keys    map[string]*vector.Vector
 	aggs    []*vector.Vector
 	aggDefs []plan.Agg
+	// mask, when not nil, marks the groups whose values are used, as by a
+	// CASE branch or a later term of AND or OR: values elsewhere read as
+	// null, so that no operation fails on a group that does not use it.
+	mask bitset.Bits
+}
+
+// within returns e restricted to the groups of mask.
+func (e *groupEnv) within(mask bitset.Bits) *groupEnv {
+	sub := *e
+	sub.mask = mask.Clone()
+	if e.mask != nil {
+		sub.mask.And(e.mask)
+	}
+	return &sub
+}
+
+// masked returns v as e sees it: null outside e's groups.
+func (e *groupEnv) masked(v *vector.Vector) *vector.Vector {
+	if e.mask == nil {
+		return v
+	}
+	c := *v
+	c.Valid = e.mask.Clone()
+	if v.Valid != nil {
+		c.Valid.And(v.Valid)
+	}
+	return &c
 }
 
 func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 	if v, ok := e.keys[plan.Key(s)]; ok {
-		return v, nil
+		return e.masked(v), nil
 	}
+	if isNullScalar(s) {
+		// As in the scan: checked over no groups, then typed as NULL.
+		if _, err := e.within(bitset.New(e.n)).value(s); err != nil {
+			return nil, err
+		}
+		return constVector(nil, e.n), nil
+	}
+	return e.value(s)
+}
+
+func (e *groupEnv) value(s plan.Scalar) (*vector.Vector, error) {
 	switch x := s.(type) {
 	case plan.ColRef:
 		return nil, fmt.Errorf("%q is neither grouped nor aggregated", x.Name)
 	case plan.Const:
-		return constVector(x.Value, e.n), nil
+		return e.masked(constVector(x.Value, e.n)), nil
 	case plan.AggRef:
 		if x.Index < 0 || x.Index >= len(e.aggs) {
 			return nil, fmt.Errorf("aggregate #%d does not exist", x.Index)
 		}
-		return e.aggs[x.Index], nil
+		return e.masked(e.aggs[x.Index]), nil
 	case plan.Neg:
 		v, err := e.eval(x.X)
 		if err != nil {
@@ -60,7 +98,7 @@ func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 			if err != nil {
 				return nil, err
 			}
-			return evalStringCall(x, v)
+			return evalStringCall(x, v, isNullScalar(x.Args[0]))
 		}
 		fn, unit, err := timeCall(x)
 		if err != nil {
@@ -70,70 +108,71 @@ func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 		if err != nil {
 			return nil, err
 		}
-		return evalTimeCall(fn, unit, v, plan.Name(s, e.aggDefs))
+		return evalTimeCall(fn, unit, v, isNullScalar(x.Args[1]), plan.Name(s, e.aggDefs))
+	case plan.Case:
+		return e.evalCase(x)
 	}
 	return nil, fmt.Errorf("unsupported expression %T", s)
 }
 
-// checkPostCalls binds the calls of the expressions computed after
-// aggregation, so that a bad one, such as an invalid pattern, fails before
-// the scan.
-func checkPostCalls(q *plan.Query) error {
-	for _, p := range q.Post {
-		if err := checkCalls(p.Value); err != nil {
-			return err
-		}
+// evalCase evaluates a CASE per group: each condition over the groups no
+// earlier one chose, and each branch over the groups that chose it.
+func (e *groupEnv) evalCase(c plan.Case) (*vector.Vector, error) {
+	name := plan.Name(c, e.aggDefs)
+	left := bitset.Ones(e.n)
+	chosen := make([]int, e.n)
+	for i := range chosen {
+		chosen[i] = -1
 	}
-	return checkConditionCalls(q.Having)
-}
-
-func checkConditionCalls(x plan.Expr) error {
-	switch c := x.(type) {
-	case plan.AndExpr, plan.OrExpr:
-		terms, _ := junctionTerms(c)
-		for _, t := range terms {
-			if err := checkConditionCalls(t); err != nil {
-				return err
-			}
-		}
-	case plan.NotExpr:
-		return checkConditionCalls(c.Term)
-	case plan.CompareScalar:
-		for _, a := range c.Args {
-			if err := checkCalls(a); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func checkCalls(s plan.Scalar) error {
-	switch x := s.(type) {
-	case plan.Arith:
-		if err := checkCalls(x.L); err != nil {
-			return err
-		}
-		return checkCalls(x.R)
-	case plan.Neg:
-		return checkCalls(x.X)
-	case plan.Call:
-		var err error
-		if isStringFn(x.Fn) {
-			_, err = bindStringCall(x)
-		} else {
-			_, _, err = timeCall(x)
-		}
+	var takes []bitset.Bits
+	branches := make([]plan.Scalar, 0, len(c.Whens)+1)
+	for _, w := range c.Whens {
+		t, err := e.within(left).cond(w.Cond)
 		if err != nil {
-			return err
+			return nil, err
 		}
-		for _, a := range x.Args {
-			if err := checkCalls(a); err != nil {
-				return err
-			}
+		take := t.isTrue.Clone()
+		take.And(left)
+		left.AndNot(take)
+		take.ForEach(func(i int) { chosen[i] = len(branches) })
+		branches = append(branches, w.Then)
+		takes = append(takes, take)
+	}
+	if c.Else != nil {
+		left.ForEach(func(i int) { chosen[i] = len(branches) })
+		branches = append(branches, c.Else)
+		takes = append(takes, left)
+	}
+	vals := make([]*vector.Vector, len(branches))
+	for i, b := range branches {
+		v, err := e.within(takes[i]).eval(b)
+		if err != nil {
+			return nil, err
+		}
+		vals[i] = v
+	}
+	typ, err := caseType(name, len(branches), func(i int) (schema.ColumnType, bool) {
+		return vals[i].Type, isNullScalar(branches[i])
+	})
+	if err != nil {
+		return nil, err
+	}
+	if typ == "" {
+		return constVector(nil, e.n), nil
+	}
+	out := vector.New(typ, e.n)
+	for i, b := range chosen {
+		if b < 0 || vals[b].IsNull(i) {
+			out.AppendNull()
+			continue
+		}
+		if v := vals[b]; typ == schema.TypeFloat64 && v.Type != schema.TypeFloat64 {
+			out.AppendFloat(float64(v.Ints[i]))
+		} else {
+			out.AppendFrom(v, i)
 		}
 	}
-	return nil
+	return out, nil
 }
 
 func constVector(value any, n int) *vector.Vector {
@@ -182,17 +221,22 @@ func (e *groupEnv) cond(x plan.Expr) (truth, error) {
 		} else {
 			out.isFalse.SetAll(e.n)
 		}
+		// A term is evaluated only for the groups the terms before it
+		// left undecided.
+		open := bitset.Ones(e.n)
 		for _, t := range terms {
-			v, err := e.cond(t)
+			v, err := e.within(open).cond(t)
 			if err != nil {
 				return truth{}, err
 			}
 			if isAnd {
 				out.isTrue.And(v.isTrue)
 				out.isFalse.Or(v.isFalse)
+				open.AndNot(out.isFalse)
 			} else {
 				out.isTrue.Or(v.isTrue)
 				out.isFalse.And(v.isFalse)
+				open.AndNot(out.isTrue)
 			}
 		}
 		return out, nil
@@ -312,7 +356,10 @@ func compareVectors(op plan.Op, a, b *vector.Vector) (truth, error) {
 	case isInt(a.Type) && isInt(b.Type):
 		compareSlices(c, a.Ints, b.Ints)
 	case (isInt(a.Type) || a.Type == schema.TypeFloat64) && (isInt(b.Type) || b.Type == schema.TypeFloat64):
-		compareSlices(c, asFloats(a), asFloats(b))
+		x, y := asFloats(a), asFloats(b)
+		for i := range c {
+			c[i] = int8(compareFloats(x[i], y[i]))
+		}
 	case a.Type == schema.TypeString && b.Type == schema.TypeString:
 		compareSlices(c, a.Strs, b.Strs)
 	case a.Type == schema.TypeBool && b.Type == schema.TypeBool:

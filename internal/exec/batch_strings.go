@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"unicode/utf8"
 
+	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/plan"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
@@ -36,7 +37,7 @@ func (e *batchExpr) stringCall(c plan.Call) (*exprNode, error) {
 		return e.constNode(call.fold(arg.cs))
 	}
 	n := &exprNode{typ: call.resultType(), col: -1, fn: call.fn, re: call.re, x: arg, name: name, reg: e.regs, memo: -1}
-	e.regs++
+	e.regs += 2
 	if call.fn != fnStrlen {
 		n.memo = e.memos
 		e.memos++
@@ -67,12 +68,18 @@ type strScratch struct {
 	memos []nodeMemo
 }
 
-// nodeMemo is what a node remembers per code of a segment's dictionary:
-// regexp_replace its results, length its code point counts.
+// nodeMemo is what a node remembers of a segment: regexp_replace its
+// results per code of a dictionary, length its code point counts, and a
+// CASE its conditions, compiled for the segment and evaluated over block
+// blk.
 type nodeMemo struct {
 	seg   *format.Segment
 	table codeTable
 	runes runeCounts
+	plans []*segPlan
+	blk   int
+	conds []blockCond
+	sel   scratch
 }
 
 // enter readies the scratch for a batch of e over seg.
@@ -86,7 +93,7 @@ func (sc *exprScratch) enter(e *batchExpr, seg *format.Segment) {
 // forget drops what the scratch holds of the segments it read, before it
 // goes back to the pool, keeping the memos' arrays up to maxRetainedBytes.
 func (sc *exprScratch) forget() {
-	sc.seg = nil
+	sc.seg, sc.colSeg = nil, nil
 	budget := maxRetainedBytes
 	for i := range sc.memos {
 		m := &sc.memos[i]
@@ -102,6 +109,12 @@ func (sc *exprScratch) forget() {
 	clear(sc.tables)
 	clear(sc.inStrs)
 	clear(sc.strRegs)
+	// Inputs point into the segment: without a memory map, its whole buffer.
+	clear(sc.inputs)
+	sc.blkRows, sc.active = nil, nil
+	if cap(sc.arena) > maxRetainedBytes {
+		sc.arena = nil
+	}
 }
 
 func putScratch(sc *exprScratch) {
@@ -166,11 +179,12 @@ func (sc *exprScratch) memo(nd *exprNode, src *codeTable) *nodeMemo {
 	return m
 }
 
-// stringLengths evaluates strlen or length of x. Null rows, whose codes
-// may lie outside the dictionary, are left alone.
-func stringLengths(nd *exprNode, x batchValues, n int, sc *exprScratch) batchValues {
+// stringLengths evaluates strlen or length of x at the rows of used, or
+// every row when used is nil: null rows' codes may lie outside the
+// dictionary.
+func stringLengths(nd *exprNode, x batchValues, n int, used bitset.Bits, sc *exprScratch) batchValues {
 	out := sc.intReg(nd.reg, n)
-	valid := sc.valid
+	valid := used
 	switch {
 	case x.table == nil && nd.fn == fnStrlen:
 		for i, s := range x.strs[:n] {
@@ -199,14 +213,15 @@ func stringLengths(nd *exprNode, x batchValues, n int, sc *exprScratch) batchVal
 	return batchValues{ints: out}
 }
 
-// replaceStrings evaluates regexp_replace of x: over codes, as the same
-// codes of nd's memo.
-func replaceStrings(nd *exprNode, x batchValues, n int, sc *exprScratch) batchValues {
+// replaceStrings evaluates regexp_replace of x at the rows of used, or
+// every row when used is nil: over codes, as the same codes of nd's memo,
+// which computes a code's string when a row asks for it.
+func replaceStrings(nd *exprNode, x batchValues, n int, used bitset.Bits, sc *exprScratch) batchValues {
 	if x.table != nil {
 		return batchValues{ints: x.ints, table: &sc.memo(nd, x.table).table}
 	}
 	out := sc.strReg(nd.reg, n)
-	valid := sc.valid
+	valid := used
 	for i, s := range x.strs[:n] {
 		out[i] = nil
 		if valid == nil || valid.Get(i) {

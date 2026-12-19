@@ -199,7 +199,7 @@ func (k *keyColumn) values(seg *format.Segment, blk int, rows []int32) (batchVal
 		return batchValues{}, nil, nil
 	}
 	v, err := k.expr.evalRows(seg, blk, k.exprCols, rows, k.sc)
-	return v, k.sc.valid, err
+	return v, v.valid, err
 }
 
 func (k *keyColumn) fillComputed(seg *format.Segment, blk int, rows []int32, words, masks []uint64, maskWords int, strs *strInterner) error {

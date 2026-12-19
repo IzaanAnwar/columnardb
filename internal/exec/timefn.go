@@ -219,9 +219,9 @@ func truncRange(u timeUnit, r span) (span, bool) {
 	return span{out[0], out[1]}, true
 }
 
-// evalTimeCall applies extract or date_trunc to the timestamps of v.
-func evalTimeCall(fn callFn, u timeUnit, v *vector.Vector, name string) (*vector.Vector, error) {
-	isNull := v.Valid != nil && v.Valid.Count() == 0
+// evalTimeCall applies extract or date_trunc to the timestamps of v;
+// isNull says that v is null whatever the data.
+func evalTimeCall(fn callFn, u timeUnit, v *vector.Vector, isNull bool, name string) (*vector.Vector, error) {
 	if v.Type != schema.TypeTimestamp && !isNull {
 		return nil, fmt.Errorf("%s: needs a timestamp, not a %s value", name, v.Type)
 	}

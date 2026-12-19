@@ -94,8 +94,11 @@ func TestSQL_StringFunctionsMatchRowByRow(t *testing.T) {
 		{"u", "strlen(u)", "length(regexp_replace(u, 'l', ''))"},
 		{"regexp_replace(u, '.*', NULL)"},
 		{"regexp_replace(p, '[0-9]+', '#', 'g')", "length(u)"},
+		{"CASE WHEN g = 1 THEN p ELSE u END"},
+		{"CASE WHEN u = 'AbAbab' THEN regexp_replace(u, 'b', 'X', 'g') WHEN g = 2 THEN regexp_replace(p, '-.*', '') END"},
+		{"g", "CASE WHEN u LIKE 'http%' THEN strlen(u) ELSE length(p) END"},
 	}
-	aggs := "COUNT(*), SUM(id), AVG(strlen(u)), MAX(length(p)), SUM(strlen(p) + 1)"
+	aggs := "COUNT(*), SUM(id), AVG(strlen(u)), MAX(length(p)), SUM(strlen(p) + 1), SUM(CASE WHEN g = 1 THEN strlen(p) ELSE length(u) END)"
 	filters := []string{"", "WHERE id < 3000", "WHERE g = 1", "WHERE id < 0", "WHERE u = 'AbAbab'", "WHERE id >= 12000"}
 	for _, parallelism := range []int{1, 4} {
 		t.Run(fmt.Sprintf("parallelism %d", parallelism), func(t *testing.T) {

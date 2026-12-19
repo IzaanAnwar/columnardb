@@ -1,0 +1,289 @@
+package exec
+
+import (
+	"fmt"
+	"math/bits"
+	"slices"
+
+	"github.com/IzaanAnwar/columnardb/internal/bitset"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
+	"github.com/IzaanAnwar/columnardb/internal/schema"
+)
+
+// A CASE evaluates its conditions as the scan evaluates a filter, a
+// block at a time into a bitmap, with the same dictionary and statistics
+// shortcuts, and then each branch over the rows it is chosen for: the
+// branch's errors count on those rows only, and its values are blended
+// into the result there.
+
+// caseWhen is a bound WHEN: its condition as a filter, and its value.
+type caseWhen struct {
+	cond *node
+	then *exprNode
+}
+
+func addColumn(cols *[]string, name string) {
+	if !slices.Contains(*cols, name) {
+		*cols = append(*cols, name)
+	}
+}
+
+// conditionColumns appends to cols the columns a condition reads.
+func conditionColumns(e plan.Expr, cols *[]string) error {
+	switch x := e.(type) {
+	case plan.CompareExpr:
+		addColumn(cols, x.Column)
+	case plan.CompareScalar:
+		for _, a := range x.Args {
+			if err := exprColumns(a, cols); err != nil {
+				return err
+			}
+		}
+	case plan.AndExpr, plan.OrExpr:
+		terms, _ := junctionTerms(x)
+		for _, t := range terms {
+			if err := conditionColumns(t, cols); err != nil {
+				return err
+			}
+		}
+	case plan.NotExpr:
+		return conditionColumns(x.Term, cols)
+	}
+	return nil
+}
+
+func (e *batchExpr) caseNode(c plan.Case) (*exprNode, error) {
+	n := &exprNode{col: -1, name: plan.Name(c, nil)}
+	var branches []*exprNode
+	for _, w := range c.Whens {
+		cond, err := bindFilter(e.schema, w.Cond)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", n.name, err)
+		}
+		then, err := e.node(w.Then)
+		if err != nil {
+			return nil, err
+		}
+		n.whens = append(n.whens, caseWhen{cond: cond, then: then})
+		branches = append(branches, then)
+	}
+	if c.Else != nil {
+		els, err := e.node(c.Else)
+		if err != nil {
+			return nil, err
+		}
+		n.els = els
+		branches = append(branches, els)
+	}
+	typ, err := caseType(n.name, len(branches), func(i int) (schema.ColumnType, bool) { return branches[i].typ, branches[i].isNull() })
+	switch {
+	case err != nil:
+		return nil, err
+	case typ == "":
+		return &exprNode{isConst: true, col: -1}, nil
+	}
+	n.typ, n.reg, n.memo = typ, e.regs, e.memos
+	e.regs += 3
+	e.memos++
+	e.hasCase = true
+	return n, nil
+}
+
+// caseType is the type of a CASE: that of its branches that are not NULL,
+// which must agree but for integers mixed with floats, which give floats.
+// It is empty when every branch is NULL.
+func caseType(name string, branches int, typeOf func(i int) (t schema.ColumnType, isNull bool)) (schema.ColumnType, error) {
+	var t schema.ColumnType
+	for i := range branches {
+		bt, isNull := typeOf(i)
+		isNumber := func(t schema.ColumnType) bool { return t == schema.TypeInt64 || t == schema.TypeFloat64 }
+		switch {
+		case isNull:
+		case bt == schema.TypeBool:
+			return "", fmt.Errorf("%s: a CASE of bool values is not supported yet", name)
+		case t == "" || t == bt:
+			t = bt
+		case isNumber(t) && isNumber(bt):
+			t = schema.TypeFloat64
+		default:
+			return "", fmt.Errorf("%s: the branches of a CASE must have one type, not %s and %s", name, t, bt)
+		}
+	}
+	return t, nil
+}
+
+// blockCond is a condition's value over the rows of a block: kind, or,
+// for selSome, bits.
+type blockCond struct {
+	kind selKind
+	bits bitset.Bits
+}
+
+// take moves from left to take the rows of the batch, at rows of the
+// block, the condition holds for, and reports whether there are any.
+func (c blockCond) take(rows []int32, left, take bitset.Bits) bool {
+	switch c.kind {
+	case selAll:
+		copy(take, left)
+		clear(left)
+	case selSome:
+		clear(take)
+		for j, r := range rows {
+			if c.bits.Get(int(r)) {
+				take[j>>6] |= 1 << (uint(j) & 63)
+			}
+		}
+		take.And(left)
+		left.AndNot(take)
+	default:
+		clear(take)
+		return false
+	}
+	return take.Any()
+}
+
+// caseConds returns the conditions of nd over the scratch's block,
+// compiling them once per segment and evaluating them once per block.
+func (sc *exprScratch) caseConds(nd *exprNode) ([]blockCond, error) {
+	m := &sc.memos[nd.memo]
+	if m.seg != sc.seg {
+		m.plans = m.plans[:0]
+		for _, w := range nd.whens {
+			p, err := compileSegment(sc.seg, w.cond)
+			if err != nil {
+				return nil, err
+			}
+			m.plans = append(m.plans, p)
+		}
+		m.seg, m.blk = sc.seg, -1
+		// Bitmaps are sized to a segment's blocks, which differ by segment.
+		m.conds = m.conds[:0]
+		m.sel = scratch{words: bitset.Words(int(sc.seg.Footer.BlockRows))}
+	}
+	if m.blk == sc.blk {
+		return m.conds, nil
+	}
+	m.blk = -1
+	footer := sc.seg.Footer
+	for _, c := range m.conds {
+		m.sel.put(c.bits)
+	}
+	m.conds = resize(m.conds, len(m.plans))
+	for i, p := range m.plans {
+		m.conds[i] = blockCond{kind: selNone}
+		if p.isNone {
+			continue
+		}
+		be := blockEval{plan: p, blk: sc.blk, rows: footer.BlockLen(sc.blk), sc: &m.sel}
+		k, b, err := be.eval(nd.whens[i].cond)
+		if err != nil {
+			m.conds = m.conds[:0]
+			return nil, err
+		}
+		m.conds[i] = blockCond{kind: k, bits: b}
+	}
+	m.blk = sc.blk
+	return m.conds, nil
+}
+
+func (e *batchExpr) evalCase(nd *exprNode, n int, sc *exprScratch) (batchValues, error) {
+	conds, err := sc.caseConds(nd)
+	if err != nil {
+		return batchValues{}, err
+	}
+	active := sc.active
+	defer func() { sc.active = active }()
+	left := sc.bitReg(nd.reg+1, n)
+	if active == nil {
+		for i := range left {
+			left[i] = ^uint64(0)
+		}
+		left.MaskTail(n)
+	} else {
+		copy(left, active)
+	}
+	take := sc.bitReg(nd.reg+2, n)
+	out := batchValues{valid: sc.bitReg(nd.reg, n)}
+	clear(out.valid)
+	switch nd.typ {
+	case schema.TypeFloat64:
+		out.floats = sc.floatReg(nd.reg, n)
+	case schema.TypeString:
+		out.strs = sc.strReg(nd.reg, n)
+	default:
+		out.ints = sc.intReg(nd.reg, n)
+	}
+	for i, w := range nd.whens {
+		if !conds[i].take(sc.blkRows, left, take) {
+			continue
+		}
+		if err := e.blend(nd, w.then, take, out, n, sc); err != nil {
+			return batchValues{}, err
+		}
+	}
+	if nd.els != nil && left.Any() {
+		if err := e.blend(nd, nd.els, left, out, n, sc); err != nil {
+			return batchValues{}, err
+		}
+	}
+	return out, nil
+}
+
+// blend evaluates branch br for the rows of take and sets them in out.
+func (e *batchExpr) blend(nd, br *exprNode, take bitset.Bits, out batchValues, n int, sc *exprScratch) error {
+	if br.isNull() {
+		return nil
+	}
+	sc.active = take
+	v, err := e.evalNode(br, n, sc)
+	if err != nil {
+		return err
+	}
+	for wi, w := range take {
+		if v.valid != nil {
+			w &= v.valid[wi]
+		}
+		out.valid[wi] |= w
+		for ; w != 0; w &= w - 1 {
+			j := wi<<6 | bits.TrailingZeros64(w)
+			switch {
+			case nd.typ == schema.TypeString && v.table != nil:
+				out.strs[j] = v.table.bytes(v.ints[j])
+			case nd.typ == schema.TypeString:
+				out.strs[j] = v.strs[j]
+			case nd.typ == schema.TypeFloat64 && v.floats == nil:
+				out.floats[j] = float64(v.ints[j])
+			case nd.typ == schema.TypeFloat64:
+				out.floats[j] = v.floats[j]
+			default:
+				out.ints[j] = v.ints[j]
+			}
+		}
+	}
+	return nil
+}
+
+// caseSpan bounds a CASE's values by those of its branches.
+func (e *batchExpr) caseSpan(nd *exprNode, stats func(schema.Column) (span, bool, bool)) (r span, isNull, ok bool) {
+	isNull = true
+	branches := make([]*exprNode, 0, len(nd.whens)+1)
+	for _, w := range nd.whens {
+		branches = append(branches, w.then)
+	}
+	if nd.els != nil {
+		branches = append(branches, nd.els)
+	}
+	for _, b := range branches {
+		br, bNull, ok := e.nodeSpan(b, stats)
+		switch {
+		case !ok:
+			return span{}, false, false
+		case bNull:
+		case isNull:
+			r, isNull = br, false
+		default:
+			r = r.union(br)
+		}
+	}
+	return r, isNull, true
+}

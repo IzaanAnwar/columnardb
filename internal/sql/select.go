@@ -183,19 +183,6 @@ func (p *sqlParser) nullsOrder() (nullsFirst bool, err error) {
 	return false, p.errorf("expected FIRST or LAST after NULLS")
 }
 
-// acceptWord consumes an identifier that is word in any ASCII case.
-func (p *sqlParser) acceptWord(word string) bool {
-	t := p.peek()
-	if t.kind != tokIdent {
-		return false
-	}
-	if up, _ := keyword(t.text); up != word {
-		return false
-	}
-	p.i++
-	return true
-}
-
 func (p *sqlParser) limits(st *statement) error {
 	var err error
 	if p.acceptKeyword("LIMIT") {
@@ -245,5 +232,11 @@ func walkConditions(e plan.Expr, fn func(plan.CompareScalar)) {
 		walkConditions(x.Term, fn)
 	case plan.CompareScalar:
 		fn(x)
+	case plan.CompareExpr:
+		args := []plan.Scalar{plan.ColRef{Name: x.Column}}
+		for _, v := range x.Values {
+			args = append(args, plan.Const{Value: v})
+		}
+		fn(plan.CompareScalar{Op: x.Op, Args: args})
 	}
 }
