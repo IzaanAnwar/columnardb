@@ -90,7 +90,7 @@ func TestGroupBy_LimitNearMaxInt(t *testing.T) {
 	t.Parallel()
 	db := newGroupEdgeDB(t)
 	insertRows(t, db, map[string]any{"id": int64(1), "dense": int64(1)}, map[string]any{"id": int64(2), "dense": int64(2)})
-	res, err := db.Query().GroupBy("dense").Aggregate(CountAll()).Limit(math.MaxInt).Offset(1).Run(context.Background())
+	res, err := db.Query().GroupBy("dense").Aggregate(CountAll()).OrderBy(Asc("dense")).Limit(math.MaxInt).Offset(1).Run(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}

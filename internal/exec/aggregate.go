@@ -1,7 +1,6 @@
 package exec
 
 import (
-	"cmp"
 	"context"
 	"fmt"
 	"slices"
@@ -109,40 +108,46 @@ func aggResult(keys []schema.Column, aggs []boundAgg) *Table {
 }
 
 // orderResult sorts and limits an aggregate result by its output columns.
-// Without OrderBy, groups come out ordered by their keys.
+// Without OrderBy the groups keep the order they were built in, which
+// depends on how the rows were split among workers: no order is promised,
+// so none is paid for.
 func orderResult(q *plan.Query, res *Table) (*Table, error) {
 	idx, err := q.OrderColumns()
 	if err != nil {
 		return nil, err
-	}
-	compare := func(a, b int) int {
-		for i, o := range q.Order {
-			c := vector.Compare(res.Vecs[idx[i]], a, b)
-			if o.IsDesc {
-				c = -c
-			}
-			if c != 0 {
-				return c
-			}
-		}
-		// Group keys are unique, so they settle ties in one order whichever
-		// worker met a group first.
-		for i := range q.GroupBy {
-			if c := vector.Compare(res.Vecs[i], a, b); c != 0 {
-				return c
-			}
-		}
-		return cmp.Compare(a, b)
 	}
 	from := min(q.Offset, res.Len())
 	keep := res.Len()
 	if q.Limit >= 0 {
 		keep = from + min(q.Limit, res.Len()-from)
 	}
-	perm := firstRows(res.Len(), keep, compare)[from:]
+	if len(idx) == 0 {
+		if from == 0 && keep == res.Len() {
+			return res, nil
+		}
+		return sliceTable(res, from, keep-from), nil
+	}
+	cols := make([]columnOrder, 0, len(idx)+len(q.GroupBy))
+	for i, c := range idx {
+		cols = append(cols, columnOrder{res.Vecs[c], q.Order[i].IsDesc})
+	}
+	// Group keys are unique, so they settle ties in one order whichever
+	// worker met a group first.
+	for i := range q.GroupBy {
+		cols = append(cols, columnOrder{vec: res.Vecs[i]})
+	}
+	perm := firstRows(res.Len(), keep, rowComparator(cols))[from:]
 	out := &Table{Columns: res.Columns, Vecs: make([]*vector.Vector, len(res.Vecs))}
 	for i, v := range res.Vecs {
 		out.Vecs[i] = v.Permute(perm)
 	}
 	return out, nil
+}
+
+func sliceTable(t *Table, from, n int) *Table {
+	out := &Table{Columns: t.Columns, Vecs: make([]*vector.Vector, len(t.Vecs))}
+	for i, v := range t.Vecs {
+		out.Vecs[i] = v.Slice(from, n)
+	}
+	return out
 }

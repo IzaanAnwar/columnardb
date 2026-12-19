@@ -96,7 +96,8 @@ func (q *Query) clone() *Query {
 // '%abc%', and AND, OR, NOT and parentheses. Aggregates are COUNT(*),
 // COUNT, COUNT(DISTINCT col), SUM, AVG, MIN and MAX. There are no joins
 // or expressions: this is a front end for the query builder, not a
-// general SQL engine.
+// general SQL engine. As in SQL, a GROUP BY without ORDER BY returns its
+// groups in no particular order, which may differ from run to run.
 func (db *DB) SQL(ctx context.Context, query string) (*Result, error) {
 	spec, err := sql.Parse(query)
 	if err != nil {
@@ -137,7 +138,9 @@ func (q *Query) Select(columns ...string) *Query {
 	return c
 }
 
-// GroupBy groups rows by columns before aggregating.
+// GroupBy groups rows by columns before aggregating. The groups come
+// back in no particular order, which may differ from run to run; use
+// OrderBy to fix one.
 func (q *Query) GroupBy(columns ...string) *Query {
 	c := q.clone()
 	c.spec.GroupBy = append([]string(nil), columns...)

@@ -317,6 +317,14 @@ func resultRows(res *Result) [][]any {
 	return rows
 }
 
+// sortedRows prints the rows of a result whose order is unspecified, such
+// as a GROUP BY without ORDER BY, in a fixed order.
+func sortedRows(res *Result) string {
+	rows := resultRows(res)
+	slices.SortFunc(rows, func(a, b []any) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	return fmt.Sprint(rows)
+}
+
 // TestGroupBy_NaNKeysCannotBeStored pins why float keys need no NaN
 // canonicalization: no NaN can reach a segment.
 func TestGroupBy_NaNKeysCannotBeStored(t *testing.T) {

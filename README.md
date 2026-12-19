@@ -39,7 +39,8 @@ Columnar is **not**:
   `COUNT`, `COUNT(DISTINCT col)`, `SUM`, `AVG`, `MIN` and `MAX`. There are
   no joins, subqueries, `SELECT DISTINCT`, `HAVING`, or expressions such as
   `a + b`, and no `INSERT`, `UPDATE` or `DELETE` statements: rows are
-  inserted and deleted through the Go API or the CLI
+  inserted and deleted through the Go API or the CLI. As in SQL, `GROUP BY`
+  without `ORDER BY` returns groups in no particular order
 - A transactional system: one `InsertBatch` call is atomic, but there are
   no transactions across calls
 - A multi-writer store: one process writes at a time (a second writer gets
