@@ -20,6 +20,8 @@ type batchExpr struct {
 	cols []schema.Column
 	root *exprNode
 	regs int
+	// memos counts the nodes that keep per-segment memos in the scratch.
+	memos int
 	// isNull is set when a NULL constant makes every value null.
 	isNull bool
 }
@@ -30,26 +32,33 @@ type exprNode struct {
 	typ schema.ColumnType
 	// col is the input of a column node, or -1.
 	col int
-	// isConst nodes hold ci or cf, by typ.
+	// isConst nodes hold ci, cf or cs, by typ.
 	isConst bool
 	ci      int64
 	cf      float64
+	cs      []byte
 	op      plan.ArithOp // ArithUnknown for negation and calls
-	fn      timeFn
+	fn      callFn
 	unit    timeUnit
+	re      *rewrite
 	x, y    *exprNode
 	name    string
 	reg     int
 	// conv is the first of two registers for x and y as floats.
 	conv int
+	// memo is the index of the node's memo in the scratch.
+	memo int
 }
 
-type timeFn uint8
+type callFn uint8
 
 const (
-	fnNone timeFn = iota
+	fnNone callFn = iota
 	fnExtract
 	fnTrunc
+	fnStrlen
+	fnLength
+	fnRegexpReplace
 )
 
 func (n *exprNode) isNull() bool { return n.isConst && n.typ == "" }
@@ -150,8 +159,12 @@ func (e *batchExpr) node(s plan.Scalar) (*exprNode, error) {
 	return nil, fmt.Errorf("unsupported expression %T", s)
 }
 
-// call binds extract(unit, t) and date_trunc(unit, t) of a timestamp t.
+// call binds a string function, or extract(unit, t) or date_trunc(unit,
+// t) of a timestamp t.
 func (e *batchExpr) call(c plan.Call) (*exprNode, error) {
+	if isStringFn(c.Fn) {
+		return e.stringCall(c)
+	}
 	fn, unit, err := timeCall(c)
 	if err != nil {
 		return nil, err
@@ -171,8 +184,8 @@ func (e *batchExpr) call(c plan.Call) (*exprNode, error) {
 }
 
 // timeCall reads a call of a time function: its unit is a constant.
-func timeCall(c plan.Call) (timeFn, timeUnit, error) {
-	var fn timeFn
+func timeCall(c plan.Call) (callFn, timeUnit, error) {
+	var fn callFn
 	switch c.Fn {
 	case "extract":
 		fn = fnExtract
@@ -225,7 +238,7 @@ func (e *batchExpr) constNode(v any) (*exprNode, error) {
 	case float64:
 		n.typ, n.cf = schema.TypeFloat64, x
 	case string:
-		n.typ = schema.TypeString
+		n.typ, n.cs = schema.TypeString, []byte(x)
 	case bool:
 		n.typ = schema.TypeBool
 	default:
@@ -254,10 +267,13 @@ func (e *batchExpr) typ() schema.ColumnType {
 }
 
 // batchValues is a batch of an expression's values: ints or floats, by
-// type.
+// type, or strings. Strings are either codes, in ints, of table, or one
+// slice per row in strs.
 type batchValues struct {
 	ints   []int64
 	floats []float64
+	table  *codeTable
+	strs   [][]byte
 }
 
 // exprScratch holds the inputs and registers of an evaluation.
@@ -274,6 +290,7 @@ type exprScratch struct {
 	validBuf bitset.Bits
 	ints     [][]int64
 	floats   [][]float64
+	strScratch
 }
 
 var exprScratchPool = sync.Pool{New: func() any { return new(exprScratch) }}
@@ -329,6 +346,7 @@ func (sc *exprScratch) gather(i int, t schema.ColumnType, cv format.ChunkView, r
 func (e *batchExpr) evalRows(seg *format.Segment, blk int, cols []int, rows []int32, sc *exprScratch) (batchValues, error) {
 	n := len(rows)
 	sc.valid = nil
+	sc.enter(e, seg)
 	for i, c := range e.cols {
 		if cols[i] < 0 {
 			sc.inputs = atLeast(sc.inputs, i+1)
@@ -340,7 +358,13 @@ func (e *batchExpr) evalRows(seg *format.Segment, blk int, cols []int, rows []in
 		if err != nil {
 			return batchValues{}, err
 		}
-		sc.gather(i, c.Type, cv, rows)
+		if c.Type == schema.TypeString {
+			if err := sc.gatherStrings(i, seg, cols[i], cv, rows); err != nil {
+				return batchValues{}, err
+			}
+		} else {
+			sc.gather(i, c.Type, cv, rows)
+		}
 		if valid := format.Words(cv.Valid); valid != nil {
 			sc.markNull(n, valid, rows)
 		}
@@ -350,7 +374,13 @@ func (e *batchExpr) evalRows(seg *format.Segment, blk int, cols []int, rows []in
 
 // zeros sets input i to n zero values.
 func (sc *exprScratch) zeros(i int, t schema.ColumnType, n int) batchValues {
-	if t == schema.TypeFloat64 {
+	switch t {
+	case schema.TypeString:
+		sc.inStrs = atLeast(sc.inStrs, i+1)
+		sc.inStrs[i] = resize(sc.inStrs[i], n)
+		clear(sc.inStrs[i])
+		return batchValues{strs: sc.inStrs[i]}
+	case schema.TypeFloat64:
 		sc.inFlts = atLeast(sc.inFlts, i+1)
 		sc.inFlts[i] = resize(sc.inFlts[i], n)
 		clear(sc.inFlts[i])
@@ -389,7 +419,10 @@ func (e *batchExpr) evalNode(nd *exprNode, n int, sc *exprScratch) (batchValues,
 	case nd.col >= 0:
 		return sc.inputs[nd.col], nil
 	case nd.isConst:
-		if nd.typ == schema.TypeFloat64 {
+		switch nd.typ {
+		case schema.TypeString:
+			return batchValues{strs: sc.constStrings(nd.reg, n, nd.cs)}, nil
+		case schema.TypeFloat64:
 			out := sc.floatReg(nd.reg, n)
 			for i := range out {
 				out[i] = nd.cf
@@ -407,6 +440,10 @@ func (e *batchExpr) evalNode(nd *exprNode, n int, sc *exprScratch) (batchValues,
 		return batchValues{}, err
 	}
 	switch {
+	case nd.fn == fnStrlen || nd.fn == fnLength:
+		return stringLengths(nd, x, n, sc), nil
+	case nd.fn == fnRegexpReplace:
+		return replaceStrings(nd, x, n, sc), nil
 	case nd.fn == fnExtract:
 		out := sc.intReg(nd.reg, n)
 		extractTime(nd.unit, out, x.ints)

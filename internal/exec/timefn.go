@@ -220,7 +220,7 @@ func truncRange(u timeUnit, r span) (span, bool) {
 }
 
 // evalTimeCall applies extract or date_trunc to the timestamps of v.
-func evalTimeCall(fn timeFn, u timeUnit, v *vector.Vector, name string) (*vector.Vector, error) {
+func evalTimeCall(fn callFn, u timeUnit, v *vector.Vector, name string) (*vector.Vector, error) {
 	isNull := v.Valid != nil && v.Valid.Count() == 0
 	if v.Type != schema.TypeTimestamp && !isNull {
 		return nil, fmt.Errorf("%s: needs a timestamp, not a %s value", name, v.Type)

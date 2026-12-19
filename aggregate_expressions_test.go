@@ -341,6 +341,17 @@ func bruteEval(s plan.Scalar, row map[string]any) (any, error) {
 		}
 		return bruteArith(x.Op, l, r)
 	case plan.Call:
+		if x.Fn == "strlen" || x.Fn == "length" || x.Fn == "regexp_replace" {
+			v, err := bruteEval(x.Args[0], row)
+			if err != nil || v == nil {
+				return nil, err
+			}
+			var consts []any
+			for _, a := range x.Args[1:] {
+				consts = append(consts, a.(plan.Const).Value)
+			}
+			return bruteStringCall(x.Fn, v.(string), consts)
+		}
 		v, err := bruteEval(x.Args[1], row)
 		if err != nil || v == nil {
 			return nil, err
@@ -397,12 +408,13 @@ func TestSQL_AggregatesOfExpressionsNotSupported(t *testing.T) {
 	t.Parallel()
 	db, _ := loadExprAggDB(t, 2)
 	tests := []struct{ query, wantErr string }{
-		{"SELECT AVG(length(f)) FROM t", "function length is not supported yet"},
+		{"SELECT AVG(length(f)) FROM t", "length(f): length needs a string, not a float64 value"},
+		{"SELECT AVG(lower(f)) FROM t", "function lower is not supported yet"},
 		{"SELECT SUM(v + f) FROM t", "sum((v + f)) is not supported yet"},
 		{"SELECT SUM(1) FROM t", "sum(1) is not supported yet"},
 		{"SELECT SUM(v + 'a') FROM t", "cannot apply + to a string value"},
 		{"SELECT MIN(nope + 1) FROM t", "unknown column"},
-		{"SELECT g + 1, SUM(v + 1) FROM t GROUP BY g + 1, length(v)", "function length is not supported yet"},
+		{"SELECT g + 1, SUM(v + 1) FROM t GROUP BY g + 1, length(v)", "length(v): length needs a string, not a int64 value"},
 	}
 	for _, tt := range tests {
 		if _, err := db.SQL(context.Background(), tt.query); err == nil || !strings.Contains(err.Error(), tt.wantErr) {

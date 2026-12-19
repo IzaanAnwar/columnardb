@@ -45,10 +45,15 @@ type segmentShare int
 // takeCodes reports whether a code array for a dictionary of n entries
 // fits, and charges it if so.
 func (s *segmentShare) takeCodes(n int) bool {
-	if n > maxCodeArray || 4*n > int(*s) {
+	return n <= maxCodeArray && s.take(4*n)
+}
+
+// take reports whether n bytes fit, and charges them if so.
+func (s *segmentShare) take(n int) bool {
+	if n > int(*s) {
 		return false
 	}
-	*s -= segmentShare(4 * n)
+	*s -= segmentShare(n)
 	return true
 }
 

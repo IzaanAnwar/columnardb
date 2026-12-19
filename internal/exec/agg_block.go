@@ -28,13 +28,13 @@ func effectiveSel(s *blockSel, cv format.ChunkView, tmp bitset.Bits) (bitset.Bit
 }
 
 // updateBlock folds the selected rows of one block into acc.
-func (b *boundAgg) updateBlock(acc *accumulator, s *blockSel, tmp bitset.Bits) error {
+func (b *boundAgg) updateBlock(acc *accumulator, s *blockSel, tmp bitset.Bits, scs *exprScratches) error {
 	if b.Fn == plan.AggCountAll {
 		acc.count += int64(s.count)
 		return nil
 	}
 	if b.expr != nil {
-		return b.updateArgBlock(acc, s, tmp)
+		return b.updateArgBlock(acc, s, tmp, scs)
 	}
 	seg := s.segment()
 	col := seg.ColumnIndex(b.col.Name)
