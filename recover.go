@@ -76,6 +76,12 @@ func (db *DB) recover() error {
 		_ = db.log.Close()
 		return err
 	}
+	// The log appended to may have been created by an open that failed
+	// before ordering its directory entry.
+	if err := fsutil.OrderDir(dir); err != nil {
+		_ = db.log.Close()
+		return fmt.Errorf("columnardb: %w", err)
+	}
 	return nil
 }
 

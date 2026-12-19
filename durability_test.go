@@ -268,8 +268,9 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 	if !synced {
 		t.Error("the retired log or an orphan was removed before the datastore directory was fully synced")
 	}
-	if full != 1 || barriers != 0 {
-		t.Errorf("open: %d full syncs and %d barriers, want 1 and 0", full, barriers)
+	// the log directory, ordered once before writes
+	if full != 1 || barriers != 1 {
+		t.Errorf("open: %d full syncs and %d barriers, want 1 and 1", full, barriers)
 	}
 	if _, err := os.Stat(retired); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("retired log after open: %v, want it removed", err)
@@ -341,6 +342,53 @@ func TestOpen_FlushesTheRowsItReplays(t *testing.T) {
 	})
 	if seg < 0 || !slices.Contains(got[seg:], "full .") {
 		t.Fatalf("Open issued %q, want a segment written and its commit synced", got)
+	}
+}
+
+// A failed Open can leave the next log created but its directory entry
+// unordered; the retry appends to that log, so it orders the entry before
+// taking writes, or a synced insert could be lost with it.
+func TestOpen_OrdersTheLogDirectoryItAppendsTo(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	logDir := filepath.Join(dir, walDir)
+	next := wal.Path(logDir, db.log.Seq()+1)
+	crash(t, db)
+
+	old := fsutil.Barrier
+	t.Cleanup(func() { fsutil.Barrier = old })
+	fsutil.Barrier = func(f *os.File) error {
+		if filepath.Clean(f.Name()) == filepath.Clean(logDir) {
+			return syscall.EIO
+		}
+		return old(f)
+	}
+	if db, err := Open(dir, WithDurability(DurabilitySync)); err == nil {
+		db.Close()
+		t.Fatal("Open succeeded although the log directory failed its barrier")
+	}
+	fsutil.Barrier = old
+	if !allExist(next) {
+		t.Fatal("the failed Open did not leave the next log behind; the test needs it")
+	}
+
+	got := recordSyncs(t, dir, func() error {
+		db, err = Open(dir, WithDurability(DurabilitySync))
+		return err
+	})
+	defer db.Close()
+	if !slices.Contains(got, "barrier wal") {
+		t.Fatalf("Open issued %q, want the log directory ordered", got)
+	}
+	got = recordSyncs(t, dir, func() error { return db.InsertRow(int64(2), "y") })
+	if want := "full wal/" + filepath.Base(next); !slices.Contains(got, want) {
+		t.Fatalf("insert issued %q, want %q", got, want)
 	}
 }
 
