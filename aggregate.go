@@ -89,11 +89,14 @@ func aggResult(keys []schema.Column, aggs []boundAgg) *Result {
 // orderResult sorts and limits an aggregate result by its output columns.
 // Without OrderBy, groups come out ordered by their keys.
 func (q *Query) orderResult(res *Result) (*Result, error) {
-	idx := make([]int, len(q.order))
-	for i, o := range q.order {
-		var err error
-		if idx[i], err = q.outputColumn(res, o.Column); err != nil {
-			return nil, err
+	idx := q.orderAt
+	if idx == nil {
+		idx = make([]int, len(q.order))
+		for i, o := range q.order {
+			var err error
+			if idx[i], err = q.outputColumn(res, o.Column); err != nil {
+				return nil, err
+			}
 		}
 	}
 	compare := func(a, b int) int {
@@ -153,7 +156,5 @@ func (q *Query) outputSource(i int) any {
 	if i < len(q.groupBy) {
 		return q.groupBy[i]
 	}
-	a := q.aggs[i-len(q.groupBy)]
-	a.alias = ""
-	return a
+	return q.aggs[i-len(q.groupBy)].unaliased()
 }

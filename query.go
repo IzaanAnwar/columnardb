@@ -16,6 +16,9 @@ type Query struct {
 	groupBy []string
 	aggs    []Agg
 	order   []Order
+	// orderAt, when set, holds the output column each order sorts by, as
+	// resolved by SQL from its SELECT list instead of by name.
+	orderAt []int
 	limit   int
 	offset  int
 }
@@ -84,6 +87,7 @@ func (q *Query) Aggregate(aggs ...Agg) *Query {
 func (q *Query) OrderBy(orders ...Order) *Query {
 	c := q.clone()
 	c.order = append([]Order(nil), orders...)
+	c.orderAt = nil
 	return c
 }
 

@@ -49,7 +49,12 @@ func TestSQL_DuplicateOutputNames(t *testing.T) {
 		{query: "SELECT f, SUM(i) AS f FROM t GROUP BY f", want: "[[1 7] [2 6]]"},
 		{query: "SELECT COUNT(*) AS f, f FROM t GROUP BY f", want: "[[1 1] [2 2]]"},
 		{query: "SELECT f, COUNT(*), COUNT(*) FROM t GROUP BY f ORDER BY count(*) DESC", want: "[[2 2 2] [1 1 1]]"},
+		{query: "SELECT SUM(i) AS f FROM t GROUP BY f ORDER BY f", want: "[[6] [7]]"},
+		{query: "SELECT SUM(i) AS f FROM t GROUP BY f ORDER BY f DESC", want: "[[7] [6]]"},
+		{query: "SELECT SUM(i) FROM t GROUP BY f ORDER BY f DESC", want: "[[6] [7]]"},
+		{query: "SELECT f, f FROM t GROUP BY f ORDER BY f DESC", want: "[[2 2] [1 1]]"},
 		{query: "SELECT SUM(i) AS x, COUNT(*) AS x FROM t ORDER BY x", wantErr: `order by "x" is ambiguous`},
+		{query: "SELECT SUM(i) FROM t GROUP BY f ORDER BY i", wantErr: `order by "i" is not a group column or aggregate`},
 		{query: "SELECT f, SUM(i) AS f FROM t GROUP BY f ORDER BY f", wantErr: `order by "f" is ambiguous`},
 	}
 	for _, tt := range tests {

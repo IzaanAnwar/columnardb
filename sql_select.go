@@ -32,6 +32,51 @@ type selectItem struct {
 	agg int
 }
 
+func (it selectItem) name(aggs []Agg) string {
+	if it.agg < 0 {
+		return it.col
+	}
+	return aggs[it.agg].Name()
+}
+
+// source identifies what the item computes, whatever its name.
+func (it selectItem) source(aggs []Agg) any {
+	if it.agg < 0 {
+		return it.col
+	}
+	return aggs[it.agg].unaliased()
+}
+
+// sqlOrder is one ORDER BY target, by name.
+type sqlOrder struct {
+	name string
+	desc bool
+}
+
+// orderColumn resolves an ORDER BY name to a result position: first
+// among the SELECT list's outputs, where it is ambiguous only if outputs
+// of that name compute different values, then among the group columns.
+// cols holds each item's result position.
+func orderColumn(o sqlOrder, items []selectItem, cols []int, aggs []Agg, groupBy []string) (int, error) {
+	found := -1
+	for j, it := range items {
+		switch {
+		case it.name(aggs) != o.name:
+		case found < 0:
+			found = j
+		case it.source(aggs) != items[found].source(aggs):
+			return -1, fmt.Errorf("order by %q is ambiguous: more than one output column has that name", o.name)
+		}
+	}
+	if found >= 0 {
+		return cols[found], nil
+	}
+	if i := slices.Index(groupBy, o.name); i >= 0 {
+		return i, nil
+	}
+	return -1, fmt.Errorf("%w: order by %q is not a group column or aggregate", ErrUnknownColumn, o.name)
+}
+
 var sqlAggs = map[string]func(string) Agg{"SUM": Sum, "AVG": Avg, "MIN": Min, "MAX": Max, "COUNT": Count}
 
 func (db *DB) parseSelect(text string) (*Query, sqlProjection, error) {
@@ -89,8 +134,26 @@ func (p *sqlParser) selectStatement(q *Query) (*Query, sqlProjection, error) {
 	} else if cols != nil {
 		q = q.Select(cols...)
 	}
-	if q, err = p.tail(q); err != nil {
+	var orders []sqlOrder
+	if q, orders, err = p.tail(q); err != nil {
 		return nil, proj, err
+	}
+	if len(orders) > 0 {
+		var at []int
+		by := make([]Order, len(orders))
+		for i, o := range orders {
+			by[i] = Order{Column: o.name, IsDesc: o.desc}
+			if proj.cols == nil {
+				continue
+			}
+			c, err := orderColumn(o, items, proj.cols, aggs, groupBy)
+			if err != nil {
+				return nil, proj, err
+			}
+			at = append(at, c)
+		}
+		q = q.OrderBy(by...)
+		q.orderAt = at
 	}
 	p.acceptSymbol(";")
 	if p.peek().kind != tokEOF {
@@ -170,20 +233,20 @@ func (p *sqlParser) byList() ([]string, error) {
 	}
 }
 
-func (p *sqlParser) tail(q *Query) (*Query, error) {
+func (p *sqlParser) tail(q *Query) (*Query, []sqlOrder, error) {
+	var orders []sqlOrder
 	if p.acceptKeyword("ORDER") {
 		if err := p.expectKeyword("BY"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
-		var orders []Order
 		for {
 			col, err := p.orderTarget()
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			o := Asc(col)
+			o := sqlOrder{name: col}
 			if p.acceptKeyword("DESC") {
-				o = Desc(col)
+				o.desc = true
 			} else {
 				p.acceptKeyword("ASC")
 			}
@@ -192,23 +255,22 @@ func (p *sqlParser) tail(q *Query) (*Query, error) {
 				break
 			}
 		}
-		q = q.OrderBy(orders...)
 	}
 	if p.acceptKeyword("LIMIT") {
 		n, err := p.count()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		q = q.Limit(n)
 	}
 	if p.acceptKeyword("OFFSET") {
 		n, err := p.count()
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		q = q.Offset(n)
 	}
-	return q, nil
+	return q, orders, nil
 }
 
 // orderTarget accepts a column, an alias, or an aggregate written out in
