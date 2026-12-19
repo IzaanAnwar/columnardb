@@ -38,7 +38,13 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 	case len(keys) == 0:
 		res, err = runGlobalAggregate(ctx, sc, aggs)
 	default:
-		res, err = runGroupBy(ctx, sc, keys, aggs, groupTopOf(q))
+		var top *groupTop
+		// A derived aggregate's value is not the column the group-by
+		// computes, so its top rows can't be picked there.
+		if ap.derive == nil {
+			top = groupTopOf(q)
+		}
+		res, err = runGroupBy(ctx, sc, keys, aggs, top)
 	}
 	if err != nil {
 		return nil, err

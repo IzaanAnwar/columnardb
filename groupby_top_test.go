@@ -40,6 +40,11 @@ func TestSQL_GroupByLimitMatchesFullOrder(t *testing.T) {
 		{"SELECT uid, SUM(small) AS x FROM t GROUP BY uid ORDER BY x, uid DESC", "LIMIT 10 OFFSET 3"},
 		{"SELECT uid, SUM(small) AS x FROM t GROUP BY uid ORDER BY uid DESC", "LIMIT 6"},
 		{"SELECT small, COUNT(*) FROM t GROUP BY small ORDER BY 2 DESC", "LIMIT 5 OFFSET 1000"},
+		{"SELECT small, COUNT(*) AS c FROM t WHERE id < 200 GROUP BY -small, small ORDER BY c", "LIMIT 3"},
+		{"SELECT uid, MIN(100 - small) AS m FROM t GROUP BY uid ORDER BY m, uid", "LIMIT 5"},
+		{"SELECT uid, MAX(100 - small) AS m, SUM(small) FROM t GROUP BY uid ORDER BY 2 DESC, uid", "LIMIT 4 OFFSET 2"},
+		{"SELECT uid, SUM(small + 1) AS a, SUM(small + 1) AS b FROM t GROUP BY uid ORDER BY b DESC, uid", "LIMIT 6"},
+		{"SELECT uid, MIN(small - 3) AS m, COUNT(*) AS c FROM t GROUP BY uid ORDER BY c DESC, m, uid", "LIMIT 5"},
 	}
 	for _, par := range []int{1, 4, 8} {
 		db := groupTopDB(t, par)
