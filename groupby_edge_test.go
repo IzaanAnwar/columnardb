@@ -6,6 +6,8 @@ import (
 	"math"
 	"runtime"
 	"testing"
+
+	"github.com/IzaanAnwar/columnardb/internal/exec"
 )
 
 func newGroupEdgeDB(t *testing.T, opts ...Option) *DB {
@@ -245,7 +247,7 @@ func TestGroupBy_DictionaryKeysShareTheMemoryBudget(t *testing.T) {
 		t.Fatalf("got %v, %v", res, err)
 	}
 	t.Logf("allocated %d KiB", n>>10)
-	if n > packedBudget+4<<20 {
-		t.Fatalf("%d selected rows allocated %d MiB, over the %d MiB budget", len(ids), n>>20, packedBudget>>20)
+	if n > exec.PackedBudget+4<<20 {
+		t.Fatalf("%d selected rows allocated %d MiB, over the %d MiB budget", len(ids), n>>20, exec.PackedBudget>>20)
 	}
 }

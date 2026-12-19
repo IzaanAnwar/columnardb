@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/IzaanAnwar/columnardb/internal/exec"
 	"github.com/IzaanAnwar/columnardb/internal/plan"
 	"github.com/IzaanAnwar/columnardb/internal/sql"
 )
@@ -28,6 +29,40 @@ func Asc(column string) Order { return Order{Column: column} }
 
 // Desc orders by column, largest first, nulls last.
 func Desc(column string) Order { return Order{Column: column, IsDesc: true} }
+
+// Agg is an aggregate to compute: build one with CountAll, Count, Sum,
+// Avg, Min or Max.
+type Agg struct {
+	a plan.Agg
+}
+
+// CountAll counts rows.
+func CountAll() Agg { return Agg{plan.Agg{Fn: plan.AggCountAll}} }
+
+// Count counts non-null values of column.
+func Count(column string) Agg { return Agg{plan.Agg{Fn: plan.AggCount, Column: column}} }
+
+// Sum adds up a numeric column; for a bool column it counts true values.
+// Integer sums that overflow int64 are an error.
+func Sum(column string) Agg { return Agg{plan.Agg{Fn: plan.AggSum, Column: column}} }
+
+// Avg averages a numeric column.
+func Avg(column string) Agg { return Agg{plan.Agg{Fn: plan.AggAvg, Column: column}} }
+
+// Min returns the smallest value of column.
+func Min(column string) Agg { return Agg{plan.Agg{Fn: plan.AggMin, Column: column}} }
+
+// Max returns the largest value of column.
+func Max(column string) Agg { return Agg{plan.Agg{Fn: plan.AggMax, Column: column}} }
+
+// As names the aggregate's output column.
+func (a Agg) As(alias string) Agg {
+	a.a.Alias = alias
+	return a
+}
+
+// Name returns the output column name.
+func (a Agg) Name() string { return a.a.Name() }
 
 // Query starts a query over every row.
 func (db *DB) Query() *Query { return &Query{db: db, spec: plan.Query{Limit: -1}} }
@@ -145,7 +180,7 @@ func (q *Query) Run(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	defer snap.release()
-	t, err := execute(ctx, snap.source(), &q.spec, q.db.opts.parallelism)
+	t, err := exec.Run(ctx, snap.source(), &q.spec, q.db.opts.parallelism)
 	if err != nil {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
@@ -160,7 +195,7 @@ func (q *Query) Count(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	defer snap.release()
-	n, err := countSelected(ctx, snap.source(), q.spec.Filter, q.db.opts.parallelism)
+	n, err := exec.Count(ctx, snap.source(), q.spec.Filter, q.db.opts.parallelism)
 	if err != nil {
 		return 0, fmt.Errorf("columnardb: %w", err)
 	}

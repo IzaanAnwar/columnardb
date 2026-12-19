@@ -1,6 +1,11 @@
 package columnardb
 
-import "github.com/IzaanAnwar/columnardb/internal/plan"
+import (
+	"time"
+
+	"github.com/IzaanAnwar/columnardb/internal/exec"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
+)
 
 // Expr is a filter over rows. Build one with Eq, Gt, And and the other
 // constructors in this file.
@@ -53,3 +58,8 @@ func Or(terms ...Expr) Expr { return plan.Or(terms...) }
 
 // Not selects rows term does not select, following SQL's handling of nulls.
 func Not(term Expr) Expr { return plan.Not(term) }
+
+// ParseTime parses the timestamp formats accepted in filters and imports:
+// RFC 3339 with or without fractional seconds, "2006-01-02 15:04:05" and
+// "2006-01-02", all read as UTC when they carry no zone.
+func ParseTime(s string) (time.Time, error) { return exec.ParseTime(s) }

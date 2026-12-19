@@ -4,6 +4,7 @@ import (
 	"iter"
 	"time"
 
+	"github.com/IzaanAnwar/columnardb/internal/exec"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/vector"
 )
@@ -20,9 +21,9 @@ type Result struct {
 	vecs    []*vector.Vector
 }
 
-func newResult(t *table) *Result {
-	r := &Result{Columns: make([]ResultColumn, len(t.cols)), vecs: t.vecs}
-	for i, c := range t.cols {
+func newResult(t *exec.Table) *Result {
+	r := &Result{Columns: make([]ResultColumn, len(t.Columns)), vecs: t.Vecs}
+	for i, c := range t.Columns {
 		r.Columns[i] = ResultColumn{Name: c.Name, Type: c.Type}
 	}
 	return r

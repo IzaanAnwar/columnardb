@@ -7,6 +7,7 @@ import (
 	"slices"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
+	"github.com/IzaanAnwar/columnardb/internal/exec"
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
 )
@@ -29,11 +30,11 @@ func (db *DB) Delete(ctx context.Context, filter Expr) (int64, error) {
 	if err := db.flushLocked(); err != nil {
 		return 0, err
 	}
-	parts := make([]part, len(db.segs))
+	parts := make([]exec.Part, len(db.segs))
 	for i, s := range db.segs {
-		parts[i] = part{seg: s.mapped.seg, deleted: s.deleted}
+		parts[i] = exec.Part{Seg: s.mapped.seg, Deleted: s.deleted}
 	}
-	hits, err := matchRows(ctx, source{schema: db.man.Schema, parts: parts}, filter, db.opts.parallelism)
+	hits, err := exec.MatchRows(ctx, exec.Source{Schema: db.man.Schema, Parts: parts}, filter, db.opts.parallelism)
 	if err != nil {
 		return 0, fmt.Errorf("columnardb: %w", err)
 	}
@@ -42,7 +43,7 @@ func (db *DB) Delete(ctx context.Context, filter Expr) (int64, error) {
 
 // commitDeletes adds hits, the newly deleted rows of each committed
 // segment, to its deletion vector.
-func (db *DB) commitDeletes(parts []part, hits []bitset.Bits) (int64, error) {
+func (db *DB) commitDeletes(parts []exec.Part, hits []bitset.Bits) (int64, error) {
 	if !slices.ContainsFunc(hits, func(h bitset.Bits) bool { return h != nil }) {
 		return 0, nil
 	}
@@ -57,7 +58,7 @@ func (db *DB) commitDeletes(parts []part, hits []bitset.Bits) (int64, error) {
 			kept = append(kept, seg)
 			continue
 		}
-		if d := parts[i].deleted; d != nil {
+		if d := parts[i].Deleted; d != nil {
 			del.Or(d)
 		}
 		count := uint64(del.Count())
