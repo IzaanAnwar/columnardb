@@ -2,7 +2,6 @@ package exec
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
@@ -107,7 +106,7 @@ func (a *accumulator) addValues(fn plan.AggFunc, v batchValues) {
 		if needsRange && len(v.floats) > 0 {
 			lo, hi := v.floats[0], v.floats[0]
 			for _, x := range v.floats {
-				lo, hi = math.Min(lo, x), math.Max(hi, x)
+				lo, hi = minFloat(lo, x), maxFloat(hi, x)
 			}
 			a.mergeFloatRange(lo, hi)
 		}

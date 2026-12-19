@@ -230,3 +230,92 @@ func orderValuesBy(a, b any, desc, nullsFirst bool) int {
 	}
 	return c
 }
+
+// TestSQL_MinMaxOrderNaNAsOrderByDoes pins DuckDB's MIN and MAX of floats:
+// NaN is above every number there as in ORDER BY, so MAX is NaN when any
+// value is and MIN is NaN only when every value is.
+func TestSQL_MinMaxOrderNaNAsOrderByDoes(t *testing.T) {
+	t.Parallel()
+	db := newOrderNullsDB(t)
+	if err := db.Insert(
+		map[string]any{"id": int64(1), "n": int64(2)},
+		map[string]any{"id": int64(2)},
+		map[string]any{"id": int64(3), "n": int64(0)},
+		map[string]any{"id": int64(4), "n": int64(-3)},
+		map[string]any{"id": int64(5)},
+	); err != nil {
+		t.Fatal(err)
+	}
+	for _, tt := range []struct{ query, want string }{
+		{"SELECT MAX(n / 0), MIN(n / 0) FROM t", "[[NaN -Inf]]"},
+		{"SELECT MAX(n / 0), MIN(n / 0) FROM t WHERE n = 0", "[[NaN NaN]]"},
+		{"SELECT MAX(n / 0), MIN(n / 0) FROM t WHERE n IS NULL", "[[<nil> <nil>]]"},
+		{"SELECT id % 2 AS k, MAX(n / 0), MIN(n / 0) FROM t GROUP BY k ORDER BY k", "[[0 -Inf -Inf] [1 NaN +Inf]]"},
+	} {
+		res, err := db.SQL(context.Background(), tt.query)
+		if err != nil {
+			t.Errorf("%s: %v", tt.query, err)
+			continue
+		}
+		if got := fmt.Sprint(resultRows(res)); got != tt.want {
+			t.Errorf("%s:\n got %s\nwant %s", tt.query, got, tt.want)
+		}
+	}
+}
+
+// TestSQL_MinMaxMatchOrderBy checks that MIN(x) and MAX(x) are the first
+// non-null x of ORDER BY x and ORDER BY x DESC, over values that hold NaN,
+// infinities and nulls, overall and per group.
+func TestSQL_MinMaxMatchOrderBy(t *testing.T) {
+	t.Parallel()
+	for _, par := range []int{1, 4, 8} {
+		db := orderNullsDB(t, par)
+		for _, x := range []string{"n / (n % 3)", "(n + 10) / ((n + 10) % 3)"} {
+			checkMinMaxMatchOrderBy(t, db, par, x)
+		}
+	}
+}
+
+func checkMinMaxMatchOrderBy(t *testing.T, db *DB, par int, x string) {
+	t.Helper()
+	ctx := context.Background()
+	aggs, err := db.SQL(ctx, "SELECT uid % 7 AS k, MIN("+x+"), MAX("+x+") FROM t GROUP BY k ORDER BY k")
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, err := db.SQL(ctx, "SELECT uid % 7 AS k, "+x+" AS x FROM t GROUP BY k, x ORDER BY k, x")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Per k, the first and last non-null x of the ordered values.
+	var want [][]any
+	for _, r := range resultRows(values) {
+		if len(want) == 0 || orderValues(want[len(want)-1][0], r[0]) != 0 {
+			want = append(want, []any{r[0], nil, nil})
+		}
+		if g := want[len(want)-1]; r[1] != nil {
+			if g[1] == nil {
+				g[1] = r[1]
+			}
+			g[2] = r[1]
+		}
+	}
+	if got, w := fmt.Sprint(resultRows(aggs)), fmt.Sprint(want); got != w {
+		t.Errorf("parallelism %d: per group MIN, MAX of %s:\n got %s\nwant %s", par, x, got, w)
+	}
+	total, err := db.SQL(ctx, "SELECT MIN("+x+"), MAX("+x+") FROM t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	first, err := db.SQL(ctx, "SELECT "+x+" AS x FROM t GROUP BY x ORDER BY x LIMIT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	last, err := db.SQL(ctx, "SELECT "+x+" AS x FROM t GROUP BY x ORDER BY x DESC LIMIT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, w := fmt.Sprint(resultRows(total)), fmt.Sprint([][]any{{first.Value(0, 0), last.Value(0, 0)}}); got != w {
+		t.Errorf("parallelism %d: MIN, MAX of %s = %s, want %s", par, x, got, w)
+	}
+}

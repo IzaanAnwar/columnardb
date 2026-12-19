@@ -57,6 +57,29 @@ func compareFloats(x, y float64) int {
 	return btoi(math.IsNaN(x)) - btoi(math.IsNaN(y))
 }
 
+// minFloat and maxFloat are MIN and MAX in the order of compareFloats:
+// NaN is above every number, so MIN is NaN only when every value is and
+// MAX is NaN when any value is. Zeros pick as math.Min and math.Max do.
+func minFloat(x, y float64) float64 {
+	switch {
+	case math.IsNaN(x):
+		return y
+	case math.IsNaN(y):
+		return x
+	}
+	return math.Min(x, y)
+}
+
+func maxFloat(x, y float64) float64 {
+	switch {
+	case math.IsNaN(x):
+		return x
+	case math.IsNaN(y):
+		return y
+	}
+	return math.Max(x, y)
+}
+
 // columnOrder is one column of a sort.
 type columnOrder struct {
 	vec *vector.Vector
