@@ -13,13 +13,17 @@ import (
 // A child forked by another goroutine holds a copy of every descriptor until
 // it execs; closing ours alone must not leave the lock held by that copy.
 func TestUnlock_ReleasesWhileAChildHoldsTheDescriptor(t *testing.T) {
+	trueCmd, err := exec.LookPath("true")
+	if err != nil {
+		t.Fatalf("no child to fork: %v", err)
+	}
 	path := filepath.Join(t.TempDir(), "lock")
 	var stop atomic.Bool
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		for !stop.Load() {
-			_ = exec.Command("true").Run()
+			_ = exec.Command(trueCmd).Run()
 		}
 	}()
 	defer func() { stop.Store(true); <-done }()
