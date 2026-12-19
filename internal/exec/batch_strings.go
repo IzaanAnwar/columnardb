@@ -109,6 +109,12 @@ func (sc *exprScratch) forget() {
 	clear(sc.tables)
 	clear(sc.inStrs)
 	clear(sc.strRegs)
+	// Inputs point into the segment: without a memory map, its whole buffer.
+	clear(sc.inputs)
+	sc.blkRows, sc.active = nil, nil
+	if cap(sc.arena) > maxRetainedBytes {
+		sc.arena = nil
+	}
 }
 
 func putScratch(sc *exprScratch) {

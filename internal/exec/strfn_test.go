@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
 
@@ -90,5 +91,42 @@ func TestBatchExpr_StringFunctionsRunPerCode(t *testing.T) {
 	}
 	if m := sc.memos[e.root.x.memo]; len(m.table.ends) != 40 {
 		t.Errorf("regexp_replace ran %d times over 40 codes", len(m.table.ends))
+	}
+}
+
+// A pooled scratch must not keep a segment's bytes alive: without a
+// memory map they are the segment's whole buffer.
+func TestExprScratch_ForgetsSegmentBytes(t *testing.T) {
+	t.Parallel()
+	var recs []map[string]any
+	for i := range 5000 {
+		recs = append(recs, map[string]any{"id": int64(i), "name": fmt.Sprintf("unique-%d", i)})
+	}
+	seg := memSource(t, groupTestSchema, 1024, recs).Parts[0].Seg
+	col := seg.ColumnIndex("name")
+	if seg.Footer.Columns[col].StrKind != format.StrPlain {
+		t.Fatal("name must be stored plain")
+	}
+	call := plan.Call{Fn: "regexp_replace", Args: []plan.Scalar{plan.ColRef{Name: "name"}, plan.Const{Value: "-"}, plan.Const{Value: "_"}}}
+	e, err := compileExpr(groupTestSchema, call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := new(exprScratch)
+	if _, err := e.evalRows(seg, 0, []int{col}, ascendingRows()[:1024], sc); err != nil {
+		t.Fatal(err)
+	}
+	sc.arena = make([]byte, 0, maxRetainedBytes+1)
+	sc.forget()
+	for i, in := range sc.inputs {
+		if in.strs != nil || in.table != nil || in.ints != nil || in.valid != nil {
+			t.Errorf("input %d still holds %d strings", i, len(in.strs))
+		}
+	}
+	if cap(sc.arena) > maxRetainedBytes {
+		t.Errorf("the arena keeps %d bytes", cap(sc.arena))
+	}
+	if sc.blkRows != nil {
+		t.Error("the scratch keeps the batch's rows")
 	}
 }
