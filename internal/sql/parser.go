@@ -183,10 +183,26 @@ func (p *sqlParser) asCondition(t any) (plan.Expr, error) {
 }
 
 func (p *sqlParser) asValue(t any) (plan.Scalar, error) {
-	if s, ok := t.(plan.Scalar); ok {
-		return s, nil
+	switch x := t.(type) {
+	case decimalLit:
+		return x.constant(), nil
+	case interval:
+		return nil, errIntervalUse
+	case plan.Scalar:
+		return x, nil
 	}
 	return nil, p.errorf("expected a value, not a condition")
+}
+
+// checkOperand rejects a condition as an operand of arithmetic; constants
+// stay unconverted so that they can fold.
+func (p *sqlParser) checkOperand(t any) error {
+	switch t.(type) {
+	case decimalLit, interval:
+		return nil
+	}
+	_, err := p.asValue(t)
+	return err
 }
 
 // value parses an expression that must be a value.
@@ -343,8 +359,7 @@ func (p *sqlParser) arith(operand func() (any, error), symbols ...string) (any, 
 		if t.kind != tokSymbol || !slices.Contains(symbols, t.text) {
 			return l, nil
 		}
-		x, err := p.asValue(l)
-		if err != nil {
+		if err := p.checkOperand(l); err != nil {
 			return nil, err
 		}
 		p.i++
@@ -352,12 +367,40 @@ func (p *sqlParser) arith(operand func() (any, error), symbols ...string) (any, 
 		if err != nil {
 			return nil, err
 		}
-		y, err := p.asValue(r)
-		if err != nil {
+		if err := p.checkOperand(r); err != nil {
 			return nil, err
 		}
-		l = plan.Arith{Op: arithOps[t.text], L: x, R: y}
+		op := arithOps[t.text]
+		if l, err = p.fold(op, l, r); err != nil {
+			return nil, err
+		}
 	}
+}
+
+// fold computes op on constants where the result is exact, and otherwise
+// returns the operation.
+func (p *sqlParser) fold(op plan.ArithOp, l, r any) (any, error) {
+	_, lInterval := l.(interval)
+	_, rInterval := r.(interval)
+	if lInterval || rInterval {
+		return foldInterval(op, l, r)
+	}
+	x, lDecimal := l.(decimalLit)
+	y, rDecimal := r.(decimalLit)
+	if lDecimal && rDecimal {
+		if d, ok := foldDecimal(op, x, y); ok {
+			return d, nil
+		}
+	}
+	lv, err := p.asValue(l)
+	if err != nil {
+		return nil, err
+	}
+	rv, err := p.asValue(r)
+	if err != nil {
+		return nil, err
+	}
+	return plan.Arith{Op: op, L: lv, R: rv}, nil
 }
 
 func (p *sqlParser) unary() (any, error) {
@@ -367,11 +410,14 @@ func (p *sqlParser) unary() (any, error) {
 	if t := p.peek(); t.kind == tokNumber {
 		// Negated as text, so -9223372036854775808 stays an integer.
 		p.i++
-		return number("-" + t.text)
+		return literal("-" + t.text)
 	}
 	t, err := p.unary()
 	if err != nil {
 		return nil, err
+	}
+	if d, ok := t.(decimalLit); ok {
+		return d.neg()
 	}
 	x, err := p.asValue(t)
 	if err != nil {
@@ -407,7 +453,7 @@ func (p *sqlParser) primary() (any, error) {
 	switch {
 	case t.kind == tokNumber:
 		p.i++
-		return number(t.text)
+		return literal(t.text)
 	case t.kind == tokString:
 		p.i++
 		return plan.Const{Value: t.text}, nil
@@ -436,6 +482,13 @@ func (p *sqlParser) primary() (any, error) {
 			return nil, p.errorf("CASE x WHEN ... is not supported; write CASE WHEN x = ... THEN")
 		case strings.EqualFold(t.text, "extract") && p.acceptSymbol("("):
 			return p.extract()
+		case strings.EqualFold(t.text, "cast") && p.acceptSymbol("("):
+			return p.castExpr()
+		case strings.EqualFold(t.text, "date") && next.kind == tokString:
+			p.i++
+			return parseDate(next.text)
+		case strings.EqualFold(t.text, "interval") && next.kind == tokString:
+			return p.intervalLit()
 		case p.acceptSymbol("("):
 			return p.call(t.text)
 		}

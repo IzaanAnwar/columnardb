@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/plan"
@@ -201,6 +202,10 @@ func constVector(value any, n int) *vector.Vector {
 			v.Bools = bitset.Ones(n)
 		}
 		return v
+	case time.Time:
+		v := constVector(x.UnixMilli(), n)
+		v.Type = schema.TypeTimestamp
+		return v
 	}
 	return &vector.Vector{Type: schema.TypeInt64, N: n, Ints: make([]int64, n), Valid: bitset.New(n)}
 }
@@ -353,6 +358,8 @@ func compareVectors(op plan.Op, a, b *vector.Vector) (truth, error) {
 	c := make([]int8, n)
 	isInt := func(t schema.ColumnType) bool { return t == schema.TypeInt64 || t == schema.TypeTimestamp }
 	switch {
+	case (a.Type == schema.TypeTimestamp) != (b.Type == schema.TypeTimestamp):
+		return truth{}, fmt.Errorf("cannot compare a %s value with a %s value", a.Type, b.Type)
 	case isInt(a.Type) && isInt(b.Type):
 		compareSlices(c, a.Ints, b.Ints)
 	case (isInt(a.Type) || a.Type == schema.TypeFloat64) && (isInt(b.Type) || b.Type == schema.TypeFloat64):

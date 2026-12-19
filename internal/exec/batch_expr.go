@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sync"
+	"time"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
@@ -308,6 +309,8 @@ func (e *batchExpr) constNode(v any) (*exprNode, error) {
 		n.typ, n.cs = schema.TypeString, []byte(x)
 	case bool:
 		n.typ = schema.TypeBool
+	case time.Time:
+		n.typ, n.ci = schema.TypeTimestamp, x.UnixMilli()
 	default:
 		return nil, fmt.Errorf("unsupported constant %T", v)
 	}
