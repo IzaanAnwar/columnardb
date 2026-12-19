@@ -75,7 +75,7 @@ func (it *csvIter) next() ([]cell, bool, error) {
 		return nil, false, fmt.Errorf("line %d: %d fields, but the header has %d", it.p.start, len(it.p.fields), len(it.names))
 	}
 	for i, f := range it.p.fields {
-		it.cells[i] = cell{text: f, isNull: f == ""}
+		it.cells[i] = cell{text: f, isNull: f == "" && !it.p.quoted[i]}
 	}
 	return it.cells, true, nil
 }

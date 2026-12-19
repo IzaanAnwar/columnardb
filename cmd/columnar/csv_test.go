@@ -287,3 +287,38 @@ func TestCSVScanner_WideQuotedLineIsLinear(t *testing.T) {
 		t.Fatalf("scanning one %d-byte line took %s", len(buf), d)
 	}
 }
+
+// A quoted empty field is an empty string; only an unquoted one is no value.
+func TestImport_QuotedEmptyFieldIsAnEmptyString(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "db")
+	if _, err := runCLI(t, "", "import", dir, writeFile(t, tmp, "in.csv", "id,s\n1,\"\"\n2,\n3,x\n")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, "", "query", dir, "SELECT COUNT(*) FROM t WHERE s IS NULL", "-o", "csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(out); !strings.HasSuffix(got, "\n1") {
+		t.Fatalf("rows with no value:\n%s\nwant 1 (only the unquoted empty field)", got)
+	}
+}
+
+// A quoted empty field in a column that is not text is no value, as tools
+// that quote every field write a missing number.
+func TestImport_QuotedEmptyNumberIsNoValue(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "db")
+	if _, err := runCLI(t, "", "import", dir, writeFile(t, tmp, "in.csv", "\"id\",\"n\"\n\"1\",\"\"\n\"2\",\"5\"\n")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, "", "query", dir, "SELECT COUNT(*), SUM(n) FROM t WHERE n IS NULL OR n = 5", "-o", "csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(out); !strings.HasSuffix(got, "\n2,5") {
+		t.Fatalf("got\n%s\nwant n inferred as a number with one missing value: 2,5", got)
+	}
+}
