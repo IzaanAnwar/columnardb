@@ -8,7 +8,121 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/kernel"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
+	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
+
+// source is what a query reads: the parts it scans and the schema its
+// names bind to.
+type source struct {
+	schema *schema.Schema
+	parts  []part
+}
+
+// part is one segment of a source: committed, or rows still in memory.
+type part struct {
+	seg     *format.Segment
+	deleted bitset.Bits
+}
+
+func (src source) rows() int {
+	n := 0
+	for _, p := range src.parts {
+		n += int(p.seg.Footer.Rows)
+		if p.deleted != nil {
+			n -= p.deleted.Count()
+		}
+	}
+	return n
+}
+
+// execute runs q over src.
+func execute(ctx context.Context, src source, q *plan.Query, parallelism int) (*table, error) {
+	root, err := bindFilter(src.schema, q.Filter)
+	if err != nil {
+		return nil, err
+	}
+	sc, err := newScan(src, root, parallelism)
+	if err != nil {
+		return nil, err
+	}
+	if q.IsAggregate() {
+		return runAggregate(ctx, sc, q)
+	}
+	return runSelect(ctx, sc, q)
+}
+
+// countSelected returns the number of rows filter selects. Without a filter
+// it reads only segment footers.
+func countSelected(ctx context.Context, src source, filter plan.Expr, parallelism int) (int64, error) {
+	root, err := bindFilter(src.schema, filter)
+	if err != nil {
+		return 0, err
+	}
+	if root.kind == nodeTrue {
+		return int64(src.rows()), nil
+	}
+	sc, err := newScan(src, root, parallelism)
+	if err != nil {
+		return 0, err
+	}
+	counts := make([]int64, sc.parallelism)
+	err = sc.run(ctx, func(w int, s *blockSel) error {
+		counts[w] += int64(s.count)
+		return nil
+	}, nil)
+	if err != nil {
+		return 0, err
+	}
+	var total int64
+	for _, c := range counts {
+		total += c
+	}
+	return total, nil
+}
+
+// matchRows returns, for each part of src, the rows filter selects that
+// are not deleted yet, or nil where it selects none.
+func matchRows(ctx context.Context, src source, filter plan.Expr, parallelism int) ([]bitset.Bits, error) {
+	root, err := bindFilter(src.schema, filter)
+	if err != nil {
+		return nil, err
+	}
+	sc, err := newScan(src, root, parallelism)
+	if err != nil {
+		return nil, err
+	}
+	hits := make([]bitset.Bits, len(sc.tasks))
+	err = sc.run(ctx, func(_ int, s *blockSel) error {
+		if s.bits == nil {
+			hits[s.index] = bitset.Ones(s.rows)
+		} else {
+			hits[s.index] = s.bits.Clone()
+		}
+		return nil
+	}, nil)
+	if err != nil {
+		return nil, err
+	}
+	index := make(map[*part]int, len(src.parts))
+	for i := range src.parts {
+		index[&src.parts[i]] = i
+	}
+	out := make([]bitset.Bits, len(src.parts))
+	for i, h := range hits {
+		if h == nil {
+			continue
+		}
+		t := &sc.tasks[i]
+		p := index[t.part]
+		if out[p] == nil {
+			out[p] = bitset.New(int(t.part.seg.Footer.Rows))
+		}
+		start := t.blk * int(t.part.seg.Footer.BlockRows)
+		h.ForEach(func(r int) { out[p].Set(start + r) })
+	}
+	return out, nil
+}
 
 // blockTask is one block of one part: the unit of parallel work.
 type blockTask struct {
@@ -30,16 +144,16 @@ type blockSel struct {
 func (s *blockSel) segment() *format.Segment { return s.plan.seg }
 
 type scan struct {
-	snap        *snapshot
+	schema      *schema.Schema
 	root        *node
 	parallelism int
 	tasks       []blockTask
 }
 
-func newScan(snap *snapshot, root *node, parallelism int) (*scan, error) {
-	sc := &scan{snap: snap, root: root, parallelism: parallelism}
-	for i := range snap.parts {
-		p := &snap.parts[i]
+func newScan(src source, root *node, parallelism int) (*scan, error) {
+	sc := &scan{schema: src.schema, root: root, parallelism: parallelism}
+	for i := range src.parts {
+		p := &src.parts[i]
 		plan, err := compileSegment(p.seg, root)
 		if err != nil {
 			return nil, err

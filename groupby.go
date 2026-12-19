@@ -99,7 +99,7 @@ func (w *groupWorker) useDense(n int) {
 	clear(w.dense)
 }
 
-func runGroupBy(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg) (*Result, error) {
+func runGroupBy(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg) (*table, error) {
 	plan := planGroupBy(sc, keys, newGroupStates(aggs).bytesPerGroup())
 	workers := make([]*groupWorker, plan.workers)
 	for i := range workers {

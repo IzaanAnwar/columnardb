@@ -11,23 +11,23 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/vector"
 )
 
-func (q *Query) runAggregate(ctx context.Context, sc *scan) (*Result, error) {
-	aggs, err := bindAggs(sc.snap.schema, q.spec.Aggs)
+func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*table, error) {
+	aggs, err := bindAggs(sc.schema, q.Aggs)
 	if err != nil {
 		return nil, err
 	}
-	if len(q.spec.Columns) > 0 {
+	if len(q.Columns) > 0 {
 		return nil, fmt.Errorf("Select cannot be combined with Aggregate or GroupBy; group columns are returned automatically")
 	}
-	keys := make([]schema.Column, len(q.spec.GroupBy))
-	for i, name := range q.spec.GroupBy {
-		c, ok := sc.snap.schema.Lookup(name)
+	keys := make([]schema.Column, len(q.GroupBy))
+	for i, name := range q.GroupBy {
+		c, ok := sc.schema.Lookup(name)
 		if !ok {
 			return nil, fmt.Errorf("%w: group by %q", plan.ErrUnknownColumn, name)
 		}
 		keys[i] = c
 	}
-	var res *Result
+	var res *table
 	if len(keys) == 0 {
 		res, err = runGlobalAggregate(ctx, sc, aggs)
 	} else {
@@ -36,27 +36,27 @@ func (q *Query) runAggregate(ctx context.Context, sc *scan) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if res, err = q.orderResult(res); err != nil {
+	if res, err = orderResult(q, res); err != nil {
 		return nil, err
 	}
-	return pickColumns(res, q.spec.Output), nil
+	return pickColumns(res, q.Output), nil
 }
 
-// pickColumns returns the result's columns at positions cols, or all of
+// pickColumns returns the table's columns at positions cols, or all of
 // them when cols is nil.
-func pickColumns(res *Result, cols []int) *Result {
+func pickColumns(res *table, cols []int) *table {
 	if cols == nil {
 		return res
 	}
-	out := &Result{}
+	out := &table{}
 	for _, i := range cols {
-		out.Columns = append(out.Columns, res.Columns[i])
+		out.cols = append(out.cols, res.cols[i])
 		out.vecs = append(out.vecs, res.vecs[i])
 	}
 	return out
 }
 
-func runGlobalAggregate(ctx context.Context, sc *scan, aggs []boundAgg) (*Result, error) {
+func runGlobalAggregate(ctx context.Context, sc *scan, aggs []boundAgg) (*table, error) {
 	type worker struct {
 		accs []accumulator
 		tmp  bitset.Bits
@@ -95,24 +95,24 @@ func runGlobalAggregate(ctx context.Context, sc *scan, aggs []boundAgg) (*Result
 	return res, nil
 }
 
-func aggResult(keys []schema.Column, aggs []boundAgg) *Result {
+func aggResult(keys []schema.Column, aggs []boundAgg) *table {
 	cols := make([]schema.Column, 0, len(keys)+len(aggs))
 	cols = append(cols, keys...)
 	for _, a := range aggs {
 		cols = append(cols, schema.Column{Name: a.Name(), Type: a.out})
 	}
-	return newResult(cols)
+	return newTable(cols)
 }
 
 // orderResult sorts and limits an aggregate result by its output columns.
 // Without OrderBy, groups come out ordered by their keys.
-func (q *Query) orderResult(res *Result) (*Result, error) {
-	idx, err := q.spec.OrderColumns()
+func orderResult(q *plan.Query, res *table) (*table, error) {
+	idx, err := q.OrderColumns()
 	if err != nil {
 		return nil, err
 	}
 	compare := func(a, b int) int {
-		for i, o := range q.spec.Order {
+		for i, o := range q.Order {
 			c := vector.Compare(res.vecs[idx[i]], a, b)
 			if o.IsDesc {
 				c = -c
@@ -123,20 +123,20 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 		}
 		// Group keys are unique, so they settle ties in one order whichever
 		// worker met a group first.
-		for i := range q.spec.GroupBy {
+		for i := range q.GroupBy {
 			if c := vector.Compare(res.vecs[i], a, b); c != 0 {
 				return c
 			}
 		}
 		return cmp.Compare(a, b)
 	}
-	from := min(q.spec.Offset, res.Len())
-	keep := res.Len()
-	if q.spec.Limit >= 0 {
-		keep = from + min(q.spec.Limit, res.Len()-from)
+	from := min(q.Offset, res.len())
+	keep := res.len()
+	if q.Limit >= 0 {
+		keep = from + min(q.Limit, res.len()-from)
 	}
-	perm := firstRows(res.Len(), keep, compare)[from:]
-	out := &Result{Columns: res.Columns, vecs: make([]*vector.Vector, len(res.vecs))}
+	perm := firstRows(res.len(), keep, compare)[from:]
+	out := &table{cols: res.cols, vecs: make([]*vector.Vector, len(res.vecs))}
 	for i, v := range res.vecs {
 		out.vecs[i] = v.Permute(perm)
 	}

@@ -9,11 +9,11 @@ import (
 
 // groupResult builds the result rows of the merged groups, each partition
 // on its own goroutine when there are several.
-func groupResult(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, parts []*groupPartition) (*Result, error) {
+func groupResult(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, parts []*groupPartition) (*table, error) {
 	if len(parts) == 1 {
 		return partitionResult(keys, aggs, workers, parts[0])
 	}
-	results := make([]*Result, len(parts))
+	results := make([]*table, len(parts))
 	errs := make([]error, len(parts))
 	forEach(len(parts), true, func(p int) {
 		results[p], errs[p] = partitionResult(keys, aggs, workers, parts[p])
@@ -30,7 +30,7 @@ func groupResult(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, 
 	return res, nil
 }
 
-func partitionResult(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *groupPartition) (*Result, error) {
+func partitionResult(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *groupPartition) (*table, error) {
 	res := aggResult(keys, aggs)
 	buf := make([]uint64, workers[0].width)
 	for id, ref := range gp.refs {

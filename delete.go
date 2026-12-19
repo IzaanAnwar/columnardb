@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"slices"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
@@ -28,52 +29,21 @@ func (db *DB) Delete(ctx context.Context, filter Expr) (int64, error) {
 	if err := db.flushLocked(); err != nil {
 		return 0, err
 	}
-	root, err := bindFilter(db.man.Schema, filter)
+	parts := make([]part, len(db.segs))
+	for i, s := range db.segs {
+		parts[i] = part{seg: s.mapped.seg, deleted: s.deleted}
+	}
+	hits, err := matchRows(ctx, source{schema: db.man.Schema, parts: parts}, filter, db.opts.parallelism)
 	if err != nil {
 		return 0, fmt.Errorf("columnardb: %w", err)
 	}
-	snap := &snapshot{schema: db.man.Schema}
-	for _, s := range db.segs {
-		snap.parts = append(snap.parts, part{seg: s.mapped.seg, deleted: s.deleted})
-	}
-	sc, err := newScan(snap, root, db.opts.parallelism)
-	if err != nil {
-		return 0, err
-	}
-	hits := make([]bitset.Bits, len(sc.tasks))
-	err = sc.run(ctx, func(_ int, s *blockSel) error {
-		if s.bits == nil {
-			hits[s.index] = bitset.Ones(s.rows)
-		} else {
-			hits[s.index] = s.bits.Clone()
-		}
-		return nil
-	}, nil)
-	if err != nil {
-		return 0, fmt.Errorf("columnardb: %w", err)
-	}
-	return db.commitDeletes(snap, sc.tasks, hits)
+	return db.commitDeletes(parts, hits)
 }
 
-func (db *DB) commitDeletes(snap *snapshot, tasks []blockTask, hits []bitset.Bits) (int64, error) {
-	perPart := map[*part]bitset.Bits{}
-	for i, h := range hits {
-		if h == nil {
-			continue
-		}
-		t := &tasks[i]
-		del, ok := perPart[t.part]
-		if !ok {
-			del = bitset.New(int(t.part.seg.Footer.Rows))
-			if t.part.deleted != nil {
-				copy(del, t.part.deleted)
-			}
-			perPart[t.part] = del
-		}
-		start := t.blk * int(t.part.seg.Footer.BlockRows)
-		h.ForEach(func(r int) { del.Set(start + r) })
-	}
-	if len(perPart) == 0 {
+// commitDeletes adds hits, the newly deleted rows of each committed
+// segment, to its deletion vector.
+func (db *DB) commitDeletes(parts []part, hits []bitset.Bits) (int64, error) {
+	if !slices.ContainsFunc(hits, func(h bitset.Bits) bool { return h != nil }) {
 		return 0, nil
 	}
 	m := db.man.Clone()
@@ -82,10 +52,13 @@ func (db *DB) commitDeletes(snap *snapshot, tasks []blockTask, hits []bitset.Bit
 	var written, obsolete []string
 	kept := m.Segments[:0]
 	for i, seg := range m.Segments {
-		del, ok := perPart[&snap.parts[i]]
-		if !ok {
+		del := hits[i]
+		if del == nil {
 			kept = append(kept, seg)
 			continue
+		}
+		if d := parts[i].deleted; d != nil {
+			del.Or(d)
 		}
 		count := uint64(del.Count())
 		removed += int64(count - seg.Deleted)

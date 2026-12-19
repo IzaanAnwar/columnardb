@@ -73,7 +73,7 @@ func TestPlanGroupBy_ChargesOnlyWorkersThatRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sc, err := newScan(snap, root, 128)
+	sc, err := newScan(snap.source(), root, 128)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,7 +104,7 @@ func TestGroupWorker_SegmentLayoutUsesTheWholeShare(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sc, err := newScan(snap, root, workers)
+	sc, err := newScan(snap.source(), root, workers)
 	if err != nil {
 		t.Fatal(err)
 	}

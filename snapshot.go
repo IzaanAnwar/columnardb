@@ -1,17 +1,9 @@
 package columnardb
 
 import (
-	"github.com/IzaanAnwar/columnardb/internal/bitset"
-	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
-
-// part is one segment of a snapshot: committed, or rows still in memory.
-type part struct {
-	seg     *format.Segment
-	deleted bitset.Bits
-}
 
 // snapshot is an immutable view of the datastore. A query works entirely
 // on one snapshot, so it sees a consistent state no matter what the writer
@@ -33,16 +25,7 @@ func (s *snapshot) release() {
 	s.mapped = nil
 }
 
-func (s *snapshot) rows() int {
-	n := 0
-	for _, p := range s.parts {
-		n += int(p.seg.Footer.Rows)
-		if p.deleted != nil {
-			n -= p.deleted.Count()
-		}
-	}
-	return n
-}
+func (s *snapshot) source() source { return source{schema: s.schema, parts: s.parts} }
 
 func (db *DB) snapshot() (*snapshot, error) {
 	db.mu.Lock()

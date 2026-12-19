@@ -20,6 +20,14 @@ type Result struct {
 	vecs    []*vector.Vector
 }
 
+func newResult(t *table) *Result {
+	r := &Result{Columns: make([]ResultColumn, len(t.cols)), vecs: t.vecs}
+	for i, c := range t.cols {
+		r.Columns[i] = ResultColumn{Name: c.Name, Type: c.Type}
+	}
+	return r
+}
+
 // Len returns the number of rows.
 func (r *Result) Len() int {
 	if len(r.vecs) == 0 {

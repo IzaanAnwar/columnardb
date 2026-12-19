@@ -12,12 +12,12 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/vector"
 )
 
-func (q *Query) projection(s *schema.Schema) ([]schema.Column, error) {
-	if len(q.spec.Columns) == 0 {
+func projection(q *plan.Query, s *schema.Schema) ([]schema.Column, error) {
+	if len(q.Columns) == 0 {
 		return s.Columns, nil
 	}
-	cols := make([]schema.Column, len(q.spec.Columns))
-	for i, name := range q.spec.Columns {
+	cols := make([]schema.Column, len(q.Columns))
+	for i, name := range q.Columns {
 		c, ok := s.Lookup(name)
 		if !ok {
 			return nil, fmt.Errorf("%w: %q", plan.ErrUnknownColumn, name)
@@ -27,26 +27,38 @@ func (q *Query) projection(s *schema.Schema) ([]schema.Column, error) {
 	return cols, nil
 }
 
-func newResult(cols []schema.Column) *Result {
-	r := &Result{Columns: make([]ResultColumn, len(cols)), vecs: make([]*vector.Vector, len(cols))}
-	for i, c := range cols {
-		r.Columns[i] = ResultColumn{Name: c.Name, Type: c.Type}
-		r.vecs[i] = vector.New(c.Type, 0)
-	}
-	return r
+// table is a query's result rows in columnar form.
+type table struct {
+	cols []schema.Column
+	vecs []*vector.Vector
 }
 
-func (q *Query) runSelect(ctx context.Context, sc *scan) (*Result, error) {
-	cols, err := q.projection(sc.snap.schema)
+func newTable(cols []schema.Column) *table {
+	t := &table{cols: cols, vecs: make([]*vector.Vector, len(cols))}
+	for i, c := range cols {
+		t.vecs[i] = vector.New(c.Type, 0)
+	}
+	return t
+}
+
+func (t *table) len() int {
+	if len(t.vecs) == 0 {
+		return 0
+	}
+	return t.vecs[0].N
+}
+
+func runSelect(ctx context.Context, sc *scan, q *plan.Query) (*table, error) {
+	cols, err := projection(q, sc.schema)
 	if err != nil {
 		return nil, err
 	}
-	if len(q.spec.Order) > 0 {
-		return q.runOrderedSelect(ctx, sc, cols)
+	if len(q.Order) > 0 {
+		return runOrderedSelect(ctx, sc, q, cols)
 	}
 	need := int64(-1)
-	if q.spec.Limit >= 0 {
-		need = int64(q.spec.Offset + q.spec.Limit)
+	if q.Limit >= 0 {
+		need = int64(q.Offset + q.Limit)
 	}
 	perTask := make([][]*vector.Vector, len(sc.tasks))
 	var collected atomic.Int64
@@ -62,8 +74,8 @@ func (q *Query) runSelect(ctx context.Context, sc *scan) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	res := newResult(cols)
-	skip, take := q.spec.Offset, q.spec.Limit
+	res := newTable(cols)
+	skip, take := q.Offset, q.Limit
 	for _, vecs := range perTask {
 		if vecs == nil {
 			continue
@@ -121,9 +133,9 @@ type orderKey struct {
 	isDesc bool
 }
 
-func (q *Query) orderKeys(s *schema.Schema) ([]orderKey, error) {
-	keys := make([]orderKey, len(q.spec.Order))
-	for i, o := range q.spec.Order {
+func orderKeys(q *plan.Query, s *schema.Schema) ([]orderKey, error) {
+	keys := make([]orderKey, len(q.Order))
+	for i, o := range q.Order {
 		c, ok := s.Lookup(o.Column)
 		if !ok {
 			return nil, fmt.Errorf("%w: order by %q", plan.ErrUnknownColumn, o.Column)
@@ -172,14 +184,14 @@ func (t *topRefs) trim() {
 	}
 }
 
-func (q *Query) runOrderedSelect(ctx context.Context, sc *scan, cols []schema.Column) (*Result, error) {
-	keys, err := q.orderKeys(sc.snap.schema)
+func runOrderedSelect(ctx context.Context, sc *scan, q *plan.Query, cols []schema.Column) (*table, error) {
+	keys, err := orderKeys(q, sc.schema)
 	if err != nil {
 		return nil, err
 	}
 	need := -1
-	if q.spec.Limit >= 0 {
-		need = q.spec.Offset + q.spec.Limit
+	if q.Limit >= 0 {
+		need = q.Offset + q.Limit
 	}
 	tops := make([]*topRefs, sc.parallelism)
 	for i := range tops {
@@ -196,7 +208,7 @@ func (q *Query) runOrderedSelect(ctx context.Context, sc *scan, cols []schema.Co
 		all.refs = append(all.refs, t.refs...)
 	}
 	all.trim()
-	refs := all.refs[min(q.spec.Offset, len(all.refs)):]
+	refs := all.refs[min(q.Offset, len(all.refs)):]
 	return materializeRefs(refs, cols)
 }
 
@@ -227,8 +239,8 @@ func collectRefs(s *blockSel, keys []orderKey, top *topRefs) error {
 	return nil
 }
 
-func materializeRefs(refs []*rowRef, cols []schema.Column) (*Result, error) {
-	res := newResult(cols)
+func materializeRefs(refs []*rowRef, cols []schema.Column) (*table, error) {
+	res := newTable(cols)
 	cache := readerCache{}
 	for _, ref := range refs {
 		for c, col := range cols {

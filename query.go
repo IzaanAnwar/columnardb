@@ -145,24 +145,11 @@ func (q *Query) Run(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	defer snap.release()
-	root, err := bindFilter(snap.schema, q.spec.Filter)
+	t, err := execute(ctx, snap.source(), &q.spec, q.db.opts.parallelism)
 	if err != nil {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
-	sc, err := newScan(snap, root, q.db.opts.parallelism)
-	if err != nil {
-		return nil, err
-	}
-	var res *Result
-	if q.spec.IsAggregate() {
-		res, err = q.runAggregate(ctx, sc)
-	} else {
-		res, err = q.runSelect(ctx, sc)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("columnardb: %w", err)
-	}
-	return res, nil
+	return newResult(t), nil
 }
 
 // Count returns the number of rows the filter selects. Without a filter
@@ -173,28 +160,9 @@ func (q *Query) Count(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	defer snap.release()
-	root, err := bindFilter(snap.schema, q.spec.Filter)
+	n, err := countSelected(ctx, snap.source(), q.spec.Filter, q.db.opts.parallelism)
 	if err != nil {
 		return 0, fmt.Errorf("columnardb: %w", err)
 	}
-	if root.kind == nodeTrue {
-		return int64(snap.rows()), nil
-	}
-	sc, err := newScan(snap, root, q.db.opts.parallelism)
-	if err != nil {
-		return 0, err
-	}
-	counts := make([]int64, sc.parallelism)
-	err = sc.run(ctx, func(w int, s *blockSel) error {
-		counts[w] += int64(s.count)
-		return nil
-	}, nil)
-	if err != nil {
-		return 0, fmt.Errorf("columnardb: %w", err)
-	}
-	var total int64
-	for _, c := range counts {
-		total += c
-	}
-	return total, nil
+	return n, nil
 }
