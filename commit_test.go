@@ -36,7 +36,7 @@ func chmod(t *testing.T, path string, mode os.FileMode) {
 
 // failAfterPublish makes the next commit fail once its manifest is renamed
 // into place, at the sync of the manifest's directory. With unsynced that
-// sync fails, which Windows counts as unsupported; otherwise the new
+// sync fails; otherwise the new
 // segments are hidden, so the manifest cannot be loaded. restore ends it.
 func failAfterPublish(t *testing.T, dir string, unsynced bool) (restore func()) {
 	t.Helper()
@@ -75,9 +75,6 @@ func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
 	for _, unsynced := range []bool{true, false} {
 		name := map[bool]string{true: "directory sync fails", false: "manifest fails to load"}[unsynced]
 		t.Run(name, func(t *testing.T) {
-			if unsynced && runtime.GOOS == "windows" {
-				t.Skip("Windows counts every directory sync error as unsupported")
-			}
 			dir := t.TempDir()
 			db, err := Create(dir, tinySchema)
 			if err != nil {

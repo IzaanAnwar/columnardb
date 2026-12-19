@@ -374,9 +374,6 @@ func TestCleanup_KeepsFilesWhenTheDirectorySyncFails(t *testing.T) {
 // A manifest that may still roll back must not take writes that depend on
 // it: here a new column, whose log records the old schema cannot read.
 func TestOpen_FailsWhenTheDirectorySyncFails(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows counts every directory sync error as unsupported and keeps its old behaviour")
-	}
 	dir := t.TempDir()
 	db, err := Create(dir, tinySchema)
 	if err != nil {
