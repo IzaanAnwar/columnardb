@@ -202,3 +202,86 @@ func TestSQL_CaseBranchesOnlyForChosenGroups(t *testing.T) {
 		}
 	}
 }
+
+// Segments written with different block sizes share a worker's scratch,
+// so whatever it keeps across segments must fit each one's blocks.
+func TestSQL_ExpressionsOverMixedBlockSizes(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	sch := &Schema{Version: 1, Columns: []Column{{Name: "id", Type: Int64}, {Name: "g", Type: Int64}, {Name: "s", Type: String}}}
+	type row struct {
+		id, g int64
+		s     string
+	}
+	var rows []row
+	// Small blocks, then large ones, then small again.
+	phases := []struct{ blockRows, n int }{{64, 500}, {4096, 8500}, {64, 700}}
+	for i, ph := range phases {
+		var db *DB
+		var err error
+		if i == 0 {
+			db, err = Create(dir, sch, WithBlockRows(ph.blockRows), WithParallelism(1))
+		} else {
+			db, err = Open(dir, WithBlockRows(ph.blockRows), WithParallelism(1))
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		for range ph.n {
+			r := int64(len(rows))
+			rw := row{r, r % 3, fmt.Sprintf("u%d", r%101)}
+			rows = append(rows, rw)
+			if err := db.InsertRow(rw.id, rw.g, rw.s); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := Open(dir, WithParallelism(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+
+	ones, byKey, byLen := 0, map[string]int{}, map[int]int{}
+	sums, lens, counts := [3]int64{}, [3]int64{}, [3]int64{}
+	for _, r := range rows {
+		k := "other"
+		if r.g == 1 {
+			ones++
+			k = "one"
+		}
+		byKey[k]++
+		byLen[len(strings.ReplaceAll(r.s, "u", "xx"))]++
+		sums[r.g] += r.id*2 + r.g
+		lens[r.g] += int64(len(r.s))
+		counts[r.g]++
+	}
+	var groups []string
+	for g := range 3 {
+		groups = append(groups, fmt.Sprintf("[%d %d %v]", g, sums[g], float64(lens[g])/float64(counts[g])))
+	}
+	tests := []struct{ query, want string }{
+		{"SELECT SUM(CASE WHEN g = 1 THEN 1 ELSE 0 END) FROM t", fmt.Sprintf("[[%d]]", ones)},
+		{"SELECT CASE WHEN g = 1 THEN 'one' ELSE 'other' END AS k, COUNT(*) FROM t GROUP BY k ORDER BY k",
+			fmt.Sprintf("[[one %d] [other %d]]", byKey["one"], byKey["other"])},
+		{"SELECT length(regexp_replace(s, 'u', 'xx')) AS k, COUNT(*) FROM t GROUP BY k ORDER BY k",
+			fmt.Sprintf("[[3 %d] [4 %d] [5 %d]]", byLen[3], byLen[4], byLen[5])},
+		{"SELECT g, SUM(id * 2 + g), AVG(strlen(s)) FROM t GROUP BY g ORDER BY g", "[" + strings.Join(groups, " ") + "]"},
+	}
+	for _, tt := range tests {
+		res, err := db.SQL(context.Background(), tt.query)
+		if err != nil {
+			t.Errorf("%s: %v", tt.query, err)
+			continue
+		}
+		if got := fmt.Sprint(resultRows(res)); got != tt.want {
+			t.Errorf("%s:\n got %s\nwant %s", tt.query, got, tt.want)
+		}
+	}
+}

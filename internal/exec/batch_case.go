@@ -156,13 +156,15 @@ func (sc *exprScratch) caseConds(nd *exprNode) ([]blockCond, error) {
 			m.plans = append(m.plans, p)
 		}
 		m.seg, m.blk = sc.seg, -1
+		// Bitmaps are sized to a segment's blocks, which differ by segment.
+		m.conds = m.conds[:0]
+		m.sel = scratch{words: bitset.Words(int(sc.seg.Footer.BlockRows))}
 	}
 	if m.blk == sc.blk {
 		return m.conds, nil
 	}
 	m.blk = -1
 	footer := sc.seg.Footer
-	m.sel.words = bitset.Words(int(footer.BlockRows))
 	for _, c := range m.conds {
 		m.sel.put(c.bits)
 	}
