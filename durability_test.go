@@ -122,6 +122,55 @@ func TestCreate_SyncsTheParentOfEachDirectoryItMakes(t *testing.T) {
 	}
 }
 
+// A failed Create leaves no directory it made behind, so its retry makes
+// and syncs them again; and the parent of a root that already exists is
+// synced too, since an earlier attempt may have made it without that.
+func TestCreate_RetrySyncsWhatAFailedAttemptMade(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "a", "db")
+	old := fsutil.Full
+	t.Cleanup(func() { fsutil.Full = old })
+	fsutil.Full = func(f *os.File) error {
+		if filepath.Clean(f.Name()) == filepath.Clean(base) {
+			return syscall.EIO
+		}
+		return old(f)
+	}
+	if db, err := Create(root, tinySchema); err == nil {
+		db.Close()
+		t.Fatal("Create succeeded although a parent sync failed")
+	}
+	fsutil.Full = old
+	if _, err := os.Stat(filepath.Join(base, "a")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("directory made by the failed Create: %v, want it removed", err)
+	}
+	got := recordSyncs(t, base, func() error {
+		db, err := Create(root, tinySchema)
+		if err != nil {
+			return err
+		}
+		return db.Close()
+	})
+	if !slices.Contains(got, "full .") {
+		t.Errorf("retried Create issued %q, want it to sync %s", got, base)
+	}
+
+	existing := filepath.Join(base, "existing")
+	if err := os.Mkdir(existing, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	got = recordSyncs(t, base, func() error {
+		db, err := Create(existing, tinySchema)
+		if err != nil {
+			return err
+		}
+		return db.Close()
+	})
+	if !slices.Contains(got, "full .") {
+		t.Errorf("Create into an existing directory issued %q, want it to sync its parent", got)
+	}
+}
+
 // Every commit needs one full sync, when the manifest's rename is made
 // durable; the syncs before it only order writes.
 func TestCommit_OneFullSyncPerCommit(t *testing.T) {

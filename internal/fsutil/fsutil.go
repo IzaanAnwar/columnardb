@@ -49,28 +49,51 @@ func SyncFile(path string) error {
 func SyncDir(dir string) (synced bool, err error) { return syncDir(dir, Full) }
 
 // MkdirAll is os.MkdirAll that syncs the parent of each directory it
-// creates, so the new directories survive a crash.
-func MkdirAll(dir string, perm os.FileMode) error {
-	if info, err := os.Stat(dir); err == nil {
-		if !info.IsDir() {
-			return fmt.Errorf("mkdir %s: not a directory", dir)
+// creates, so the new directories survive a crash. If a step fails, it
+// removes the directories it created, deepest first, so that a retry
+// creates and syncs them again.
+func MkdirAll(dir string, perm os.FileMode) (err error) {
+	var missing []string
+	for d := filepath.Clean(dir); ; {
+		info, err := os.Stat(d)
+		if err == nil {
+			if !info.IsDir() {
+				return fmt.Errorf("mkdir %s: not a directory", d)
+			}
+			break
 		}
-		return nil
+		if !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		missing = append(missing, d)
+		parent := filepath.Dir(d)
+		if parent == d {
+			break
+		}
+		d = parent
 	}
-	parent := filepath.Dir(dir)
-	if parent != dir {
-		if err := MkdirAll(parent, perm); err != nil {
+	var created []string
+	defer func() {
+		if err != nil {
+			for i := len(created) - 1; i >= 0; i-- {
+				err = errors.Join(err, os.Remove(created[i]))
+			}
+		}
+	}()
+	for i := len(missing) - 1; i >= 0; i-- {
+		d := missing[i]
+		if err := os.Mkdir(d, perm); err != nil {
+			if errors.Is(err, os.ErrExist) {
+				continue
+			}
+			return err
+		}
+		created = append(created, d)
+		if _, err := SyncDir(filepath.Dir(d)); err != nil {
 			return err
 		}
 	}
-	if err := os.Mkdir(dir, perm); err != nil {
-		if errors.Is(err, os.ErrExist) {
-			return nil
-		}
-		return err
-	}
-	_, err := SyncDir(parent)
-	return err
+	return nil
 }
 
 // OrderDir puts a barrier after the entries created, renamed or removed in
