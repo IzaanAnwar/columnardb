@@ -266,12 +266,12 @@ func finishGroups(q plan.Query, groups [][]any) [][]any {
 	slices.SortFunc(out, func(a, b []any) int {
 		var c int
 		if q.Order[0].Column == "count(*)" {
-			c = -compareValues(a[nk], b[nk])
-		} else if c = compareValues(a[0], b[0]); q.Order[0].IsDesc {
-			c = -c
+			c = -orderValues(a[nk], b[nk])
+		} else {
+			c = orderValuesBy(a[0], b[0], q.Order[0].IsDesc, false)
 		}
 		for i := range nk {
-			c = cmp.Or(c, compareValues(a[i], b[i]))
+			c = cmp.Or(c, orderValues(a[i], b[i]))
 		}
 		return c
 	})
@@ -279,12 +279,9 @@ func finishGroups(q plan.Query, groups [][]any) [][]any {
 	return out[from:min(len(out), from+q.Limit)]
 }
 
-// compareValues orders values as the engine does: nulls first, and floats
-// as cmp.Compare does.
+// compareValues orders two values that are not null as a comparison in a
+// condition does: floats as cmp.Compare does.
 func compareValues(a, b any) int {
-	if a == nil || b == nil {
-		return cmp.Compare(btoi(b == nil), btoi(a == nil))
-	}
 	switch x := a.(type) {
 	case int64:
 		return cmp.Compare(x, b.(int64))
@@ -391,9 +388,9 @@ func TestSQL_GroupByComputedKeyOfAddedColumn(t *testing.T) {
 		}
 	}
 	tests := []struct{ query, want string }{
-		{"SELECT extract(minute FROM ts) AS m, COUNT(*) FROM t GROUP BY m ORDER BY m", "[[<nil> 3] [1 3]]"},
-		{"SELECT k + extract(hour FROM ts) AS h, COUNT(*) FROM t GROUP BY h ORDER BY h", "[[<nil> 3] [1 1] [2 2]]"},
-		{"SELECT k, date_trunc('hour', ts) AS h, COUNT(*) FROM t GROUP BY k, h ORDER BY k, h", "[[0 <nil> 1] [1 <nil> 1] [1 1970-01-01 00:00:00 +0000 UTC 1] [1 1970-01-01 01:00:00 +0000 UTC 2] [2 <nil> 1]]"},
+		{"SELECT extract(minute FROM ts) AS m, COUNT(*) FROM t GROUP BY m ORDER BY m", "[[1 3] [<nil> 3]]"},
+		{"SELECT k + extract(hour FROM ts) AS h, COUNT(*) FROM t GROUP BY h ORDER BY h", "[[1 1] [2 2] [<nil> 3]]"},
+		{"SELECT k, date_trunc('hour', ts) AS h, COUNT(*) FROM t GROUP BY k, h ORDER BY k, h", "[[0 <nil> 1] [1 1970-01-01 00:00:00 +0000 UTC 1] [1 1970-01-01 01:00:00 +0000 UTC 2] [1 <nil> 1] [2 <nil> 1]]"},
 	}
 	for _, tt := range tests {
 		res, err := db.SQL(context.Background(), tt.query)

@@ -129,8 +129,8 @@ type rowRef struct {
 }
 
 type orderKey struct {
-	col    schema.Column
-	isDesc bool
+	col schema.Column
+	dir direction
 }
 
 func orderKeys(q *plan.Query, s *schema.Schema) ([]orderKey, error) {
@@ -140,16 +140,19 @@ func orderKeys(q *plan.Query, s *schema.Schema) ([]orderKey, error) {
 		if !ok {
 			return nil, fmt.Errorf("%w: order by %q", plan.ErrUnknownColumn, o.Column)
 		}
-		keys[i] = orderKey{col: c, isDesc: o.IsDesc}
+		keys[i] = orderKey{col: c, dir: directionOf(o)}
 	}
 	return keys, nil
 }
 
 func compareRefs(keys []orderKey, a, b *rowRef) int {
 	for i, k := range keys {
-		c := compareKeys(k.col.Type, a.keys[i], b.keys[i])
-		if k.isDesc {
-			c = -c
+		x, y := &a.keys[i], &b.keys[i]
+		var c int
+		if x.isNull || y.isNull {
+			c = k.dir.compareNulls(x.isNull, y.isNull)
+		} else {
+			c = k.dir.orient(compareKeys(k.col.Type, x, y))
 		}
 		if c != 0 {
 			return c

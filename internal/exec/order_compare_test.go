@@ -9,8 +9,8 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/vector"
 )
 
-// TestRowComparator checks the typed comparisons against vector.Compare,
-// nulls first ascending and last descending, for every type.
+// TestRowComparator checks the typed comparisons against vector.Compare
+// for every type and direction, with nulls where the direction puts them.
 func TestRowComparator(t *testing.T) {
 	rng := rand.New(rand.NewPCG(3, 4))
 	types := []schema.ColumnType{schema.TypeInt64, schema.TypeTimestamp, schema.TypeFloat64, schema.TypeBool, schema.TypeString}
@@ -35,23 +35,37 @@ func TestRowComparator(t *testing.T) {
 					v.AppendInt(int64(x))
 				}
 			}
-			for _, desc := range []bool{false, true} {
-				got := rowComparator([]columnOrder{{v, desc}})
+			for _, dir := range []direction{{}, {desc: true}, {nullsFirst: true}, {desc: true, nullsFirst: true}} {
+				got := rowComparator([]columnOrder{{v, dir}})
 				for a := range n {
 					for b := range n {
-						want := vector.Compare(v, a, b)
-						if desc {
-							want = -want
-						}
-						if want == 0 {
-							want = cmp.Compare(a, b)
-						}
-						if g := got(a, b); g != want {
-							t.Fatalf("%v nulls=%v desc=%v: compare(%v, %v) = %d, want %d", typ, nulls, desc, v.Value(a), v.Value(b), g, want)
+						if g, want := got(a, b), wantOrder(v, dir, a, b); g != want {
+							t.Fatalf("%v nulls=%v %+v: compare(%v, %v) = %d, want %d", typ, nulls, dir, v.Value(a), v.Value(b), g, want)
 						}
 					}
 				}
 			}
 		}
 	}
+}
+
+func wantOrder(v *vector.Vector, dir direction, a, b int) int {
+	na, nb := v.IsNull(a), v.IsNull(b)
+	if na || nb {
+		switch {
+		case na && nb:
+			return cmp.Compare(a, b)
+		case na == dir.nullsFirst:
+			return -1
+		}
+		return 1
+	}
+	c := vector.Compare(v, a, b)
+	if dir.desc {
+		c = -c
+	}
+	if c == 0 {
+		c = cmp.Compare(a, b)
+	}
+	return c
 }

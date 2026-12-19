@@ -148,7 +148,7 @@ func groupTopOf(q *plan.Query, isHashed []bool) *groupTop {
 		if at < 0 {
 			return nil
 		}
-		top.order = append(top.order, resultOrder{col: at, desc: q.Order[i].IsDesc})
+		top.order = append(top.order, resultOrder{col: at, dir: directionOf(q.Order[i])})
 	}
 	return top
 }
@@ -367,7 +367,7 @@ func orderResult(q *plan.Query, res *Table, outputs, parallelism int) (*Table, e
 	}
 	cols := make([]columnOrder, 0, len(idx)+len(q.GroupBy))
 	for i, c := range idx {
-		cols = append(cols, columnOrder{res.Vecs[c], q.Order[i].IsDesc})
+		cols = append(cols, columnOrder{res.Vecs[c], directionOf(q.Order[i])})
 	}
 	// Group keys are unique, so they settle ties in one order whichever
 	// worker met a group first.

@@ -4,15 +4,48 @@ import (
 	"cmp"
 	"strings"
 
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/vector"
 )
 
-// columnOrder is one column of a sort, ascending with nulls first unless
-// desc, which reverses both.
+// direction is how one column of a sort orders: ascending unless desc,
+// and nulls after every value unless nullsFirst, in either direction. It
+// is the one definition of null order that the final sort and a
+// group-by's choice of each partition's top groups both follow, so that
+// the two agree on which rows a LIMIT keeps.
+type direction struct {
+	desc, nullsFirst bool
+}
+
+func directionOf(o plan.Order) direction {
+	return direction{desc: o.IsDesc, nullsFirst: o.NullsFirst}
+}
+
+// compareNulls orders two values of which one or both may be null by
+// where d puts nulls. It is 0 when both are null or neither is.
+func (d direction) compareNulls(aNull, bNull bool) int {
+	switch {
+	case aNull == bNull:
+		return 0
+	case aNull == d.nullsFirst:
+		return -1
+	}
+	return 1
+}
+
+// orient turns c, an ascending comparison, into one in direction d.
+func (d direction) orient(c int) int {
+	if d.desc {
+		return -c
+	}
+	return c
+}
+
+// columnOrder is one column of a sort.
 type columnOrder struct {
-	vec  *vector.Vector
-	desc bool
+	vec *vector.Vector
+	dir direction
 }
 
 // rowComparator orders rows by cols, then by row number, so that the
@@ -59,7 +92,7 @@ func intsComparator(cols []columnOrder) func(a, b int) int {
 		if (c.vec.Type != schema.TypeInt64 && c.vec.Type != schema.TypeTimestamp) || c.vec.Valid != nil {
 			return nil
 		}
-		ints[i], desc[i] = c.vec.Ints, c.desc
+		ints[i], desc[i] = c.vec.Ints, c.dir.desc
 	}
 	return func(a, b int) int {
 		for i, col := range ints {
@@ -75,42 +108,34 @@ func intsComparator(cols []columnOrder) func(a, b int) int {
 }
 
 func columnComparator(c columnOrder) func(a, b int) int {
-	v := c.vec
+	v, desc := c.vec, c.dir.desc
 	var f func(a, b int) int
 	switch v.Type {
 	case schema.TypeInt64, schema.TypeTimestamp:
-		f = sliceComparator(v.Ints, c.desc)
+		f = sliceComparator(v.Ints, desc)
 	case schema.TypeFloat64:
-		f = sliceComparator(v.Floats, c.desc)
+		f = sliceComparator(v.Floats, desc)
 	case schema.TypeString:
 		s := v.Strs
-		if c.desc {
+		if desc {
 			f = func(a, b int) int { return strings.Compare(s[b], s[a]) }
 		} else {
 			f = func(a, b int) int { return strings.Compare(s[a], s[b]) }
 		}
 	default:
-		f = func(a, b int) int { return vector.Compare(v, a, b) }
-		if c.desc {
-			f = func(a, b int) int { return vector.Compare(v, b, a) }
-		}
-		return f
+		bits := v.Bools
+		f = func(a, b int) int { return c.dir.orient(btoi(bits.Get(a)) - btoi(bits.Get(b))) }
 	}
 	if v.Valid == nil {
 		return f
 	}
-	valid := v.Valid
+	valid, dir := v.Valid, c.dir
 	return func(a, b int) int {
 		va, vb := valid.Get(a), valid.Get(b)
-		switch {
-		case va && vb:
+		if va && vb {
 			return f(a, b)
-		case va == vb:
-			return 0
-		case va == c.desc:
-			return -1
 		}
-		return 1
+		return dir.compareNulls(!va, !vb)
 	}
 }
 

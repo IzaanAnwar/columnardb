@@ -37,9 +37,11 @@ type Projection struct {
 }
 
 // Order sorts by one column, of the table or of an aggregate's output.
+// Nulls come after every value, in either direction, unless NullsFirst.
 type Order struct {
-	Column string
-	IsDesc bool
+	Column     string
+	IsDesc     bool
+	NullsFirst bool
 }
 
 func (q *Query) IsAggregate() bool {

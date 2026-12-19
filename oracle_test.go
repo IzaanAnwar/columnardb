@@ -604,7 +604,7 @@ func oracleGroups(rows []map[string]any, keys []string) map[string][]map[string]
 }
 
 // oracleTop returns every group's keys, count(*) as n and sum(small) as
-// s, printed, ordered by col and then by the keys, nulls first.
+// s, printed, ordered by col and then by the keys, nulls last.
 func oracleTop(groups map[string][]map[string]any, keys []string, col string, desc bool) []string {
 	type row struct {
 		vals map[string]any
@@ -629,27 +629,13 @@ func oracleTop(groups map[string][]map[string]any, keys []string, col string, de
 		}
 		out = append(out, row{vals, append(o, vals["n"], vals["s"])})
 	}
-	nullsFirst := func(a, b any) int {
-		switch {
-		case a == nil && b == nil:
-			return 0
-		case a == nil:
-			return -1
-		case b == nil:
-			return 1
-		}
-		return cmpAny(a, b)
-	}
 	slices.SortFunc(out, func(a, b row) int {
-		c := nullsFirst(a.vals[col], b.vals[col])
-		if desc {
-			c = -c
-		}
+		c := orderValuesBy(a.vals[col], b.vals[col], desc, false)
 		for _, k := range keys {
 			if c != 0 {
 				return c
 			}
-			c = nullsFirst(a.vals[k], b.vals[k])
+			c = orderValues(a.vals[k], b.vals[k])
 		}
 		return c
 	})

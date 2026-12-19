@@ -18,10 +18,10 @@ func TestSQL_Expressions(t *testing.T) {
 		wantErr string
 	}{
 		// ClickBench Q35 and Q36: keys computed from other keys or constant.
-		{query: "SELECT 1, f, COUNT(*) AS c FROM t GROUP BY 1, f ORDER BY c DESC, f", names: "[1 f c]", want: "[[1 2 2] [1 <nil> 1] [1 1 1] [1 3.5 1]]"},
-		{query: "SELECT i, i - 1, i - 2, COUNT(*) AS c FROM t GROUP BY i, i - 1, i - 2 ORDER BY i", names: "[i (i - 1) (i - 2) c]", want: "[[<nil> <nil> <nil> 1] [-4 -5 -6 1] [1 0 -1 1] [5 4 3 1] [7 6 5 1]]"},
+		{query: "SELECT 1, f, COUNT(*) AS c FROM t GROUP BY 1, f ORDER BY c DESC, f", names: "[1 f c]", want: "[[1 2 2] [1 1 1] [1 3.5 1] [1 <nil> 1]]"},
+		{query: "SELECT i, i - 1, i - 2, COUNT(*) AS c FROM t GROUP BY i, i - 1, i - 2 ORDER BY i", names: "[i (i - 1) (i - 2) c]", want: "[[-4 -5 -6 1] [1 0 -1 1] [5 4 3 1] [7 6 5 1] [<nil> <nil> <nil> 1]]"},
 		{query: "SELECT i - 1 AS k, COUNT(*) FROM t WHERE i > 1 GROUP BY i, k ORDER BY 1 DESC", want: "[[6 1] [4 1]]"},
-		{query: "SELECT f * 2 AS d, SUM(i) / COUNT(*) AS m, SUM(i) - MIN(i) FROM t GROUP BY f ORDER BY d", want: "[[<nil> -4 0] [2 7 0] [4 3 5] [7 <nil> <nil>]]"},
+		{query: "SELECT f * 2 AS d, SUM(i) / COUNT(*) AS m, SUM(i) - MIN(i) FROM t GROUP BY f ORDER BY d", want: "[[2 7 0] [4 3 5] [7 <nil> <nil>] [<nil> -4 0]]"},
 		{query: "SELECT -i, i + 0.5, i % 3, i / 2 FROM t WHERE i = -4 OR i = 7 GROUP BY i ORDER BY i", want: "[[4 -3.5 -1 -2] [-7 7.5 1 3.5]]"},
 		{query: "SELECT SUM(i) * 2 + 1, 2.5, 'x', TRUE, NULL FROM t", names: "[((sum(i) * 2) + 1) 2.5 'x' TRUE NULL]", want: "[[19 2.5 x true <nil>]]"},
 		{query: "SELECT SUM(i) / (MIN(i) - MIN(i)), -SUM(i) / (MIN(i) - MIN(i)), (COUNT(i) - COUNT(i)) / (MIN(i) - MIN(i)) FROM t", want: "[[+Inf -Inf NaN]]"},
@@ -35,26 +35,26 @@ func TestSQL_Expressions(t *testing.T) {
 		{query: "SELECT COUNT(*) FROM t HAVING COUNT(*) > 5", want: "[]"},
 		{query: "SELECT 1 FROM t HAVING MIN(i) < 0", want: "[[1]]"},
 		{query: "SELECT f, COUNT(*) AS c FROM t GROUP BY f HAVING c > 1", want: "[[2 2]]"},
-		{query: "SELECT f, COUNT(*) AS c FROM t GROUP BY f HAVING c > 0 --1\nORDER BY f", want: "[[<nil> 1] [1 1] [2 2] [3.5 1]]"},
+		{query: "SELECT f, COUNT(*) AS c FROM t GROUP BY f HAVING c > 0 --1\nORDER BY f", want: "[[1 1] [2 2] [3.5 1] [<nil> 1]]"},
 		{query: "SELECT f, COUNT(*) AS c FROM t GROUP BY f HAVING c > 0 -- x\rAND c > 1", want: "[[2 2]]"},
 		{query: "SELECT f FROM t GROUP BY f HAVING SUM(i) >= 6 AND NOT f IS NULL ORDER BY f", want: "[[1] [2]]"},
 		{query: "SELECT f FROM t GROUP BY f HAVING f > 1.5 OR MAX(i) IS NULL ORDER BY 1", want: "[[2] [3.5]]"},
 		{query: "SELECT f FROM t GROUP BY f HAVING MAX(i) BETWEEN 0 AND 6 OR f IN (1, 3.5) ORDER BY 1", want: "[[1] [2] [3.5]]"},
-		{query: "SELECT f FROM t GROUP BY f HAVING SUM(i) - 1 > MIN(i) * 2 ORDER BY 1", want: "[[<nil>] [2]]"},
+		{query: "SELECT f FROM t GROUP BY f HAVING SUM(i) - 1 > MIN(i) * 2 ORDER BY 1", want: "[[2] [<nil>]]"},
 		// HAVING drops the group whose SELECT item would divide by zero.
-		{query: "SELECT f, COUNT(*) % (MAX(i) - 7) FROM t GROUP BY f HAVING MAX(i) <> 7 ORDER BY f", want: "[[<nil> 1] [2 0]]"},
+		{query: "SELECT f, COUNT(*) % (MAX(i) - 7) FROM t GROUP BY f HAVING MAX(i) <> 7 ORDER BY f", want: "[[2 0] [<nil> 1]]"},
 		{query: "SELECT f, COUNT(*) % (MAX(i) - 7) FROM t GROUP BY f", wantErr: "division by zero in (count(*) % (max(i) - 7))"},
 		{query: "SELECT i * 9223372036854775807 FROM t GROUP BY i", wantErr: "(i * 9223372036854775807) overflows int64"},
 		{query: "SELECT i FROM t GROUP BY i HAVING i * 9223372036854775807 > 0", wantErr: "overflows int64"},
 		{query: "SELECT i FROM t GROUP BY i HAVING i = 'x'", wantErr: "cannot compare"},
 		// Aggregates of expressions next to COUNT(DISTINCT), in HAVING, in
 		// ORDER BY and inside other expressions.
-		{query: "SELECT f, SUM(i + 1), COUNT(DISTINCT i) FROM t GROUP BY f ORDER BY f", want: "[[<nil> -3 1] [1 8 1] [2 8 2] [3.5 <nil> 0]]"},
+		{query: "SELECT f, SUM(i + 1), COUNT(DISTINCT i) FROM t GROUP BY f ORDER BY f", want: "[[1 8 1] [2 8 2] [3.5 <nil> 0] [<nil> -3 1]]"},
 		{query: "SELECT f FROM t GROUP BY f HAVING SUM(i - 1) > 5 ORDER BY f", want: "[[1]]"},
 		{query: "SELECT f, MAX(10 - i) AS m FROM t GROUP BY f ORDER BY m DESC", want: "[[<nil> 14] [2 9] [1 3] [3.5 <nil>]]"},
 		{query: "SELECT SUM(i + 1) + COUNT(i * 2), AVG(f * 2), MIN(-i) FROM t", names: "[(sum((i + 1)) + count((i * 2))) avg((f * 2)) min((-i))]", want: "[[17 4.25 -7]]"},
 		// Keys computed from columns not grouped by themselves are hashed.
-		{query: "SELECT i % 2, COUNT(*) FROM t GROUP BY i % 2 ORDER BY 1", names: "[(i % 2) count(*)]", want: "[[<nil> 1] [0 1] [1 3]]"},
+		{query: "SELECT i % 2, COUNT(*) FROM t GROUP BY i % 2 ORDER BY 1", names: "[(i % 2) count(*)]", want: "[[0 1] [1 3] [<nil> 1]]"},
 		{query: "SELECT f * 2 AS d, COUNT(*) FROM t GROUP BY d HAVING COUNT(*) > 1 OR d > 5 ORDER BY d DESC", want: "[[7 1] [4 2]]"},
 		{query: "SELECT i % 2, COUNT(*) FROM t GROUP BY i % 2, length(i)", wantErr: "length(i): length needs a string, not a int64 value"},
 		{query: "SELECT strlen(i) FROM t GROUP BY i", wantErr: "strlen(i): strlen needs a string, not a int64 value"},
