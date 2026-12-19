@@ -214,7 +214,10 @@ func (f *Float2) AddMul(x float64, n int64) {
 		return
 	}
 	if math.IsInf(p, 0) {
-		f.add(math.Ldexp(x, -scaleStep)*float64(n), 1)
+		xs := math.Ldexp(x, -scaleStep)
+		ps := xs * float64(n)
+		f.add(ps, 1)
+		f.add(math.FMA(xs, float64(n), -ps), 1)
 		return
 	}
 	f.Add(p)
