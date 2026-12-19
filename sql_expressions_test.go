@@ -56,8 +56,9 @@ func TestSQL_Expressions(t *testing.T) {
 		// Keys computed from columns not grouped by themselves are hashed.
 		{query: "SELECT i % 2, COUNT(*) FROM t GROUP BY i % 2 ORDER BY 1", names: "[(i % 2) count(*)]", want: "[[<nil> 1] [0 1] [1 3]]"},
 		{query: "SELECT f * 2 AS d, COUNT(*) FROM t GROUP BY d HAVING COUNT(*) > 1 OR d > 5 ORDER BY d DESC", want: "[[7 1] [4 2]]"},
-		{query: "SELECT i % 2, COUNT(*) FROM t GROUP BY i % 2, length(i)", wantErr: "function length is not supported yet"},
-		{query: "SELECT strlen(i) FROM t GROUP BY i", wantErr: "function strlen is not supported yet"},
+		{query: "SELECT i % 2, COUNT(*) FROM t GROUP BY i % 2, length(i)", wantErr: "length(i): length needs a string, not a int64 value"},
+		{query: "SELECT strlen(i) FROM t GROUP BY i", wantErr: "strlen(i): strlen needs a string, not a int64 value"},
+		{query: "SELECT upper(i) FROM t GROUP BY i", wantErr: "function upper is not supported yet"},
 		{query: "SELECT nope + 1 FROM t GROUP BY nope", wantErr: "unknown column"},
 	}
 	for _, tt := range tests {

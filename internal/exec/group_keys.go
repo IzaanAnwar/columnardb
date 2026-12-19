@@ -55,6 +55,7 @@ func newKeyColumns(keys []groupKey) []keyColumn {
 }
 
 func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare) error {
+	k.dict, k.codeIDs = nil, k.codeIDs[:0]
 	if k.expr != nil {
 		k.exprCols = resize(k.exprCols, len(k.expr.cols))
 		for i, c := range k.expr.cols {
@@ -63,10 +64,16 @@ func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare) error
 		if k.sc == nil {
 			k.sc = exprScratchPool.Get().(*exprScratch)
 		}
+		// A computed string's code array saves evaluating it per row as
+		// well as interning, which pays for a dictionary of any size.
+		if c := k.expr.codeInput(); c >= 0 && k.exprCols[c] >= 0 {
+			if col := &seg.Footer.Columns[k.exprCols[c]]; col.StrKind == format.StrDict && share.take(4*int(col.DictLen)) {
+				k.useCodeIDs(int(col.DictLen))
+			}
+		}
 		return nil
 	}
 	k.idx = seg.ColumnIndex(k.col.Name)
-	k.dict, k.codeIDs = nil, k.codeIDs[:0]
 	if k.idx < 0 || k.col.Type != schema.TypeString || seg.Footer.Columns[k.idx].StrKind != format.StrDict {
 		return nil
 	}
@@ -76,13 +83,18 @@ func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare) error
 	}
 	k.dict = dict
 	if n := dict.Len(); share.takeCodes(n) {
-		if cap(k.codeIDs) < n {
-			k.codeIDs = make([]uint32, n)
-		}
-		k.codeIDs = k.codeIDs[:n]
-		clear(k.codeIDs)
+		k.useCodeIDs(n)
 	}
 	return nil
+}
+
+// useCodeIDs gives the segment's n codes an empty code array.
+func (k *keyColumn) useCodeIDs(n int) {
+	if cap(k.codeIDs) < n {
+		k.codeIDs = make([]uint32, n)
+	}
+	k.codeIDs = k.codeIDs[:n]
+	clear(k.codeIDs)
 }
 
 // fill sets words[i] to the key word of row rows[i] of block blk and marks
@@ -90,7 +102,7 @@ func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare) error
 func (k *keyColumn) fill(seg *format.Segment, blk int, rows []int32, words, masks []uint64, maskWords int, strs *strInterner) error {
 	words = words[:len(rows)]
 	if k.expr != nil {
-		return k.fillComputed(seg, blk, rows, words, masks, maskWords)
+		return k.fillComputed(seg, blk, rows, words, masks, maskWords, strs)
 	}
 	if k.idx < 0 {
 		clear(words)
@@ -190,7 +202,7 @@ func (k *keyColumn) values(seg *format.Segment, blk int, rows []int32) (batchVal
 	return v, k.sc.valid, err
 }
 
-func (k *keyColumn) fillComputed(seg *format.Segment, blk int, rows []int32, words, masks []uint64, maskWords int) error {
+func (k *keyColumn) fillComputed(seg *format.Segment, blk int, rows []int32, words, masks []uint64, maskWords int, strs *strInterner) error {
 	v, valid, err := k.values(seg, blk, rows)
 	if err != nil {
 		return err
@@ -210,6 +222,8 @@ func (k *keyColumn) fillComputed(seg *format.Segment, blk int, rows []int32, wor
 			}
 		}
 		canonicalizeZeros(words)
+	case k.col.Type == schema.TypeString:
+		k.internComputed(v, valid, words, strs)
 	default:
 		for i, x := range v.ints {
 			words[i] = uint64(x)
@@ -226,10 +240,37 @@ func (k *keyColumn) fillComputed(seg *format.Segment, blk int, rows []int32, wor
 	return nil
 }
 
+// internComputed sets words to the interned ids of the strings of v, but
+// for null rows.
+func (k *keyColumn) internComputed(v batchValues, valid bitset.Bits, words []uint64, strs *strInterner) {
+	if v.table == nil {
+		for i, s := range v.strs {
+			if valid == nil || valid.Get(i) {
+				words[i] = uint64(strs.intern(s))
+			}
+		}
+		return
+	}
+	for i, code := range v.ints {
+		switch {
+		case valid != nil && !valid.Get(i):
+		case len(k.codeIDs) == 0:
+			words[i] = uint64(strs.intern(v.table.bytes(code)))
+		default:
+			id := k.codeIDs[code]
+			if id == 0 {
+				id = strs.intern(v.table.bytes(code)) + 1
+				k.codeIDs[code] = id
+			}
+			words[i] = uint64(id - 1)
+		}
+	}
+}
+
 // release returns a computed key's scratch to the pool.
 func (k *keyColumn) release() {
 	if k.sc != nil {
-		exprScratchPool.Put(k.sc)
+		putScratch(k.sc)
 		k.sc = nil
 	}
 }

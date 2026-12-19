@@ -26,18 +26,49 @@ func compileArg(s *schema.Schema, a plan.Agg) (*batchExpr, error) {
 	return compileExpr(s, a.Arg)
 }
 
-// eval gathers the values of an aggregate argument's one column at rows
-// of cv, which must all be non-null, and evaluates the expression over
-// them.
-func (e *batchExpr) eval(cv format.ChunkView, rows []int32, sc *exprScratch) (batchValues, error) {
-	sc.gather(0, e.cols[0].Type, cv, rows)
+// eval gathers the values of an aggregate argument's one column, column
+// col of seg, at rows of its chunk cv, which must all be non-null, and
+// evaluates the expression over them.
+func (e *batchExpr) eval(seg *format.Segment, col int, cv format.ChunkView, rows []int32, sc *exprScratch) (batchValues, error) {
+	sc.enter(e, seg)
+	if e.cols[0].Type == schema.TypeString {
+		if err := sc.gatherStrings(0, seg, col, cv, rows); err != nil {
+			return batchValues{}, err
+		}
+	} else {
+		sc.gather(0, e.cols[0].Type, cv, rows)
+	}
 	sc.valid = nil
 	return e.evalNode(e.root, len(rows), sc)
 }
 
+// exprScratches gives each expression a scratch of its own while a worker
+// runs, so that what it memoises for a segment serves every block of it.
+type exprScratches map[*batchExpr]*exprScratch
+
+func (m *exprScratches) get(e *batchExpr) *exprScratch {
+	sc := (*m)[e]
+	if sc == nil {
+		if *m == nil {
+			*m = exprScratches{}
+		}
+		sc = exprScratchPool.Get().(*exprScratch)
+		(*m)[e] = sc
+	}
+	return sc
+}
+
+// release returns the scratches to the pool.
+func (m exprScratches) release() {
+	for _, sc := range m {
+		putScratch(sc)
+	}
+	clear(m)
+}
+
 // updateArgBlock folds the values of a's argument at the selected rows of
 // one block into acc.
-func (b *boundAgg) updateArgBlock(acc *accumulator, s *blockSel, tmp bitset.Bits) error {
+func (b *boundAgg) updateArgBlock(acc *accumulator, s *blockSel, tmp bitset.Bits, scs *exprScratches) error {
 	seg := s.segment()
 	col := seg.ColumnIndex(b.expr.cols[0].Name)
 	if b.expr.isNull || col < 0 || !seg.Footer.Columns[col].Chunks[s.blk].HasStats {
@@ -51,12 +82,11 @@ func (b *boundAgg) updateArgBlock(acc *accumulator, s *blockSel, tmp bitset.Bits
 	if cnt == 0 {
 		return nil
 	}
-	sc := exprScratchPool.Get().(*exprScratch)
-	defer exprScratchPool.Put(sc)
+	sc := scs.get(b.expr)
 	sc.rows = selectedRows(eff, s.rows, sc.rows)
 	all := sc.rows
 	for start := 0; start < len(all); start += groupBatchRows {
-		v, err := b.expr.eval(cv, all[start:min(start+groupBatchRows, len(all))], sc)
+		v, err := b.expr.eval(seg, col, cv, all[start:min(start+groupBatchRows, len(all))], sc)
 		if err != nil {
 			return err
 		}
@@ -115,9 +145,7 @@ func (w *groupWorker) updateArg(sl *stateSlot, blk int, rows []int32, gids []uin
 	b := w.buf
 	b.vrows, b.vgids = resize(b.vrows, len(rows)), resize(b.vgids, len(gids))
 	rows, gids = keepValid(format.Words(cv.Valid), rows, gids, b.vrows, b.vgids)
-	sc := exprScratchPool.Get().(*exprScratch)
-	defer exprScratchPool.Put(sc)
-	v, err := a.expr.eval(cv, rows, sc)
+	v, err := a.expr.eval(w.seg, col, cv, rows, w.argScratch.get(a.expr))
 	if err != nil {
 		return err
 	}

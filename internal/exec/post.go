@@ -52,6 +52,16 @@ func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 		}
 		return evalArith(x.Op, l, r, plan.Name(s, e.aggDefs))
 	case plan.Call:
+		if isStringFn(x.Fn) {
+			if len(x.Args) == 0 {
+				return nil, fmt.Errorf("%s takes arguments", x.Fn)
+			}
+			v, err := e.eval(x.Args[0])
+			if err != nil {
+				return nil, err
+			}
+			return evalStringCall(x, v)
+		}
 		fn, unit, err := timeCall(x)
 		if err != nil {
 			return nil, err
@@ -63,6 +73,67 @@ func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 		return evalTimeCall(fn, unit, v, plan.Name(s, e.aggDefs))
 	}
 	return nil, fmt.Errorf("unsupported expression %T", s)
+}
+
+// checkPostCalls binds the calls of the expressions computed after
+// aggregation, so that a bad one, such as an invalid pattern, fails before
+// the scan.
+func checkPostCalls(q *plan.Query) error {
+	for _, p := range q.Post {
+		if err := checkCalls(p.Value); err != nil {
+			return err
+		}
+	}
+	return checkConditionCalls(q.Having)
+}
+
+func checkConditionCalls(x plan.Expr) error {
+	switch c := x.(type) {
+	case plan.AndExpr, plan.OrExpr:
+		terms, _ := junctionTerms(c)
+		for _, t := range terms {
+			if err := checkConditionCalls(t); err != nil {
+				return err
+			}
+		}
+	case plan.NotExpr:
+		return checkConditionCalls(c.Term)
+	case plan.CompareScalar:
+		for _, a := range c.Args {
+			if err := checkCalls(a); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func checkCalls(s plan.Scalar) error {
+	switch x := s.(type) {
+	case plan.Arith:
+		if err := checkCalls(x.L); err != nil {
+			return err
+		}
+		return checkCalls(x.R)
+	case plan.Neg:
+		return checkCalls(x.X)
+	case plan.Call:
+		var err error
+		if isStringFn(x.Fn) {
+			_, err = bindStringCall(x)
+		} else {
+			_, _, err = timeCall(x)
+		}
+		if err != nil {
+			return err
+		}
+		for _, a := range x.Args {
+			if err := checkCalls(a); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func constVector(value any, n int) *vector.Vector {

@@ -25,6 +25,9 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 	if err != nil {
 		return nil, err
 	}
+	if err := checkPostCalls(q); err != nil {
+		return nil, err
+	}
 	// With nothing to hash, every row falls in one group, and no row in
 	// none: a hidden count tells which.
 	isConstGroup := len(keys) == 0 && len(q.GroupBy) > 0
@@ -294,6 +297,7 @@ func runGlobalAggregate(ctx context.Context, sc *scan, aggs []boundAgg) (*Table,
 	type worker struct {
 		accs []accumulator
 		tmp  bitset.Bits
+		scs  exprScratches
 	}
 	workers := make([]*worker, sc.parallelism)
 	for i := range workers {
@@ -305,12 +309,15 @@ func runGlobalAggregate(ctx context.Context, sc *scan, aggs []boundAgg) (*Table,
 			wk.tmp = make(bitset.Bits, words)
 		}
 		for i := range aggs {
-			if err := aggs[i].updateBlock(&wk.accs[i], s, wk.tmp); err != nil {
+			if err := aggs[i].updateBlock(&wk.accs[i], s, wk.tmp, &wk.scs); err != nil {
 				return err
 			}
 		}
 		return nil
 	}, nil)
+	for _, wk := range workers {
+		wk.scs.release()
+	}
 	if err != nil {
 		return nil, err
 	}

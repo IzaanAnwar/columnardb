@@ -1,0 +1,94 @@
+package exec
+
+import (
+	"fmt"
+	"strings"
+	"testing"
+
+	"github.com/IzaanAnwar/columnardb/internal/plan"
+)
+
+// The replacements and their results are DuckDB's.
+func TestRewrite_MatchesDuckDB(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ src, pattern, replacement, options, want string }{
+		{"aaa", "a", "b", "", "baa"},
+		{"aaa", "a", "b", "g", "bbb"},
+		{"abc", "(b)", `[\1\0$1]`, "", "a[bb$1]c"},
+		{"abc", "b", `\\`, "", `a\c`},
+		{"abc", "b", "$0", "", "a$0c"},
+		{"abc", "x", "y", "", "abc"},
+		{"abc", "", "-", "g", "-a-b-c-"},
+		{"ABC", "b", "x", "i", "AxC"},
+		{"abab", "b", "x", "gi", "axax"},
+		{"ABC", "b", "x", "ic", "ABC"},
+		{"a\nb", "a.b", "X", "", "a\nb"},
+		{"a\nb", "a.b", "X", "s", "X"},
+		{"x\nab", "^ab", "X", "", "x\nab"},
+		{"héllo", ".", "x", "g", "xxxxx"},
+		{"http://www.example.com/a/b", `^https?://(?:www\.)?([^/]+)/.*$`, `\1`, "", "example.com"},
+		{"", "^$", "empty", "", "empty"},
+	}
+	for _, tt := range tests {
+		r, err := compileRewrite(tt.pattern, tt.replacement, tt.options)
+		if err != nil {
+			t.Fatalf("%q %q %q: %v", tt.pattern, tt.replacement, tt.options, err)
+		}
+		if got := string(r.apply(nil, []byte(tt.src))); got != tt.want {
+			t.Errorf("regexp_replace(%q, %q, %q, %q) = %q, want %q", tt.src, tt.pattern, tt.replacement, tt.options, got, tt.want)
+		}
+	}
+}
+
+func TestRewrite_Errors(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ pattern, replacement, options, want string }{
+		{"(", "x", "", "invalid pattern"},
+		{"b", `\x`, "", `\ must be followed by a digit or \`},
+		{"b", `q\`, "", `\ at its end`},
+		{"(b)", `\2`, "", `\2, but the pattern has 1 groups`},
+		{"b", "x", "z", `unsupported option 'z'`},
+	}
+	for _, tt := range tests {
+		_, err := compileRewrite(tt.pattern, tt.replacement, tt.options)
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%q %q %q: err = %v, want %q", tt.pattern, tt.replacement, tt.options, err, tt.want)
+		}
+	}
+}
+
+// A regexp_replace of a dictionary column runs once per code a scratch
+// meets in a segment, however many rows and blocks hold the code, and
+// strlen reads no string at all.
+func TestBatchExpr_StringFunctionsRunPerCode(t *testing.T) {
+	t.Parallel()
+	var recs []map[string]any
+	for i := range 3000 {
+		recs = append(recs, map[string]any{"id": int64(i), "name": fmt.Sprintf("n%d", i%40)})
+	}
+	src := memSource(t, groupTestSchema, 1024, recs)
+	seg := src.Parts[0].Seg
+	col := seg.ColumnIndex("name")
+	call := plan.Call{Fn: "regexp_replace", Args: []plan.Scalar{plan.ColRef{Name: "name"}, plan.Const{Value: `^n(\d+)$`}, plan.Const{Value: `\1`}}}
+	e, err := compileExpr(groupTestSchema, plan.Call{Fn: "length", Args: []plan.Scalar{call}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc := exprScratchPool.Get().(*exprScratch)
+	defer putScratch(sc)
+	rows := ascendingRows()[:1024]
+	for blk := range seg.Footer.NumBlocks() {
+		v, err := e.evalRows(seg, blk, []int{col}, rows[:seg.Footer.BlockLen(blk)], sc)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i, n := range v.ints {
+			if want := int64(len(fmt.Sprint((blk*1024 + i) % 40))); n != want {
+				t.Fatalf("block %d row %d: length = %d, want %d", blk, i, n, want)
+			}
+		}
+	}
+	if m := sc.memos[e.root.x.memo]; len(m.table.ends) != 40 {
+		t.Errorf("regexp_replace ran %d times over 40 codes", len(m.table.ends))
+	}
+}

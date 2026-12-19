@@ -55,6 +55,7 @@ type groupWorker struct {
 	direct     bool
 	present    bitset.Bits
 	packedKeys []uint32
+	argScratch exprScratches
 	seg        *format.Segment
 	packer     *keyPacker
 	dense      []uint32 // packed key -> group id + 1, stored in buf.dense
@@ -154,6 +155,7 @@ func (w *groupWorker) release() {
 	for i := range w.keys {
 		w.keys[i].release()
 	}
+	w.argScratch.release()
 	b.trim(maxRetainedBytes)
 	groupBufferPool.Put(b)
 	groupBuffersInUse.Add(-1)

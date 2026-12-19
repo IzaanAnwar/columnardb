@@ -25,6 +25,9 @@ func (d *Dict) Len() int {
 // Bytes returns entry i without copying. The bytes belong to the segment.
 func (d *Dict) Bytes(i int) []byte { return d.data[d.offs[i]:d.offs[i+1]] }
 
+// EntryLen returns the length of entry i, read from the offsets alone.
+func (d *Dict) EntryLen(i int) int { return int(d.offs[i+1] - d.offs[i]) }
+
 // String returns a copy of entry i.
 func (d *Dict) String(i int) string { return string(d.Bytes(i)) }
 
