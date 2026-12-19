@@ -4,6 +4,7 @@ package fsutil
 
 import (
 	"os"
+	"path/filepath"
 	"syscall"
 )
 
@@ -21,4 +22,20 @@ func OpenShared(path string) (*os.File, error) {
 		return nil, &os.PathError{Op: "open", Path: path, Err: err}
 	}
 	return os.NewFile(uintptr(h), path), nil
+}
+
+// rename replaces with POSIX semantics, as os.Root does on Windows and
+// os.Rename does not: a target another handle holds open, sharing delete
+// access, is then replaced instead of making the rename fail.
+func rename(from, to string) error {
+	dir := filepath.Dir(to)
+	if filepath.Dir(from) != dir {
+		return os.Rename(from, to)
+	}
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return err
+	}
+	defer root.Close()
+	return root.Rename(filepath.Base(from), filepath.Base(to))
 }

@@ -24,7 +24,7 @@ func TestOpenShared_FileCanBeReplacedAndRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer f.Close()
-	if err := os.Rename(next, path); err != nil {
+	if err := Rename(next, path); err != nil {
 		t.Fatalf("rename over a file a reader holds: %v", err)
 	}
 	if data, err := io.ReadAll(f); err != nil || string(data) != "old" {

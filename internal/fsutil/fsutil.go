@@ -19,8 +19,10 @@ var ErrUnsynced = errors.New("renamed into place, directory sync failed")
 var (
 	Full    = (*os.File).Sync
 	Barrier = barrier
-	// Rename is os.Rename; tests swap it to see where it falls among syncs.
-	Rename = os.Rename
+	// Rename renames a file, replacing any at the new path even while a
+	// reader holds that open with OpenShared. Tests swap it to see where it
+	// falls among syncs.
+	Rename = rename
 )
 
 // SyncFile makes the writes to the file at path durable, whoever made
