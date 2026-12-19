@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/vector"
@@ -26,7 +27,8 @@ type CompactStats struct {
 }
 
 // Compact merges small segments and rewrites segments with many deleted
-// rows, so scans touch fewer files and deleted rows stop taking space. It
+// rows, so scans touch fewer files and deleted rows stop taking space.
+// Segments an older release wrote are rewritten in the current format. It
 // runs only when called: nothing happens in the background.
 //
 // Inserts and queries continue while it reads and writes; only the final
@@ -58,7 +60,7 @@ func (db *DB) Compact(ctx context.Context) (CompactStats, error) {
 	}()
 
 	stats := CompactStats{SegmentsBefore: len(base.Segments)}
-	runs := planCompaction(base.Segments, db.opts.SegmentRows)
+	runs := planCompaction(inputs, db.opts.SegmentRows)
 	if len(runs) == 0 {
 		stats.SegmentsAfter = stats.SegmentsBefore
 		return stats, nil
@@ -92,11 +94,13 @@ func (db *DB) Compact(ctx context.Context) (CompactStats, error) {
 type segmentRun struct{ from, to int }
 
 // planCompaction picks runs of adjacent segments to merge. Adjacency keeps
-// rows in insertion order across the datastore.
-func planCompaction(segs []manifest.Segment, target int) []segmentRun {
-	needsWork := func(s manifest.Segment) bool {
-		live := s.Rows - s.Deleted
-		return int(live) < target/smallSegmentFraction || s.Deleted*deletedFractionLimit > s.Rows
+// rows in insertion order across the datastore. A segment with an older
+// footer version is rewritten even alone, so datastores move to the current
+// format as they are compacted.
+func planCompaction(segs []*liveSegment, target int) []segmentRun {
+	needsWork := func(s *liveSegment) bool {
+		live := s.meta.Rows - s.meta.Deleted
+		return int(live) < target/smallSegmentFraction || s.meta.Deleted*deletedFractionLimit > s.meta.Rows || s.olderFormat()
 	}
 	var runs []segmentRun
 	for i := 0; i < len(segs); {
@@ -105,17 +109,19 @@ func planCompaction(segs []manifest.Segment, target int) []segmentRun {
 			continue
 		}
 		j, rows := i, uint64(0)
-		for j < len(segs) && needsWork(segs[j]) && (j == i || rows+segs[j].Rows-segs[j].Deleted <= uint64(target)) {
-			rows += segs[j].Rows - segs[j].Deleted
+		for j < len(segs) && needsWork(segs[j]) && (j == i || rows+segs[j].meta.Rows-segs[j].meta.Deleted <= uint64(target)) {
+			rows += segs[j].meta.Rows - segs[j].meta.Deleted
 			j++
 		}
-		if j-i > 1 || segs[i].Deleted > 0 {
+		if j-i > 1 || segs[i].meta.Deleted > 0 || segs[i].olderFormat() {
 			runs = append(runs, segmentRun{i, j})
 		}
 		i = j
 	}
 	return runs
 }
+
+func (s *liveSegment) olderFormat() bool { return s.mapped.seg.Footer.Version < format.FormatVersion }
 
 func (db *DB) rewriteRun(m *manifest.Manifest, run []*liveSegment) ([]manifest.Segment, int64, error) {
 	s := m.Schema
