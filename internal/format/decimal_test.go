@@ -292,3 +292,51 @@ func TestCheckChunkShape_Decimal(t *testing.T) {
 		})
 	}
 }
+
+func TestGatherFloats_MatchesFloatReader(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name      string
+		vals      []float64
+		wantEnc   uint8
+		wantWidth uint8
+	}{
+		{name: "decimal width 1", vals: []float64{3, 1, 200, null, 7}, wantEnc: EncDecimal, wantWidth: 1},
+		{name: "decimal width 2", vals: []float64{123.45, 0.99, null, -7.5, 99.99}, wantEnc: EncDecimal, wantWidth: 2},
+		{name: "decimal width 4", vals: []float64{-1e6, 0.5, 2e6, null, 12.25}, wantEnc: EncDecimal, wantWidth: 4},
+		{name: "constant", vals: []float64{2.5, 2.5, 2.5}, wantEnc: EncConst},
+		{name: "plain", vals: []float64{1.0 / 3, math.Inf(-1), math.Copysign(0, -1), null}, wantEnc: EncPlain},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			raw, _, err := Marshal(floatSpec, []*vector.Vector{floatVector(tt.vals)}, WriteOptions{BlockRows: 64})
+			if err != nil {
+				t.Fatal(err)
+			}
+			seg, err := FromBytes(raw, OpenOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			cv, err := seg.Chunk(0, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if cv.Enc != tt.wantEnc || (cv.Enc == EncDecimal && cv.Width != tt.wantWidth) {
+				t.Fatalf("encoding %d width %d, want %d width %d", cv.Enc, cv.Width, tt.wantEnc, tt.wantWidth)
+			}
+			var rows []int32
+			for r := len(tt.vals) - 1; r >= 0; r -= 2 {
+				rows = append(rows, int32(r))
+			}
+			got := make([]float64, len(rows))
+			GatherFloats(cv, rows, got)
+			read := FloatReader(cv)
+			for i, r := range rows {
+				if want := read(int(r)); math.Float64bits(got[i]) != math.Float64bits(want) {
+					t.Errorf("row %d: got %v, want %v", r, got[i], want)
+				}
+			}
+		})
+	}
+}

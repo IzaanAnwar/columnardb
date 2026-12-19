@@ -115,6 +115,40 @@ func FloatReader(cv ChunkView) func(i int) float64 {
 	return func(i int) float64 { return d[i] }
 }
 
+// GatherFloats sets dst[i] to row rows[i] of a float chunk, decoded as
+// FloatReader decodes it.
+func GatherFloats(cv ChunkView, rows []int32, dst []float64) {
+	dst = dst[:len(rows)]
+	switch cv.Enc {
+	case EncConst:
+		x := math.Float64frombits(uint64(cv.Base))
+		for i := range dst {
+			dst[i] = x
+		}
+	case EncDecimal:
+		p := pow10[cv.Exp]
+		switch cv.Width {
+		case 1:
+			gatherDecimals(View[uint8](cv.Data), cv.Base, p, rows, dst)
+		case 2:
+			gatherDecimals(View[uint16](cv.Data), cv.Base, p, rows, dst)
+		default:
+			gatherDecimals(View[uint32](cv.Data), cv.Base, p, rows, dst)
+		}
+	default:
+		d := View[float64](cv.Data)
+		for i, r := range rows {
+			dst[i] = d[r]
+		}
+	}
+}
+
+func gatherDecimals[T Unsigned](d []T, base int64, p float64, rows []int32, dst []float64) {
+	for i, r := range rows {
+		dst[i] = decodeDecimal(base+int64(d[r]), p)
+	}
+}
+
 func decimalReader(cv ChunkView) func(i int) float64 {
 	switch cv.Width {
 	case 1:

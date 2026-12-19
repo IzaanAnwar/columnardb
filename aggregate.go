@@ -4,7 +4,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"slices"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
@@ -102,11 +101,7 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 			return nil, fmt.Errorf("%w: order by %q is not a group column or aggregate", ErrUnknownColumn, o.Column)
 		}
 	}
-	perm := make([]int, res.Len())
-	for i := range perm {
-		perm[i] = i
-	}
-	slices.SortStableFunc(perm, func(a, b int) int {
+	compare := func(a, b int) int {
 		for i, o := range order {
 			c := compareValues(res.vecs[idx[i]], a, b)
 			if o.IsDesc {
@@ -116,13 +111,21 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 				return c
 			}
 		}
+		// Group keys are unique, so they settle ties in one order whichever
+		// worker met a group first.
+		for i := range q.groupBy {
+			if c := compareValues(res.vecs[i], a, b); c != 0 {
+				return c
+			}
+		}
 		return cmp.Compare(a, b)
-	})
-	from := min(q.offset, len(perm))
-	perm = perm[from:]
-	if q.limit >= 0 && len(perm) > q.limit {
-		perm = perm[:q.limit]
 	}
+	from := min(q.offset, res.Len())
+	keep := res.Len()
+	if q.limit >= 0 {
+		keep = from + min(q.limit, res.Len()-from)
+	}
+	perm := firstRows(res.Len(), keep, compare)[from:]
 	out := &Result{Columns: res.Columns, vecs: make([]*vector.Vector, len(res.vecs))}
 	for i, v := range res.vecs {
 		out.vecs[i] = v.Permute(perm)

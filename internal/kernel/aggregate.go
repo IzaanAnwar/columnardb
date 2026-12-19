@@ -200,7 +200,11 @@ func (f *Float2) add(x float64, scale int) {
 // AddMul adds x·n, as when n rows hold the same value.
 func (f *Float2) AddMul(x float64, n int64) {
 	p := x * float64(n)
-	if math.IsInf(p, 0) && !math.IsInf(x, 0) {
+	if math.IsInf(x, 0) {
+		f.Add(p)
+		return
+	}
+	if math.IsInf(p, 0) {
 		f.add(math.Ldexp(x, -scaleStep)*float64(n), 1)
 		return
 	}
@@ -216,6 +220,11 @@ func (f *Float2) rescale(steps int) {
 
 // Merge adds o.
 func (f *Float2) Merge(o Float2) {
+	if math.IsInf(f.Hi, 0) || math.IsInf(o.Hi, 0) {
+		// The compensation term of an infinite sum is Inf-Inf, a NaN.
+		f.Hi, f.Lo, f.Scale = f.Hi+o.Hi, 0, 0
+		return
+	}
 	if o.Scale > f.Scale {
 		f.rescale(o.Scale - f.Scale)
 	} else if o.Scale < f.Scale {
