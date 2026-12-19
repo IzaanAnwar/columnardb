@@ -13,7 +13,7 @@ import (
 	columnardb "github.com/IzaanAnwar/columnardb"
 )
 
-func queryCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) error {
+func queryCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Context, []string) error {
 	mode := fs.String("o", "table", "output: table, csv or jsonl")
 	timed := fs.Bool("time", false, "print the query time to standard error")
 	return func(ctx context.Context, args []string) error {
@@ -41,17 +41,17 @@ func queryCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) e
 	}
 }
 
-// shellCmd reads statements ending in ";" from standard input. It opens
+// shellCmd reads statements ending in ";" from in. It opens
 // the datastore read-only, so it can run next to a process that writes.
-func shellCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) error {
+func shellCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Context, []string) error {
 	return func(ctx context.Context, args []string) error {
 		db, err := columnardb.Open(args[0], columnardb.ReadOnly())
 		if err != nil {
 			return err
 		}
 		defer db.Close()
-		sh := &shell{db: db, out: out, mode: "table", isTerminal: isTerminal(os.Stdin)}
-		return sh.run(ctx, os.Stdin)
+		sh := &shell{db: db, out: out, mode: "table", isTerminal: isTerminal(in)}
+		return sh.run(ctx, in)
 	}
 }
 
@@ -150,7 +150,11 @@ func (sh *shell) command(line string) (quit bool) {
 	return false
 }
 
-func isTerminal(f *os.File) bool {
+func isTerminal(in io.Reader) bool {
+	f, ok := in.(*os.File)
+	if !ok {
+		return false
+	}
 	info, err := f.Stat()
 	return err == nil && info.Mode()&os.ModeCharDevice != 0
 }

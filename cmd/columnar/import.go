@@ -8,23 +8,20 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 
 	columnardb "github.com/IzaanAnwar/columnardb"
 )
 
-const importBatchRows = 1 << 16
-
-func importCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) error {
+func importCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Context, []string) error {
 	formatName := fs.String("format", "", "csv, tsv or jsonl (default: from the file extension)")
 	sortBy := fs.String("sort-by", "", "comma-separated columns to sort each segment by, when creating")
 	sample := fs.Int("sample", 0, "infer types from the first n rows only (default: every row)")
 	return func(ctx context.Context, args []string) error {
 		dir, files := args[0], args[1:]
 		start := time.Now()
-		srcs, cleanup, err := openSources(files, *formatName)
+		srcs, cleanup, err := openSources(files, *formatName, in)
 		if err != nil {
 			return err
 		}
@@ -57,25 +54,52 @@ type source struct {
 	format string
 }
 
-func (s source) open() (rowReader, io.Closer, error) {
+// input is an open source, ready to be cut into chunks.
+type input struct {
+	chunks *chunker
+	header []string // nil for JSONL, whose columns come from its keys
+	format string
+	file   *os.File
+}
+
+func (s source) open() (*input, error) {
 	f, err := os.Open(s.path)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
-	switch s.format {
-	case "csv":
-		r, err := newDelimitedReader(f, ',')
-		return r, f, err
-	case "tsv":
-		r, err := newDelimitedReader(f, '\t')
-		return r, f, err
+	in := &input{format: s.format, file: f}
+	if s.format == "jsonl" {
+		in.chunks = newChunker(f, &lineScanner{})
+		return in, nil
 	}
-	return newJSONLReader(f), f, nil
+	comma := in.comma()
+	in.chunks = newChunker(f, newCSVScanner(comma))
+	if in.header, err = readHeader(in.chunks, comma); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return in, nil
 }
+
+func (in *input) comma() byte {
+	if in.format == "tsv" {
+		return '\t'
+	}
+	return ','
+}
+
+func (in *input) records(c chunk) recordIter {
+	if in.header == nil {
+		return newJSONLIter(c)
+	}
+	return newCSVIter(c, in.header, in.comma())
+}
+
+func (in *input) close() { _ = in.file.Close() }
 
 // openSources resolves the inputs. Standard input is spooled to a
 // temporary file, because type inference reads the input twice.
-func openSources(files []string, formatName string) ([]source, func(), error) {
+func openSources(files []string, formatName string, stdin io.Reader) ([]source, func(), error) {
 	var srcs []source
 	var temps []string
 	cleanup := func() {
@@ -90,7 +114,7 @@ func openSources(files []string, formatName string) ([]source, func(), error) {
 				cleanup()
 				return nil, nil, fmt.Errorf("reading standard input needs -format")
 			}
-			tmp, err := spool(os.Stdin)
+			tmp, err := spool(stdin)
 			if err != nil {
 				cleanup()
 				return nil, nil, err
@@ -156,106 +180,4 @@ func openOrCreate(ctx context.Context, dir string, srcs []source, sortBy []strin
 	}
 	s.SortBy = sortBy
 	return columnardb.Create(dir, s, opts...)
-}
-
-func load(ctx context.Context, db *columnardb.DB, src source) (int64, error) {
-	r, closer, err := src.open()
-	if err != nil {
-		return 0, err
-	}
-	defer closer.Close()
-	s := db.Schema()
-	header := r.header()
-	if jr, ok := r.(*jsonlReader); ok {
-		for _, c := range s.Columns {
-			header = append(header, c.Name)
-		}
-		jr.setColumns(header)
-	}
-	targets := make([]*columnardb.ColumnBuilder, len(header))
-	types := make([]columnardb.ColumnType, len(header))
-	batch := db.NewBatch()
-	for i, h := range header {
-		c, ok := s.Lookup(h)
-		if !ok {
-			return 0, fmt.Errorf("column %q is not in the schema", h)
-		}
-		targets[i], types[i] = batch.Column(c.Name), c.Type
-	}
-	var rows int64
-	commit := func() error {
-		if batch.Len() == 0 {
-			return nil
-		}
-		if err := db.InsertBatch(batch); err != nil {
-			return err
-		}
-		rows += int64(batch.Len())
-		batch.Reset()
-		return nil
-	}
-	pending := 0
-	for {
-		cells, err := r.next()
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return rows, err
-		}
-		for i, c := range cells {
-			if err := appendCell(targets[i], types[i], c); err != nil {
-				return rows, fmt.Errorf("line %d, column %q: %w", r.line(), header[i], err)
-			}
-		}
-		for i := len(cells); i < len(targets); i++ {
-			targets[i].Null(1)
-		}
-		if pending++; pending == importBatchRows {
-			if err := ctx.Err(); err != nil {
-				return rows, err
-			}
-			if err := commit(); err != nil {
-				return rows, err
-			}
-			pending = 0
-		}
-	}
-	return rows, commit()
-}
-
-func appendCell(b *columnardb.ColumnBuilder, t columnardb.ColumnType, c cell) error {
-	if c.isNull {
-		b.Null(1)
-		return nil
-	}
-	switch t {
-	case columnardb.Int64:
-		v, err := strconv.ParseInt(c.text, 10, 64)
-		if err != nil {
-			return fmt.Errorf("%q is not an integer", c.text)
-		}
-		b.Int64(v)
-	case columnardb.Float64:
-		v, err := parseFloat(c.text)
-		if err != nil {
-			return err
-		}
-		b.Float64(v)
-	case columnardb.Bool:
-		v, ok := parseBool(c.text)
-		if !ok {
-			return fmt.Errorf("%q is not a bool", c.text)
-		}
-		b.Bool(v)
-	case columnardb.Timestamp:
-		v, err := columnardb.ParseTime(c.text)
-		if err != nil {
-			return err
-		}
-		b.Time(v)
-	default:
-		b.String(c.text)
-	}
-	return nil
 }

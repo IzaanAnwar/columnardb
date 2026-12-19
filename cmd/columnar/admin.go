@@ -14,7 +14,7 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
-func createCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) error {
+func createCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Context, []string) error {
 	return func(_ context.Context, args []string) error {
 		s, err := schema.LoadSchema(args[1])
 		if err != nil {
@@ -29,7 +29,7 @@ func createCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) 
 	}
 }
 
-func schemaCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) error {
+func schemaCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Context, []string) error {
 	return func(_ context.Context, args []string) error {
 		db, err := columnardb.Open(args[0], columnardb.ReadOnly())
 		if err != nil {
@@ -58,7 +58,7 @@ func printSchema(out io.Writer, s *columnardb.Schema) {
 	}
 }
 
-func statsCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) error {
+func statsCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Context, []string) error {
 	return func(_ context.Context, args []string) error {
 		db, err := columnardb.Open(args[0], columnardb.ReadOnly())
 		if err != nil {
@@ -112,7 +112,7 @@ func humanBytes(n int64) string {
 	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
 }
 
-func verifyCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) error {
+func verifyCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Context, []string) error {
 	return func(ctx context.Context, args []string) error {
 		db, err := columnardb.Open(args[0], columnardb.ReadOnly())
 		if err != nil {
@@ -128,7 +128,7 @@ func verifyCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) 
 	}
 }
 
-func compactCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) error {
+func compactCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Context, []string) error {
 	return func(ctx context.Context, args []string) error {
 		db, err := columnardb.Open(args[0])
 		if err != nil {
@@ -146,7 +146,7 @@ func compactCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string)
 	}
 }
 
-func deleteCmd(fs *flag.FlagSet, out io.Writer) func(context.Context, []string) error {
+func deleteCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Context, []string) error {
 	return func(ctx context.Context, args []string) error {
 		filter, err := columnardb.ParseFilter(strings.Join(args[1:], " "))
 		if err != nil {
