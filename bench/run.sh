@@ -25,7 +25,7 @@ fi
 (cd "$here/.." && go build -o "$work/cdbbench" ./bench/cdbbench)
 (cd "$here/.." && go build -o "$work/gen" ./bench/gen)
 (cd "$here/.." && go build -o "$work/fsyncprobe" ./bench/fsyncprobe)
-"$here/build-patched.sh" "$here/patches/synctimes.patch" ./bench/cdbbench "$work/cdbbench-synctimes"
+(cd "$here/.." && go build -tags synctimes -o "$work/cdbbench-synctimes" ./bench/cdbbench)
 csv="$work/events-$rows.csv"
 # A cached CSV is reused only with the header and every row; a new one is
 # published by rename only after the generator succeeded.

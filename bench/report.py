@@ -157,7 +157,7 @@ def concurrent_table(r, engines):
 
 def commit_syncs_table(c):
     print("\nEvery sync that started in the reader's window while columnardb committed 1 row at a time, timed by a "
-          "writer built with bench/patches/synctimes.patch:")
+          "writer built with -tags synctimes (F_FULLFSYNC is a full sync, F_BARRIERFSYNC a barrier):")
     if c.get("error"):
         print(f"\nfails: {c['error']}")
         return

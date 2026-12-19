@@ -14,7 +14,7 @@ work=$(cd "$work" && pwd)
 csv="$work/events-$rows.csv"
 [ -f "$csv" ] || { echo "no $csv: run bench/run.sh $rows $work first" >&2; exit 1; }
 (cd "$here/.." && go build -o "$work/columnar" ./cmd/columnar)
-"$here/build-patched.sh" "$here/patches/nosync.patch" ./cmd/columnar "$work/columnar-nosync"
+(cd "$here/.." && go build -tags nosync -o "$work/columnar-nosync" ./cmd/columnar)
 "$work/venv/bin/python" "$here/loadcost.py" --csv "$csv" --work "$work/loadcost" \
 	--columnar "$work/columnar" --columnar-nosync "$work/columnar-nosync" \
 	--revision "$(git -C "$here/.." describe --always --dirty 2>/dev/null || echo unknown)" \
