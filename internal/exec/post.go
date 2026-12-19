@@ -356,7 +356,10 @@ func compareVectors(op plan.Op, a, b *vector.Vector) (truth, error) {
 	case isInt(a.Type) && isInt(b.Type):
 		compareSlices(c, a.Ints, b.Ints)
 	case (isInt(a.Type) || a.Type == schema.TypeFloat64) && (isInt(b.Type) || b.Type == schema.TypeFloat64):
-		compareSlices(c, asFloats(a), asFloats(b))
+		x, y := asFloats(a), asFloats(b)
+		for i := range c {
+			c[i] = int8(compareFloats(x[i], y[i]))
+		}
 	case a.Type == schema.TypeString && b.Type == schema.TypeString:
 		compareSlices(c, a.Strs, b.Strs)
 	case a.Type == schema.TypeBool && b.Type == schema.TypeBool:
