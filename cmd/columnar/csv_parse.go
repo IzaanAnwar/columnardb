@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"math/bits"
 	"strings"
 )
 
@@ -77,15 +78,9 @@ func (p *csvParser) skipBlankLines(s string, pos int) int {
 // unquoted returns the field at s[pos:] and the offset of the delimiter
 // or line end after it.
 func (p *csvParser) unquoted(s string, pos int) (string, int, error) {
-	i := pos
-	for ; i < len(s); i++ {
-		c := s[i]
-		if c == p.comma || c == '\n' {
-			break
-		}
-		if c == '"' && !p.lenient {
-			return "", 0, p.errorAt(s, pos, i, errBareQuote)
-		}
+	i := p.fieldEnd(s, pos)
+	if i < len(s) && s[i] == '"' {
+		return "", 0, p.errorAt(s, pos, i, errBareQuote)
 	}
 	f := s[pos:i]
 	if (i == len(s) || s[i] == '\n') && strings.HasSuffix(f, "\r") {
@@ -93,6 +88,42 @@ func (p *csvParser) unquoted(s string, pos int) (string, int, error) {
 	}
 	return f, i, nil
 }
+
+const (
+	lowBits  = 0x0101010101010101
+	highBits = 0x8080808080808080
+)
+
+// fieldEnd returns the offset of the first delimiter, line feed or, unless
+// lenient, quote at or after pos, or len(s). It tests eight bytes at a
+// time, which matters because most fields are a few bytes long and every
+// input byte passes through here.
+func (p *csvParser) fieldEnd(s string, pos int) int {
+	comma := uint64(p.comma) * lowBits
+	quote := uint64('"') * lowBits
+	if p.lenient {
+		quote = comma
+	}
+	i := pos
+	for ; i+8 <= len(s); i += 8 {
+		w := uint64(s[i]) | uint64(s[i+1])<<8 | uint64(s[i+2])<<16 | uint64(s[i+3])<<24 |
+			uint64(s[i+4])<<32 | uint64(s[i+5])<<40 | uint64(s[i+6])<<48 | uint64(s[i+7])<<56
+		if m := zeroBytes(w^comma) | zeroBytes(w^('\n'*lowBits)) | zeroBytes(w^quote); m != 0 {
+			return i + bits.TrailingZeros64(m)/8
+		}
+	}
+	for ; i < len(s); i++ {
+		if c := s[i]; c == p.comma || c == '\n' || c == '"' && !p.lenient {
+			break
+		}
+	}
+	return i
+}
+
+// zeroBytes has the high bit set in the lowest zero byte of w, and maybe
+// in higher bytes too: a borrow can mark bytes above a zero one, never
+// below it, so the lowest mark is exact.
+func zeroBytes(w uint64) uint64 { return (w - lowBits) &^ w & highBits }
 
 // quoted returns the field whose content starts at s[pos:], after its
 // opening quote, and the offset just past its closing quote.

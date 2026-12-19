@@ -115,7 +115,7 @@ func write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOpti
 	} else {
 		f.Columns = make([]Column, len(cols))
 		for i := range cols {
-			f.Columns[i] = encodeColumn(rw, cols[i], vecs[i], f)
+			f.Columns[i] = encodeColumn(rw, cols[i], vecs[i], f, 1)
 		}
 	}
 
@@ -170,7 +170,7 @@ func encodeColumnsParallel(rw *regionWriter, cols []ColumnSpec, vecs []*vector.V
 			go func() {
 				defer close(enc[i].done)
 				crw := &regionWriter{w: &enc[i].buf}
-				out[i] = encodeColumn(crw, cols[i], vecs[i], f)
+				out[i] = encodeColumn(crw, cols[i], vecs[i], f, workers)
 				enc[i].err = crw.err
 			}()
 		}
@@ -207,7 +207,8 @@ func (c *Column) relocate(off uint64) {
 	}
 }
 
-func encodeColumn(rw *regionWriter, spec ColumnSpec, v *vector.Vector, f *Footer) Column {
+// workers bounds the goroutines building a string column's dictionary.
+func encodeColumn(rw *regionWriter, spec ColumnSpec, v *vector.Vector, f *Footer, workers int) Column {
 	col := Column{Name: spec.Name, Type: spec.Type, Nulls: uint64(v.NullCount())}
 	nb := f.NumBlocks()
 	col.Chunks = make([]Chunk, nb)
@@ -215,7 +216,7 @@ func encodeColumn(rw *regionWriter, spec ColumnSpec, v *vector.Vector, f *Footer
 	var codes []int64
 	var plain bool
 	if spec.Type == schema.TypeString {
-		codes, plain = encodeStringColumn(rw, &col, v)
+		codes, plain = encodeStringColumn(rw, &col, v, workers)
 	}
 
 	for b := 0; b < nb; b++ {

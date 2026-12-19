@@ -164,6 +164,41 @@ func (v *Vector) AppendVector(src *Vector) {
 	v.N += src.N
 }
 
+// Reserve makes room for exactly n values in all, so appends up to that
+// many copy nothing.
+func (v *Vector) Reserve(n int) {
+	switch v.Type {
+	case schema.TypeInt64, schema.TypeTimestamp:
+		v.Ints = reserve(v.Ints, n)
+	case schema.TypeFloat64:
+		v.Floats = reserve(v.Floats, n)
+	case schema.TypeBool:
+		v.Bools = reserve(v.Bools, bitset.Words(n))
+	case schema.TypeString:
+		v.Strs = reserve(v.Strs, n)
+	}
+}
+
+// reserve returns s with a capacity of at least n. Unlike slices.Grow it
+// allocates exactly n, not append's rounded-up growth, so a caller sizing
+// a buffer to a limit gets that limit.
+func reserve[T any](s []T, n int) []T {
+	if cap(s) >= n {
+		return s
+	}
+	out := make([]T, len(s), n)
+	copy(out, s)
+	return out
+}
+
+// Clear empties v but keeps its arrays for the values appended next. The
+// strings it held are dropped, so it does not keep them alive.
+func (v *Vector) Clear() {
+	clear(v.Strs)
+	v.N, v.Valid = 0, nil
+	v.Ints, v.Floats, v.Bools, v.Strs = v.Ints[:0], v.Floats[:0], v.Bools[:0], v.Strs[:0]
+}
+
 // Value returns value i boxed: int64, float64, bool, string, time.Time
 // (timestamps, in UTC) or nil.
 func (v *Vector) Value(i int) any {

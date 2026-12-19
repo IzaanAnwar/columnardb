@@ -3,6 +3,7 @@ package columnardb
 import (
 	"context"
 	"errors"
+	"fmt"
 	"testing"
 )
 
@@ -183,5 +184,51 @@ func TestBatch_BuildersSurviveReset(t *testing.T) {
 	}
 	if n := countRows(t, db); n != 30 {
 		t.Fatalf("rows = %d, want 30", n)
+	}
+}
+
+// A batch reused after Reset, and a buffer reused after each full flush,
+// leave every inserted row as it was inserted, including nulls.
+func TestInsertBatch_ReusedMemoryKeepsRows(t *testing.T) {
+	t.Parallel()
+	db, err := Create(t.TempDir(), tinySchema, WithSegmentRows(64))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	b := db.NewBatch()
+	ids, names := b.Column("id"), b.Column("name")
+	want := map[int64]any{}
+	next := int64(0)
+	for round := range 40 {
+		for range 1 + round*7%50 {
+			ids.Int64(next)
+			if next%3 == 0 {
+				names.Null(1)
+				want[next] = nil
+			} else {
+				name := fmt.Sprintf("n%d", next)
+				names.String(name)
+				want[next] = name
+			}
+			next++
+		}
+		if err := db.InsertBatch(b); err != nil {
+			t.Fatal(err)
+		}
+		b.Reset()
+	}
+	res, err := db.SQL(context.Background(), "SELECT id, name FROM t")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Len() != len(want) {
+		t.Fatalf("got %d rows, want %d", res.Len(), len(want))
+	}
+	for i := range res.Len() {
+		id, _ := res.Int64(i, 0)
+		if got := res.Value(i, 1); got != want[id] {
+			t.Fatalf("row with id %d has name %v, want %v", id, got, want[id])
+		}
 	}
 }

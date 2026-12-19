@@ -14,6 +14,9 @@ type memtable struct {
 	specs []format.ColumnSpec
 	vecs  []*vector.Vector
 	rows  int
+	// capacity is how many rows the vectors hold without growing; full is
+	// the row count that triggers a flush.
+	capacity, full int
 
 	frozen     []*format.Segment
 	frozenRows int
@@ -21,8 +24,8 @@ type memtable struct {
 	tailRows   int
 }
 
-func newMemtable(s *schema.Schema) *memtable {
-	m := &memtable{}
+func newMemtable(s *schema.Schema, full int) *memtable {
+	m := &memtable{full: full}
 	m.reset(s)
 	return m
 }
@@ -34,15 +37,59 @@ func (m *memtable) reset(s *schema.Schema) {
 		m.specs[i] = format.ColumnSpec{Name: c.Name, Type: c.Type}
 		m.vecs[i] = vector.New(c.Type, 0)
 	}
+	m.capacity = 0
+	m.empty()
+}
+
+// flushed empties the buffer after its rows were written. A buffer that
+// filled to the flush threshold means rows arrive in bulk, so it keeps its
+// arrays for the next segment, but only when they hold little more than a
+// segment: a buffer grown past that by a large batch is released.
+func (m *memtable) flushed(s *schema.Schema) {
+	if m.rows < m.full || m.capacity > m.full+m.full/8 {
+		m.reset(s)
+		return
+	}
+	for _, v := range m.vecs {
+		v.Clear()
+	}
+	m.empty()
+}
+
+func (m *memtable) empty() {
 	m.rows, m.frozen, m.frozenRows, m.tail, m.tailRows = 0, nil, 0, nil, 0
 }
 
 func (m *memtable) append(vecs []*vector.Vector) {
+	if len(vecs) == 0 {
+		return
+	}
+	m.reserve(m.rows + vecs[0].N)
 	for i, v := range vecs {
 		m.vecs[i].AppendVector(v)
 	}
-	if len(vecs) > 0 {
-		m.rows += vecs[0].N
+	m.rows += vecs[0].N
+}
+
+// reserve grows the vectors to hold n rows. Rows arrive until the buffer is
+// full, so it doubles up to that size: past a few hundred values append
+// grows a slice by only a quarter, which copies a full buffer's values
+// several times over. The batch that crosses the threshold gets exactly the
+// room it needs, since a flush follows; only when flushes fail and rows
+// pile up past it does the buffer double again.
+func (m *memtable) reserve(n int) {
+	if n <= m.capacity {
+		return
+	}
+	switch {
+	case n < m.full:
+		n = min(max(n, 2*m.capacity), m.full)
+	case m.rows >= m.full:
+		n = max(n, 2*m.capacity)
+	}
+	m.capacity = n
+	for _, v := range m.vecs {
+		v.Reserve(n)
 	}
 }
 
