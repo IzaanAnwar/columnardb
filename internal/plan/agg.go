@@ -17,10 +17,12 @@ const (
 
 var aggNames = map[AggFunc]string{AggCountAll: "count", AggCount: "count", AggSum: "sum", AggAvg: "avg", AggMin: "min", AggMax: "max"}
 
-// Agg is an aggregate to compute. Column is empty for AggCountAll.
+// Agg is an aggregate to compute: of Column, or of Arg when that is set.
+// Column is empty for AggCountAll.
 type Agg struct {
 	Fn     AggFunc
 	Column string
+	Arg    Scalar
 	Alias  string
 }
 
@@ -39,6 +41,8 @@ func (a Agg) Name() string {
 		return "count(*)"
 	case a.Fn == AggCountDistinct:
 		return fmt.Sprintf("count(distinct %s)", a.Column)
+	case a.Arg != nil:
+		return aggNames[a.Fn] + "(" + Name(a.Arg, nil) + ")"
 	}
 	return fmt.Sprintf("%s(%s)", aggNames[a.Fn], a.Column)
 }

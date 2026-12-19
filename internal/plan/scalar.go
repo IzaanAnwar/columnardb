@@ -98,6 +98,9 @@ func AggKey(a Agg) string {
 	case AggCountDistinct:
 		return "count(distinct " + Key(ColRef{a.Column}) + ")"
 	}
+	if a.Arg != nil {
+		return aggNames[a.Fn] + "(" + Key(a.Arg) + ")"
+	}
 	return aggNames[a.Fn] + "(" + Key(ColRef{a.Column}) + ")"
 }
 
