@@ -12,15 +12,49 @@ import (
 // dictionary code, an integer's offset from a known minimum or a bool,
 // each plus one so that 0 means null, at its own bit offset. A key space
 // of a few bits then indexes an array directly, with no hashing.
+//
+// A computed key whose values are all its base plus multiples of a step,
+// as date_trunc's are, packs its offset divided by the step.
 type keyLayout struct {
-	shifts    []uint
-	widths    []uint
-	bases     []int64
+	shifts []uint
+	widths []uint
+	bases  []int64
+	// steps is nil while every field steps by one.
+	steps     []step
 	totalBits uint
 }
 
-// add appends a column and reports whether the layout still fits maxBits.
-func (l *keyLayout) add(width uint, base int64, maxBits uint) bool {
+// step divides the exact multiples of n: a shift by its trailing zeros,
+// then a product with the inverse of its odd part modulo 2^64.
+type step struct {
+	n, inv uint64
+	shift  uint
+}
+
+func newStep(n uint64) step {
+	shift := uint(bits.TrailingZeros64(n))
+	odd := n >> shift
+	inv := odd
+	for range 5 {
+		inv *= 2 - odd*inv
+	}
+	return step{n: n, inv: inv, shift: shift}
+}
+
+func (s step) div(x uint64) uint64 { return x >> s.shift * s.inv }
+
+// add appends a column, whose values step by n, and reports whether the
+// layout still fits maxBits.
+func (l *keyLayout) add(width uint, base int64, n uint64, maxBits uint) bool {
+	if n != 1 && l.steps == nil {
+		l.steps = make([]step, len(l.bases), len(l.bases)+1)
+		for i := range l.steps {
+			l.steps[i] = unitStep
+		}
+	}
+	if l.steps != nil {
+		l.steps = append(l.steps, newStep(n))
+	}
 	l.shifts = append(l.shifts, l.totalBits)
 	l.widths = append(l.widths, width)
 	l.bases = append(l.bases, base)
@@ -28,11 +62,22 @@ func (l *keyLayout) add(width uint, base int64, maxBits uint) bool {
 	return l.totalBits <= maxBits
 }
 
+var unitStep = newStep(1)
+
+func (l *keyLayout) stepOf(c int) step {
+	if l.steps == nil {
+		return unitStep
+	}
+	return l.steps[c]
+}
+
 // keyPacker applies a layout to the blocks of one segment.
 type keyPacker struct {
 	*keyLayout
 	seg  *format.Segment
-	keys []schema.Column
+	keys []keyColumn
+	// cols holds each column key's column in the segment, and -1 for a
+	// computed key.
 	cols []int
 }
 
@@ -40,21 +85,32 @@ type keyPacker struct {
 // is valid in that segment only. It returns nil when the key does not fit
 // in maxBits or has a column that cannot be packed (floats, strings
 // without dictionary).
-func newKeyPacker(seg *format.Segment, keys []schema.Column, maxBits uint) *keyPacker {
+func newKeyPacker(seg *format.Segment, keys []keyColumn, maxBits uint) *keyPacker {
 	l := &keyLayout{}
 	for _, k := range keys {
-		width, base, ok := packedWidth(seg, seg.ColumnIndex(k.Name), k.Type)
-		if !ok || !l.add(width, base, maxBits) {
+		var width uint
+		var base int64
+		n := uint64(1)
+		var ok bool
+		if k.expr != nil {
+			width, base, n, ok = computedWidth(k.expr, []*format.Segment{seg})
+		} else {
+			width, base, ok = packedWidth(seg, seg.ColumnIndex(k.col.Name), k.col.Type)
+		}
+		if !ok || !l.add(width, base, n, maxBits) {
 			return nil
 		}
 	}
 	return l.packer(seg, keys)
 }
 
-func (l *keyLayout) packer(seg *format.Segment, keys []schema.Column) *keyPacker {
+func (l *keyLayout) packer(seg *format.Segment, keys []keyColumn) *keyPacker {
 	p := &keyPacker{keyLayout: l, seg: seg, keys: keys, cols: make([]int, len(keys))}
 	for i, k := range keys {
-		p.cols[i] = seg.ColumnIndex(k.Name)
+		p.cols[i] = -1
+		if k.expr == nil {
+			p.cols[i] = seg.ColumnIndex(k.col.Name)
+		}
 	}
 	return p
 }
@@ -94,11 +150,19 @@ func intWidth(lo, hi int64) (width uint, base int64, ok bool) {
 // all of them and one array can serve as the whole group table. It
 // returns nil when the key has another type or packs into more than
 // maxBits.
-func newGlobalLayout(segs []*format.Segment, keys []schema.Column, maxBits uint) *keyLayout {
+func newGlobalLayout(segs []*format.Segment, keys []groupKey, maxBits uint) *keyLayout {
 	l := &keyLayout{}
 	for _, k := range keys {
-		width, base, ok := globalWidth(segs, k)
-		if !ok || !l.add(width, base, maxBits) {
+		var width uint
+		var base int64
+		n := uint64(1)
+		var ok bool
+		if k.expr != nil {
+			width, base, n, ok = computedWidth(k.expr, segs)
+		} else {
+			width, base, ok = globalWidth(segs, k.Column)
+		}
+		if !ok || !l.add(width, base, n, maxBits) {
 			return nil
 		}
 	}
@@ -142,6 +206,12 @@ func (p *keyPacker) fill(blk int, rows []int32, dst, tmp []uint64) (bias uint64,
 	}
 	clear(dst)
 	for i, col := range p.cols {
+		if p.keys[i].expr != nil {
+			if err := p.packComputed(i, blk, rows, dst); err != nil {
+				return 0, err
+			}
+			continue
+		}
 		if col < 0 {
 			continue
 		}
@@ -150,7 +220,7 @@ func (p *keyPacker) fill(blk int, rows []int32, dst, tmp []uint64) (bias uint64,
 			return 0, err
 		}
 		var delta uint64
-		if p.keys[i].Type == schema.TypeBool {
+		if p.keys[i].col.Type == schema.TypeBool {
 			gatherBools(cv, rows, tmp)
 			delta = 1
 		} else {
@@ -166,7 +236,7 @@ func (p *keyPacker) fill(blk int, rows []int32, dst, tmp []uint64) (bias uint64,
 // nulls: its offsets are the packed keys less a constant bias, so they
 // need no pass beyond the gather.
 func (p *keyPacker) fillSingle(blk int, rows []int32, dst []uint64) (bias uint64, ok bool, err error) {
-	if len(p.cols) != 1 || p.cols[0] < 0 || p.keys[0].Type == schema.TypeBool {
+	if len(p.cols) != 1 || p.cols[0] < 0 || p.keys[0].col.Type == schema.TypeBool {
 		return 0, false, nil
 	}
 	col := p.cols[0]
@@ -179,6 +249,22 @@ func (p *keyPacker) fillSingle(blk int, rows []int32, dst []uint64) (bias uint64
 	}
 	gatherOffsets(cv, rows, dst)
 	return uint64(cv.Base-p.bases[0]) + 1, true, nil
+}
+
+// packComputed ORs computed key i's packed field into dst: its value's
+// offset from the layout's base in steps, plus one, or zero for a null.
+func (p *keyPacker) packComputed(i, blk int, rows []int32, dst []uint64) error {
+	v, valid, err := p.keys[i].values(p.seg, blk, rows)
+	if err != nil {
+		return err
+	}
+	base, shift, st := p.bases[i], p.shifts[i], p.stepOf(i)
+	for j, x := range v.ints {
+		if valid == nil || valid.Get(j) {
+			dst[j] |= (st.div(uint64(x-base)) + 1) << shift
+		}
+	}
+	return nil
 }
 
 // packColumn ORs one column's packed field, offset plus delta shifted
@@ -199,17 +285,17 @@ func packColumn(dst, offs []uint64, rows []int32, valid []uint64, delta uint64, 
 
 // decode sets key to the key words and null mask words (see keyColumn) of
 // packed key pk of a global layout, which holds no strings or floats.
-func (l *keyLayout) decode(pk uint64, cols []schema.Column, key []uint64) {
+func (l *keyLayout) decode(pk uint64, keys []keyColumn, key []uint64) {
 	clear(key)
-	for c, col := range cols {
+	for c := range keys {
 		comp := pk >> l.shifts[c] & (1<<l.widths[c] - 1)
 		switch {
 		case comp == 0:
-			key[len(cols)+c>>6] |= 1 << (uint(c) & 63)
-		case col.Type == schema.TypeBool:
+			key[len(keys)+c>>6] |= 1 << (uint(c) & 63)
+		case keys[c].col.Type == schema.TypeBool:
 			key[c] = comp - 1
 		default:
-			key[c] = uint64(l.bases[c]) + comp - 1
+			key[c] = uint64(l.bases[c]) + (comp-1)*l.stepOf(c).n
 		}
 	}
 }

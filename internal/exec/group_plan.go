@@ -4,7 +4,6 @@ import (
 	"math/bits"
 
 	"github.com/IzaanAnwar/columnardb/internal/format"
-	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
 // PackedBudget bounds what one query spends, over all its workers, on
@@ -94,7 +93,7 @@ type groupPlan struct {
 	share   int
 }
 
-func planGroupBy(sc *scan, keys []schema.Column, bytesPerGroup int) groupPlan {
+func planGroupBy(sc *scan, keys []groupKey, bytesPerGroup int) groupPlan {
 	segs, rows := scannedSegments(sc)
 	p := groupPlan{workers: max(1, min(sc.parallelism, len(sc.tasks)))}
 	l := newPackedLimits(p.workers)

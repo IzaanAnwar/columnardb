@@ -97,7 +97,7 @@ func TestPlanGroupBy_ChargesOnlyWorkersThatRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	key, _ := src.Schema.Lookup("dense")
-	p := planGroupBy(sc, []schema.Column{key}, 8)
+	p := planGroupBy(sc, []groupKey{{Column: key}}, 8)
 	if p.workers != 1 || !p.direct {
 		t.Fatalf("one block planned for %d workers, direct %v", p.workers, p.direct)
 	}
@@ -123,7 +123,7 @@ func TestGroupWorker_SegmentLayoutUsesTheWholeShare(t *testing.T) {
 	}
 	name, _ := src.Schema.Lookup("name")
 	city, _ := src.Schema.Lookup("city")
-	keys := []schema.Column{name, city}
+	keys := []groupKey{{Column: name}, {Column: city}}
 	plan := planGroupBy(sc, keys, 8)
 	w := newGroupWorker(keys, newGroupStates(nil), &plan)
 	defer w.release()

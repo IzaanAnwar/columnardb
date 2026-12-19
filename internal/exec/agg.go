@@ -16,7 +16,7 @@ type boundAgg struct {
 	// expression and has the type of its values.
 	col  schema.Column
 	out  schema.ColumnType
-	expr *argExpr
+	expr *batchExpr
 }
 
 func bindAggs(s *schema.Schema, aggs []plan.Agg) ([]boundAgg, error) {

@@ -118,7 +118,9 @@ func TestParse_Errors(t *testing.T) {
 		{"SELECT a, COUNT(*) FROM t GROUP BY a ORDER BY a + 1", "order by (a + 1): the expression is not in the SELECT list"},
 		{"SELECT a, COUNT(*) FROM t GROUP BY a ORDER BY SUM(b)", "order by sum(b): the aggregate is not in the SELECT list"},
 		{"SELECT a FROM t HAVING a > 1", `"a" is neither grouped nor aggregated`},
-		{"SELECT EXTRACT(minute FROM x) FROM t", "EXTRACT is not supported yet"},
+		{"SELECT EXTRACT(minute FROM x) FROM t", "expressions in a SELECT without aggregates or GROUP BY are not supported yet"},
+		{"SELECT EXTRACT(minute x) FROM t GROUP BY x", "expected FROM"},
+		{"SELECT EXTRACT(1 FROM x) FROM t GROUP BY x", "EXTRACT needs a field such as minute"},
 		{"SELECT CASE WHEN a = 1 THEN b END FROM t", "CASE is not supported yet"},
 		{"SELECT a FROM t WHERE x > -(-9223372036854775808)", "overflows int64"},
 	}
@@ -127,6 +129,23 @@ func TestParse_Errors(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%s: err = %v, want %q", tt.query, err, tt.want)
 		}
+	}
+}
+
+// The calls that differ only in the case of their unit share a key, so
+// that ClickBench Q43's GROUP BY and ORDER BY find its SELECT item.
+func TestParse_TimeFunctionKeys(t *testing.T) {
+	t.Parallel()
+	q := parse(t, "SELECT DATE_TRUNC('minute', x) AS M, EXTRACT(Minute FROM x), COUNT(*) FROM t GROUP BY DATE_TRUNC('MINUTE', x), 2 ORDER BY date_trunc('Minute', x) DESC, EXTRACT('MINUTE' FROM x)")
+	want := []string{`date_trunc('minute', "x")`, `extract('minute', "x")`}
+	if got := postKeys(q)[:2]; !reflect.DeepEqual(got, want) {
+		t.Errorf("select keys %v, want %v", got, want)
+	}
+	if len(q.GroupBy) != 2 || plan.Key(q.GroupBy[0]) != want[0] || plan.Key(q.GroupBy[1]) != want[1] {
+		t.Errorf("group by %v", q.GroupBy)
+	}
+	if base := len(q.GroupBy) + len(q.Aggs); !reflect.DeepEqual(q.OrderAt, []int{base, base + 1}) {
+		t.Errorf("order at %v, want the SELECT items at %d", q.OrderAt, base)
 	}
 }
 

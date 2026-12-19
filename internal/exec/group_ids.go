@@ -179,7 +179,7 @@ func (w *groupWorker) groupKey(k uint32, buf []uint64) []uint64 {
 		if !w.direct {
 			pk = uint64(w.packedKeys[k])
 		}
-		w.global.decode(pk, w.cols, buf)
+		w.global.decode(pk, w.keys, buf)
 		return buf
 	case w.inline != nil:
 		w.inline.key(k, buf)

@@ -52,7 +52,15 @@ func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 		}
 		return evalArith(x.Op, l, r, plan.Name(s, e.aggDefs))
 	case plan.Call:
-		return nil, fmt.Errorf("function %s is not supported yet", x.Fn)
+		fn, unit, err := timeCall(x)
+		if err != nil {
+			return nil, err
+		}
+		v, err := e.eval(x.Args[1])
+		if err != nil {
+			return nil, err
+		}
+		return evalTimeCall(fn, unit, v, plan.Name(s, e.aggDefs))
 	}
 	return nil, fmt.Errorf("unsupported expression %T", s)
 }
