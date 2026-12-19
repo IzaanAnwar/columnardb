@@ -88,6 +88,9 @@ func (p *sqlParser) selectList() (cols []string, aggs []plan.Agg, items []plan.S
 	if p.acceptSymbol("*") {
 		return nil, nil, nil, nil
 	}
+	if p.isKeyword("DISTINCT") {
+		return nil, nil, nil, p.errorf("SELECT DISTINCT is not supported")
+	}
 	for {
 		if p.isKeyword("COUNT", "SUM", "AVG", "MIN", "MAX") {
 			a, err := p.aggregate()

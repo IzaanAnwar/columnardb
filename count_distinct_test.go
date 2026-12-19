@@ -357,6 +357,7 @@ func TestSQL_CountDistinctErrors(t *testing.T) {
 		"SELECT COUNT(DISTINCT *) FROM t":                  "COUNT(DISTINCT *) is not supported",
 		"SELECT SUM(DISTINCT price) FROM t":                "DISTINCT is supported only in COUNT",
 		"SELECT COUNT(DISTINCT) FROM t":                    "expected a column name",
+		"SELECT DISTINCT city FROM t":                      "SELECT DISTINCT is not supported",
 		"SELECT city FROM t ORDER BY COUNT(DISTINCT city)": "not in the SELECT list",
 	} {
 		_, err := db.SQL(context.Background(), q)
