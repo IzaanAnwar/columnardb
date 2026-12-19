@@ -27,8 +27,9 @@ var (
 
 // SyncDir fsyncs a directory so that entries created, renamed or removed
 // in it survive a crash. It reports whether the directory was synced: a
-// Unix file system that cannot sync directories is no error, but leaves
-// nothing safe to remove on the strength of those entries.
+// Unix file system that cannot sync directories, or a directory that may
+// not be opened for reading, is no error, but leaves nothing safe to
+// remove on the strength of those entries.
 func SyncDir(dir string) (synced bool, err error) { return syncDir(dir, Full) }
 
 // MkdirAll is os.MkdirAll that syncs the parent of each directory it
@@ -89,6 +90,11 @@ func OrderDir(dir string) error {
 
 func syncDir(dir string, sync func(*os.File) error) (bool, error) {
 	d, err := os.Open(dir)
+	if errors.Is(err, os.ErrPermission) {
+		// A directory that cannot be opened for reading, such as an
+		// execute-only parent, cannot be synced either.
+		return unsupportedCountsAsSynced, nil
+	}
 	if err != nil {
 		return false, fmt.Errorf("open dir for sync: %w", err)
 	}

@@ -402,6 +402,38 @@ func TestCommit_SucceedsWhileReadersHoldFilesOpen(t *testing.T) {
 	}
 }
 
+// A directory that cannot be opened for reading cannot be synced, like one
+// whose file system does not support it: Create still works under it.
+func TestCreate_UnderAnExecuteOnlyParent(t *testing.T) {
+	t.Parallel()
+	skipWithoutPermissions(t)
+	parent := filepath.Join(t.TempDir(), "parent")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, parent, 0o311)
+	t.Cleanup(func() { chmod(t, parent, 0o755) })
+	dir := filepath.Join(parent, "db")
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatalf("create under an execute-only parent: %v", err)
+	}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if n := countRows(t, db); n != 1 {
+		t.Fatalf("rows = %d, want 1", n)
+	}
+}
+
 func TestInsertBatch_RejectsBatchFromAnotherLayout(t *testing.T) {
 	t.Parallel()
 	ab := &Schema{Columns: []Column{{Name: "a", Type: Int64}, {Name: "b", Type: Int64}}}
