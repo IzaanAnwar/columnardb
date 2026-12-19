@@ -100,32 +100,53 @@ func (w *groupWorker) useDense(n int) {
 }
 
 func runGroupBy(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg) (*Table, error) {
+	g, err := groupRows(ctx, sc, keys, aggs)
+	if err != nil {
+		return nil, err
+	}
+	defer g.release()
+	return groupResult(keys, aggs, g.workers, g.parts)
+}
+
+// grouped is the merged groups of a group-by, before they become rows.
+// Their keys live in the workers, which release returns to the pool.
+type grouped struct {
+	workers []*groupWorker
+	parts   []*groupPartition
+}
+
+func (g *grouped) release() {
+	for _, w := range g.workers {
+		w.release()
+	}
+}
+
+// groupRows groups the rows sc selects by keys and merges the workers'
+// groups. The caller releases the result.
+func groupRows(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg) (*grouped, error) {
 	plan := planGroupBy(sc, keys, newGroupStates(aggs).bytesPerGroup())
-	workers := make([]*groupWorker, plan.workers)
-	for i := range workers {
-		workers[i] = newGroupWorker(keys, newGroupStates(aggs), &plan)
+	g := &grouped{workers: make([]*groupWorker, plan.workers)}
+	for i := range g.workers {
+		g.workers[i] = newGroupWorker(keys, newGroupStates(aggs), &plan)
 	}
-	defer func() {
-		for _, w := range workers {
-			w.release()
-		}
-	}()
-	if err := sc.run(ctx, func(w int, s *blockSel) error { return workers[w].consume(s) }, nil); err != nil {
+	err := sc.run(ctx, func(w int, s *blockSel) error { return g.workers[w].consume(s) }, nil)
+	if err == nil {
+		err = ctx.Err()
+	}
+	if err != nil {
+		g.release()
 		return nil, err
 	}
-	if err := ctx.Err(); err != nil {
-		return nil, err
-	}
-	var parts []*groupPartition
 	if plan.global != nil {
-		parts = mergeDense(workers, plan.workers, plan.global.totalBits)
+		g.parts = mergeDense(g.workers, plan.workers, plan.global.totalBits)
 	} else {
-		parts = mergeGroups(workers, plan.workers)
+		g.parts = mergeGroups(g.workers, plan.workers)
 	}
 	if err := ctx.Err(); err != nil {
+		g.release()
 		return nil, err
 	}
-	return groupResult(keys, aggs, workers, parts)
+	return g, nil
 }
 
 func (w *groupWorker) consume(s *blockSel) error {
