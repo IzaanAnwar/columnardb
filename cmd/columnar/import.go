@@ -21,14 +21,24 @@ func importCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Conte
 	return func(ctx context.Context, args []string) error {
 		dir, files := args[0], args[1:]
 		start := time.Now()
-		srcs, cleanup, err := openSources(files, *formatName, in)
+		db, err := openExisting(dir, *sortBy != "")
 		if err != nil {
 			return err
 		}
-		defer cleanup()
-		db, err := openOrCreate(ctx, dir, srcs, splitList(*sortBy), *sample)
+		// Only a new datastore infers its schema, which reads the input
+		// twice; otherwise standard input streams straight into the load.
+		srcs, cleanup, err := openSources(files, *formatName, in, db == nil)
 		if err != nil {
+			if db != nil {
+				_ = db.Close()
+			}
 			return err
+		}
+		defer cleanup()
+		if db == nil {
+			if db, err = createInferred(ctx, dir, srcs, splitList(*sortBy), *sample); err != nil {
+				return err
+			}
 		}
 		var rows int64
 		for _, src := range srcs {
@@ -52,6 +62,7 @@ type source struct {
 	name   string
 	path   string
 	format string
+	stdin  io.Reader // read instead of path when the input is not spooled
 }
 
 // input is an open source, ready to be cut into chunks.
@@ -63,19 +74,24 @@ type input struct {
 }
 
 func (s source) open() (*input, error) {
-	f, err := os.Open(s.path)
-	if err != nil {
-		return nil, err
+	in := &input{format: s.format}
+	r := s.stdin
+	if r == nil {
+		f, err := os.Open(s.path)
+		if err != nil {
+			return nil, err
+		}
+		in.file, r = f, f
 	}
-	in := &input{format: s.format, file: f}
 	if s.format == "jsonl" {
-		in.chunks = newChunker(f, &lineScanner{})
+		in.chunks = newChunker(r, &lineScanner{})
 		return in, nil
 	}
 	comma := in.comma()
-	in.chunks = newChunker(f, newCSVScanner(comma))
+	in.chunks = newChunker(r, newCSVScanner(comma))
+	var err error
 	if in.header, err = readHeader(in.chunks, comma); err != nil {
-		_ = f.Close()
+		in.close()
 		return nil, err
 	}
 	return in, nil
@@ -95,11 +111,15 @@ func (in *input) records(c chunk) recordIter {
 	return newCSVIter(c, in.header, in.comma())
 }
 
-func (in *input) close() { _ = in.file.Close() }
+func (in *input) close() {
+	if in.file != nil {
+		_ = in.file.Close()
+	}
+}
 
-// openSources resolves the inputs. Standard input is spooled to a
-// temporary file, because type inference reads the input twice.
-func openSources(files []string, formatName string, stdin io.Reader) ([]source, func(), error) {
+// openSources resolves the inputs. With spoolStdin, standard input is
+// copied to a temporary file, because type inference reads the input twice.
+func openSources(files []string, formatName string, stdin io.Reader, spoolStdin bool) ([]source, func(), error) {
 	var srcs []source
 	var temps []string
 	cleanup := func() {
@@ -114,13 +134,16 @@ func openSources(files []string, formatName string, stdin io.Reader) ([]source, 
 				cleanup()
 				return nil, nil, fmt.Errorf("reading standard input needs -format")
 			}
-			tmp, err := spool(stdin)
-			if err != nil {
-				cleanup()
-				return nil, nil, err
+			src.name, src.stdin = "stdin", stdin
+			if spoolStdin {
+				tmp, err := spool(stdin)
+				if err != nil {
+					cleanup()
+					return nil, nil, err
+				}
+				temps = append(temps, tmp)
+				src.path, src.stdin = tmp, nil
 			}
-			temps = append(temps, tmp)
-			src.name, src.path = "stdin", tmp
 		}
 		if src.format == "" {
 			src.format = formatFromExt(f)
@@ -161,25 +184,31 @@ func spool(r io.Reader) (string, error) {
 	return f.Name(), f.Close()
 }
 
-func openOrCreate(ctx context.Context, dir string, srcs []source, sortBy []string, sample int) (*columnardb.DB, error) {
-	opts := []columnardb.Option{columnardb.WithDurability(columnardb.DurabilityFlush)}
-	db, err := columnardb.Open(dir, opts...)
-	if err == nil {
-		if len(sortBy) > 0 {
-			_ = db.Close()
-			return nil, fmt.Errorf("-sort-by applies only when creating a datastore")
-		}
-		return db, nil
+var importOptions = []columnardb.Option{columnardb.WithDurability(columnardb.DurabilityFlush)}
+
+// openExisting opens the datastore at dir, or returns nil when there is none.
+func openExisting(dir string, sorted bool) (*columnardb.DB, error) {
+	db, err := columnardb.Open(dir, importOptions...)
+	if errors.Is(err, columnardb.ErrNotFound) {
+		return nil, nil
 	}
-	if !errors.Is(err, columnardb.ErrNotFound) {
+	if err != nil {
 		return nil, err
 	}
+	if sorted {
+		_ = db.Close()
+		return nil, fmt.Errorf("-sort-by applies only when creating a datastore")
+	}
+	return db, nil
+}
+
+func createInferred(ctx context.Context, dir string, srcs []source, sortBy []string, sample int) (*columnardb.DB, error) {
 	s, err := inferSchema(ctx, srcs, sample)
 	if err != nil {
 		return nil, err
 	}
 	s.SortBy = sortBy
-	return create(dir, s, opts...)
+	return create(dir, s, importOptions...)
 }
 
 // create makes the missing directories above dir, which columnardb.Create
