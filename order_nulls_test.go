@@ -319,3 +319,58 @@ func checkMinMaxMatchOrderBy(t *testing.T, db *DB, par int, x string) {
 		t.Errorf("parallelism %d: MIN, MAX of %s = %s, want %s", par, x, got, w)
 	}
 }
+
+// TestSQL_HavingComparesNaNAsOrderByDoes pins DuckDB's comparisons of
+// floats after aggregation: NaN is above every number, as in ORDER BY, and
+// equal to NaN.
+func TestSQL_HavingComparesNaNAsOrderByDoes(t *testing.T) {
+	t.Parallel()
+	db := newOrderNullsDB(t)
+	if err := db.Insert(
+		map[string]any{"id": int64(1), "n": int64(0), "s": "g1"},
+		map[string]any{"id": int64(2), "n": int64(0), "s": "g2"},
+		map[string]any{"id": int64(3), "n": int64(3), "s": "g2"},
+		map[string]any{"id": int64(4), "n": int64(-2), "s": "g3"},
+		map[string]any{"id": int64(5), "n": int64(0), "s": "g4"},
+		map[string]any{"id": int64(6), "s": "g4"},
+	); err != nil {
+		t.Fatal(err)
+	}
+	const x, m = "MAX(n / 0)", "MIN(n / 0)"
+	for _, tt := range []struct{ having, want string }{
+		{x + " > 0", "[[g1] [g2] [g4]]"},
+		{x + " < 0", "[[g3]]"},
+		{x + " <= 0", "[[g3]]"},
+		{"NOT (" + x + " > 0)", "[[g3]]"},
+		{x + " = " + m, "[[g1] [g3] [g4]]"},
+		{x + " <> " + m, "[[g2]]"},
+		{x + " >= " + m, "[[g1] [g2] [g3] [g4]]"},
+		{x + " BETWEEN 0 AND " + m, "[[g1] [g4]]"},
+		{x + " BETWEEN -1 AND 1e308", "[]"},
+		{x + " IN (1, " + m + ")", "[[g1] [g3] [g4]]"},
+		{x + " NOT IN (1, " + m + ")", "[[g2]]"},
+	} {
+		q := "SELECT s FROM t GROUP BY s HAVING " + tt.having + " ORDER BY s"
+		res, err := db.SQL(context.Background(), q)
+		if err != nil {
+			t.Errorf("%s: %v", q, err)
+			continue
+		}
+		if got := fmt.Sprint(resultRows(res)); got != tt.want {
+			t.Errorf("%s:\n got %s\nwant %s", q, got, tt.want)
+		}
+	}
+	for _, tt := range []struct{ query, want string }{
+		{"SELECT s, CASE WHEN " + x + " > 1e308 THEN 'big' ELSE 'small' END FROM t GROUP BY s ORDER BY s", "[[g1 big] [g2 big] [g3 small] [g4 big]]"},
+		{"SELECT " + x + " FROM t HAVING " + x + " > 0", "[[NaN]]"},
+	} {
+		res, err := db.SQL(context.Background(), tt.query)
+		if err != nil {
+			t.Errorf("%s: %v", tt.query, err)
+			continue
+		}
+		if got := fmt.Sprint(resultRows(res)); got != tt.want {
+			t.Errorf("%s:\n got %s\nwant %s", tt.query, got, tt.want)
+		}
+	}
+}
