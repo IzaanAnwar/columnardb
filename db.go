@@ -202,8 +202,11 @@ func (db *DB) Dir() string { return db.dir }
 
 // Close flushes buffered rows, releases the writer lock and closes every
 // segment. Queries still running keep their snapshot until they finish. A
-// writer broken by a failed commit flushes nothing and returns that error.
-// A Close that finds another under way waits for it and returns its result.
+// writer broken by a failed commit or log write flushes nothing and
+// returns that error, which wraps ErrBroken; under DurabilitySync the
+// outcome of the batch that failed is unknown until the datastore is
+// reopened. A Close that finds another under way waits for it and returns
+// its result.
 func (db *DB) Close() error {
 	db.mu.Lock()
 	if db.isClosed {

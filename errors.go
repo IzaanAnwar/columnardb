@@ -23,6 +23,10 @@ var (
 	ErrNotFound = errors.New("columnardb: no datastore")
 	// ErrCorrupt means stored data failed a checksum or structural check.
 	ErrCorrupt = format.ErrCorrupt
+	// ErrBroken means the datastore handle can no longer write; reopen it.
+	// A write it failed may or may not have reached the disk, and the
+	// reopened datastore holds it if it did.
+	ErrBroken = errors.New("columnardb: the datastore handle can no longer write; reopen it")
 	// ErrUnsupportedFormat means the datastore is in a format this release
 	// does not know, such as one a newer release wrote.
 	ErrUnsupportedFormat = manifest.ErrUnsupportedFormat

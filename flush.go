@@ -158,7 +158,7 @@ func (db *DB) commitManifest(m *manifest.Manifest, written []string) (synced boo
 	synced, err = manifest.Save(db.dir, m)
 	if err != nil {
 		if errors.Is(err, fsutil.ErrUnsynced) {
-			db.broken = fmt.Errorf("columnardb: a commit may not be durable, reopen the datastore: %w", err)
+			db.broken = fmt.Errorf("%w: a commit may not be durable: %w", ErrBroken, err)
 			return false, db.broken
 		}
 		removeFiles(db, written)
@@ -172,7 +172,7 @@ func (db *DB) commitManifest(m *manifest.Manifest, written []string) (synced boo
 	}
 	if err != nil {
 		// The manifest on disk has retired the log this handle writes to.
-		db.broken = fmt.Errorf("columnardb: a commit is on disk but not loaded, reopen the datastore: %w", err)
+		db.broken = fmt.Errorf("%w: a commit is on disk but not loaded: %w", ErrBroken, err)
 		return false, db.broken
 	}
 	return synced, nil

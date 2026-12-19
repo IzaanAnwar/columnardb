@@ -34,11 +34,12 @@ func (db *DB) InsertRow(values ...any) error {
 // InsertBatch appends every row of b atomically: all of them or none. The
 // batch can be reset and reused afterwards.
 //
-// An error from writing the batch to the log, even under DurabilitySync,
-// means the batch may or may not be durable: the DB then takes no more
-// writes until reopened, and the reopened datastore holds the batch if the
-// log does. While automatic flushes fail, InsertBatch refuses a batch that
-// would buffer more than four segments' rows, until a flush succeeds.
+// An error from writing the batch to the log wraps ErrBroken: the batch
+// may or may not be durable, even under DurabilitySync, and the DB takes no
+// more writes until reopened, which holds the batch if the log does. Once
+// broken, by this or a failed commit, every write returns ErrBroken. While
+// automatic flushes fail, InsertBatch refuses a batch that would buffer
+// more than four segments' rows, until a flush succeeds.
 func (db *DB) InsertBatch(b *Batch) error {
 	if err := b.validate(); err != nil {
 		return fmt.Errorf("columnardb: %w", err)
@@ -95,7 +96,9 @@ func (db *DB) Flush() error {
 
 // Sync makes every inserted row durable without writing a segment: it
 // fsyncs the write-ahead log. With DurabilityFlush it flushes instead. If
-// the log fails to sync, the DB takes no more writes until reopened.
+// the log fails to sync, the error wraps ErrBroken: rows inserted since the
+// last sync may or may not be durable, and the DB takes no more writes
+// until reopened.
 func (db *DB) Sync() error {
 	db.mu.Lock()
 	defer db.mu.Unlock()
@@ -116,7 +119,7 @@ func (db *DB) Sync() error {
 // succeed without having written it; only a reopen, which reads what the
 // log holds, can continue from there.
 func (db *DB) breakLog(err error) error {
-	db.broken = fmt.Errorf("columnardb: the log failed, an insert may or may not be durable, reopen the datastore: %w", err)
+	db.broken = fmt.Errorf("%w: the log failed, an insert may or may not be durable: %w", ErrBroken, err)
 	return db.broken
 }
 
