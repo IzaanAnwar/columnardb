@@ -193,7 +193,7 @@ func (sc *scan) splitBlocks() {
 		return
 	}
 	pieces := (want + len(sc.tasks) - 1) / len(sc.tasks)
-	tasks := make([]blockTask, 0, want)
+	tasks := make([]blockTask, 0, pieces*len(sc.tasks))
 	for _, t := range sc.tasks {
 		k := min(pieces, (t.to-t.from)/minSpanRows)
 		if k < 2 || !sc.selectsAll(&t) {
