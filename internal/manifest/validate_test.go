@@ -2,10 +2,12 @@ package manifest
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
@@ -32,6 +34,7 @@ func TestLoad_RejectsSegmentsItDidNotName(t *testing.T) {
 		{name: "deletion file outside", spoil: func(m *Manifest) { m.Segments[1].DeleteFile = "../victim" }},
 		{name: "deletion file of another segment", spoil: func(m *Manifest) { m.Segments[1].DeleteFile = "segments/000000000001.3.del" }},
 		{name: "next id already in use", spoil: func(m *Manifest) { m.NextSegmentID = 2 }},
+		{name: "next id zero without segments", spoil: func(m *Manifest) { m.NextSegmentID = 0; m.Segments = nil }},
 		{name: "repeated id", spoil: func(m *Manifest) { m.Segments[1].ID = 1; m.Segments[1].File = m.Segments[0].File }},
 		{name: "more deleted than rows", spoil: func(m *Manifest) { m.Segments[1].Deleted = 11 }},
 	}
@@ -54,8 +57,8 @@ func TestLoad_RejectsSegmentsItDidNotName(t *testing.T) {
 			t.Parallel()
 			m := good()
 			tt.spoil(m)
-			if _, _, err := Load(write(t, m)); err == nil {
-				t.Fatal("Load accepted it")
+			if _, _, err := Load(write(t, m)); !errors.Is(err, format.ErrCorrupt) {
+				t.Fatalf("Load = %v, want ErrCorrupt", err)
 			}
 		})
 	}

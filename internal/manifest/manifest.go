@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
@@ -94,7 +95,7 @@ func Load(dir string) (*Manifest, os.FileInfo, error) {
 		return nil, nil, fmt.Errorf("manifest schema: %w", err)
 	}
 	if err := m.validateSegments(); err != nil {
-		return nil, nil, err
+		return nil, nil, fmt.Errorf("%w: %w", format.ErrCorrupt, err)
 	}
 	schema.InitializeSchema(m.Schema)
 	return &m, st, nil
@@ -104,6 +105,9 @@ func Load(dir string) (*Manifest, os.FileInfo, error) {
 // writes, so a damaged or hostile one can never point reads or deletes
 // outside the datastore, or hand out an id that is already in use.
 func (m *Manifest) validateSegments() error {
+	if m.NextSegmentID == 0 {
+		return fmt.Errorf("manifest: next_segment_id is zero")
+	}
 	ids := make(map[uint64]bool, len(m.Segments))
 	for _, s := range m.Segments {
 		if s.ID == 0 || s.ID >= m.NextSegmentID || ids[s.ID] {
