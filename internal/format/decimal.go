@@ -6,8 +6,8 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 )
 
-// MaxDecimalExp is the largest exponent of an EncDecimal chunk. It fits the
-// footer's 4-bit field, and 10^15 < 2^53 keeps every power exact.
+// MaxDecimalExp is the largest exponent of an EncDecimal chunk: 10^15 < 2^53
+// keeps every power exact, and it fits a version 1 footer's 4-bit field.
 const MaxDecimalExp = 15
 
 // maxDecimal bounds |n|: every integer up to 2^53 converts to float64

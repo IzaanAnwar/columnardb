@@ -19,14 +19,9 @@ import (
 // crafting a file would: every check left must come from the reader.
 func withFooter(t *testing.T, raw []byte, edit func(f *Footer)) []byte {
 	t.Helper()
-	tr := raw[len(raw)-trailerSize:]
-	start := len(raw) - trailerSize - int(binary.LittleEndian.Uint32(tr))
-	f, err := decodeFooter(raw[start : len(raw)-trailerSize])
-	if err != nil {
-		t.Fatal(err)
-	}
+	body, f := splitSegment(t, raw)
 	edit(f)
-	return withFooterBytes(raw[:start], encodeFooter(f))
+	return withFooterBytes(body, encodeFooter(f))
 }
 
 // withFooterBytes appends footer, with a valid trailer, to the header and
@@ -331,11 +326,19 @@ func TestVerify_ChecksDataOpenedWithoutChecksums(t *testing.T) {
 
 func TestFooter_MinimumRecordSizes(t *testing.T) {
 	t.Parallel()
-	empty := len(encodeFooter(&Footer{}))
-	col := len(encodeFooter(&Footer{Columns: []Column{{}}}))
-	chunk := len(encodeFooter(&Footer{Columns: []Column{{Chunks: []Chunk{{}}}}}))
-	if col-empty != minColumnBytes || chunk-col != minChunkBytes {
-		t.Fatalf("a column record takes at least %d bytes and a chunk %d, want %d and %d", col-empty, chunk-col, minColumnBytes, minChunkBytes)
+	for _, tt := range []struct {
+		version             uint32
+		minColumn, minChunk int
+	}{
+		{version: 1, minColumn: minColumnBytesV1, minChunk: minChunkBytes},
+		{version: FormatVersion, minColumn: minColumnBytes, minChunk: minChunkBytes},
+	} {
+		empty := len(encodeFooterVersion(&Footer{}, tt.version))
+		col := len(encodeFooterVersion(&Footer{Columns: []Column{{}}}, tt.version))
+		chunk := len(encodeFooterVersion(&Footer{Columns: []Column{{Chunks: []Chunk{{}}}}}, tt.version))
+		if col-empty != tt.minColumn || chunk-col != tt.minChunk {
+			t.Errorf("version %d: a column record takes at least %d bytes and a chunk %d, want %d and %d", tt.version, col-empty, chunk-col, tt.minColumn, tt.minChunk)
+		}
 	}
 }
 
@@ -361,6 +364,109 @@ func TestOpen_AcceptsWriterEdges(t *testing.T) {
 			t.Parallel()
 			if err := readAll(values(t, tt.typ, tt.vals...), OpenOptions{}); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// withChunkRecord replaces the encoding and the parameters of the one chunk
+// of a one-column, one-block segment with record.
+func withChunkRecord(t *testing.T, raw, record []byte) []byte {
+	t.Helper()
+	body, f := splitSegment(t, raw)
+	if len(f.Columns) != 1 || len(f.Columns[0].Chunks) != 1 {
+		t.Fatal("want a segment of one chunk")
+	}
+	footer := encodeFooter(f)
+	head := *f
+	head.Columns = []Column{f.Columns[0]}
+	head.Columns[0].Chunks = []Chunk{}
+	at := len(encodeFooter(&head))
+	end := at + 2 + int(footer[at+1])
+	return withFooterBytes(body, slices.Concat(footer[:at], record, footer[end:]))
+}
+
+// withColumnParams replaces the parameters of the one column of a segment
+// with no rows: the column record ends the footer.
+func withColumnParams(t *testing.T, raw, params []byte) []byte {
+	t.Helper()
+	body, f := splitSegment(t, raw)
+	if len(f.Columns) != 1 || len(f.Columns[0].Chunks) != 0 {
+		t.Fatal("want a segment of one column and no rows")
+	}
+	footer := encodeFooter(f)
+	tail := &enc{}
+	tail.uv(0)
+	tail.uv(0)
+	tail.region(Region{})
+	tail.region(Region{})
+	tail.uv(0)
+	at := len(footer) - len(tail.b)
+	p := &enc{}
+	p.uv(uint64(len(params)))
+	return withFooterBytes(body, slices.Concat(footer[:at], p.b, params, footer[at+1:]))
+}
+
+func chunkRecord(enc uint8, params ...byte) []byte {
+	return append([]byte{enc, byte(len(params))}, params...)
+}
+
+func TestOpen_ChunkParamsMatchTheirEncoding(t *testing.T) {
+	t.Parallel()
+	consts := values(t, schema.TypeInt64, 5, 5)
+	ints := values(t, schema.TypeInt64, 100, 101)
+	decimals := values(t, schema.TypeFloat64, 1.25, 2.5)
+	if _, f := splitSegment(t, decimals); f.Columns[0].Chunks[0].Enc != EncDecimal {
+		t.Fatal("decimal fixture is not decimal")
+	}
+	runHostile(t, []hostileCase{
+		{name: "decimal exponent past the largest", raw: withChunkRecord(t, decimals, chunkRecord(EncDecimal, 1, MaxDecimalExp+1))},
+		{name: "decimal without an exponent", raw: withChunkRecord(t, decimals, chunkRecord(EncDecimal, 1))},
+		{name: "FOR without a width", raw: withChunkRecord(t, ints, chunkRecord(EncFOR))},
+		{name: "FOR with two parameters", raw: withChunkRecord(t, ints, chunkRecord(EncFOR, 1, 0))},
+		{name: "FOR width past the statistics", raw: withChunkRecord(t, ints, chunkRecord(EncFOR, 2))},
+		{name: "constant with a parameter", raw: withChunkRecord(t, consts, chunkRecord(EncConst, 0))},
+		{name: "parameters past the footer", raw: withChunkRecord(t, ints, []byte{EncFOR, 0x7f})},
+		{name: "parameter length overflowing", raw: withChunkRecord(t, ints, []byte{EncFOR, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0xff, 0x01})},
+		{name: "column parameters", raw: withColumnParams(t, values(t, schema.TypeInt64), []byte{1})},
+	})
+}
+
+// A well-formed footer naming a version, encoding or string kind this
+// release does not know comes from a newer writer, not from damage.
+func TestOpen_NewerFormatsAreUnsupported(t *testing.T) {
+	t.Parallel()
+	ints := values(t, schema.TypeInt64, 100, 101)
+	withVersion := func(v byte) []byte {
+		body, f := splitSegment(t, ints)
+		footer := encodeFooter(f)
+		footer[0] = v
+		return withFooterBytes(body, footer)
+	}
+	tests := []struct {
+		name        string
+		raw         []byte
+		unsupported bool
+	}{
+		{name: "footer version 3", raw: withVersion(FormatVersion + 1), unsupported: true},
+		{name: "footer version 0", raw: withVersion(0)},
+		{name: "encoding 9", raw: withChunkRecord(t, ints, chunkRecord(9, 1)), unsupported: true},
+		{name: "string kind 3", raw: withFooter(t, values(t, schema.TypeString, "a"), func(f *Footer) { f.Columns[0].StrKind = StrPlain + 1 }), unsupported: true},
+		{name: "version 1 encoding 9", raw: func() []byte {
+			body, f := splitSegment(t, ints)
+			f.Columns[0].Chunks[0].Enc = 9
+			return withFooterBytes(body, encodeFooterVersion(f, 1))
+		}()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			err := readAll(tt.raw, OpenOptions{})
+			if err == nil {
+				t.Fatal("read it")
+			}
+			if errors.Is(err, ErrUnsupportedFormat) != tt.unsupported || errors.Is(err, ErrCorrupt) == tt.unsupported {
+				t.Fatalf("got %v; want unsupported %t, corrupt %t", err, tt.unsupported, !tt.unsupported)
 			}
 		})
 	}

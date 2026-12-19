@@ -133,7 +133,8 @@ type CompactStats struct {
 }
 
 // Compact merges small segments and rewrites segments with many deleted
-// rows, so scans touch fewer files and deleted rows stop taking space. It
+// rows, so scans touch fewer files and deleted rows stop taking space.
+// Segments an older release wrote are rewritten in the current format. It
 // runs only when called: nothing happens in the background.
 //
 // Inserts and queries continue while it reads and writes; only the final
