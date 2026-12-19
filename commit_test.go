@@ -17,9 +17,7 @@ import (
 )
 
 // Directory permissions make a single step of a commit fail without test
-// hooks: a directory without read permission can still be renamed into
-// but not opened for fsync, and one without write permission takes no new
-// files.
+// hooks: a directory without write permission takes no new files.
 func skipWithoutPermissions(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
