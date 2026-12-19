@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"github.com/IzaanAnwar/columnardb/internal/format"

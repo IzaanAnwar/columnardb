@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"os"
@@ -15,7 +15,7 @@ import (
 // synced before the manifest names its files. macOS has no tmpfs to move
 // it to, so the device is faked.
 func TestCommit_ChecksDevicesAtEachCommit(t *testing.T) {
-	db, err := Create(t.TempDir(), tinySchema)
+	db, err := Create(t.TempDir(), tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +30,7 @@ func TestCommit_ChecksDevicesAtEachCommit(t *testing.T) {
 		}
 		return d, err
 	}
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	// segments/, then the manifest's directory
@@ -43,7 +43,7 @@ func TestCommit_ChecksDevicesAtEachCommit(t *testing.T) {
 // manifest: if it fails, nothing is published.
 func TestCommit_FailedDrainOfAnotherDevicePublishesNothing(t *testing.T) {
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -64,7 +64,7 @@ func TestCommit_FailedDrainOfAnotherDevicePublishesNothing(t *testing.T) {
 		}
 		return oldFull(f)
 	}
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	logPath := wal.Path(filepath.Join(dir, walDir), db.log.Seq())

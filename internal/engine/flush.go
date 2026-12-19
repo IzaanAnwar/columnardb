@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"errors"
@@ -79,8 +79,8 @@ func (db *DB) flushRows() error {
 // returns their file names.
 func (db *DB) writeBuffer(m *manifest.Manifest) ([]string, error) {
 	var written []string
-	for from := 0; from < db.mem.rows; from += db.opts.segmentRows {
-		n := min(db.opts.segmentRows, db.mem.rows-from)
+	for from := 0; from < db.mem.rows; from += db.opts.SegmentRows {
+		n := min(db.opts.SegmentRows, db.mem.rows-from)
 		vecs := make([]*vector.Vector, len(db.mem.vecs))
 		for i, v := range db.mem.vecs {
 			vecs[i] = v.Slice(from, n)
@@ -110,7 +110,7 @@ func (db *DB) writeSegment(m *manifest.Manifest, vecs []*vector.Vector) (manifes
 	id := db.nextSegID.Add(1) - 1
 	m.NextSegmentID = max(m.NextSegmentID, id+1)
 	name := manifest.SegmentFile(id)
-	size, err := writeSegmentFile(db.segmentPath(name), specs, vecs, format.WriteOptions{BlockRows: db.opts.blockRows, SortedBy: s.SortBy})
+	size, err := writeSegmentFile(db.segmentPath(name), specs, vecs, format.WriteOptions{BlockRows: db.opts.BlockRows, SortedBy: s.SortBy})
 	if err != nil {
 		return manifest.Segment{}, fmt.Errorf("columnardb: write segment %d: %w", id, err)
 	}

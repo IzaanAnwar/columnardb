@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"fmt"
@@ -8,7 +8,7 @@ import (
 
 // AddColumn appends a nullable column to the schema. It is instant: no
 // segment is rewritten, and rows written before it read as null.
-func (db *DB) AddColumn(c Column) error {
+func (db *DB) AddColumn(c schema.Column) error {
 	if !c.Nullable {
 		return fmt.Errorf("columnardb: added column %q must be nullable, since existing rows have no value for it", c.Name)
 	}

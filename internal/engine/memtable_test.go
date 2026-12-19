@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import "testing"
 
@@ -21,30 +21,27 @@ func TestMemtable_KeepsAtMostASegmentAfterFlush(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			db, err := Create(t.TempDir(), tinySchema, WithSegmentRows(1000), WithDurability(DurabilityFlush))
+			db, err := Create(t.TempDir(), tinySchema, Options{SegmentRows: 1000, Durability: DurabilityFlush})
 			if err != nil {
 				t.Fatal(err)
 			}
 			defer db.Close()
-			b := db.NewBatch()
 			for k := range tt.batches {
-				for i := range tt.batch {
-					if err := b.AppendRow(int64(k*tt.batch+i), "x"); err != nil {
-						t.Fatal(err)
-					}
+				rows := make([][]any, tt.batch)
+				for i := range rows {
+					rows[i] = []any{int64(k*tt.batch + i), "x"}
 				}
-				if err := db.InsertBatch(b); err != nil {
+				if err := insertRows(db, rows...); err != nil {
 					t.Fatal(err)
 				}
-				b.Reset()
 			}
 			db.mu.Lock()
 			defer db.mu.Unlock()
 			c := max(cap(db.mem.vecs[0].Ints), cap(db.mem.vecs[1].Strs))
-			if c > db.opts.segmentRows+db.opts.segmentRows/8 {
-				t.Fatalf("after %d rows the buffer keeps arrays for %d rows, more than a segment of %d", tt.batch*tt.batches, c, db.opts.segmentRows)
+			if c > db.opts.SegmentRows+db.opts.SegmentRows/8 {
+				t.Fatalf("after %d rows the buffer keeps arrays for %d rows, more than a segment of %d", tt.batch*tt.batches, c, db.opts.SegmentRows)
 			}
-			if isKept := c >= db.opts.segmentRows; isKept != tt.wantKept {
+			if isKept := c >= db.opts.SegmentRows; isKept != tt.wantKept {
 				t.Fatalf("after %d rows the buffer has arrays for %d rows; kept for the next segment: %v, want %v", tt.batch*tt.batches, c, isKept, tt.wantKept)
 			}
 		})

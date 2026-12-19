@@ -36,6 +36,47 @@ func (c *ColumnBuilder) vec() *vector.Vector { return c.b.vecs[c.col.Index] }
 // NewBatch returns an empty batch for the current schema.
 func (db *DB) NewBatch() *Batch { return newBatch(db.Schema()) }
 
+// Insert appends rows given as maps from column name to value. Missing
+// columns are null. Rows are visible to queries on this DB as soon as
+// Insert returns; see Durability for when they survive a crash.
+func (db *DB) Insert(records ...map[string]any) error {
+	b := db.NewBatch()
+	for i, r := range records {
+		if err := b.AppendRecord(r); err != nil {
+			return fmt.Errorf("columnardb: record %d: %w", i, err)
+		}
+	}
+	return db.InsertBatch(b)
+}
+
+// InsertRow appends one row given in schema order.
+func (db *DB) InsertRow(values ...any) error {
+	b := db.NewBatch()
+	if err := b.AppendRow(values...); err != nil {
+		return fmt.Errorf("columnardb: %w", err)
+	}
+	return db.InsertBatch(b)
+}
+
+// InsertBatch appends every row of b atomically: all of them or none. The
+// batch can be reset and reused afterwards.
+//
+// An error from writing the batch to the log wraps ErrBroken: the batch
+// may or may not be durable, even under DurabilitySync, and the DB takes no
+// more writes until reopened, which holds the batch if the log does. Once
+// broken, by this or a failed commit, every write returns ErrBroken. While
+// automatic flushes fail, InsertBatch refuses a batch that would buffer
+// more than four segments' rows, until a flush succeeds.
+func (db *DB) InsertBatch(b *Batch) error {
+	if err := b.validate(); err != nil {
+		return fmt.Errorf("columnardb: %w", err)
+	}
+	if b.Len() == 0 {
+		return nil
+	}
+	return db.e.Insert(b.schema, b.vecs)
+}
+
 func newBatch(s *schema.Schema) *Batch {
 	b := &Batch{schema: s, vecs: make([]*vector.Vector, len(s.Columns))}
 	for i, c := range s.Columns {

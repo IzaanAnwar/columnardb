@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"fmt"
@@ -85,13 +85,13 @@ func (db *DB) loadSegment(meta manifest.Segment, old *liveSegment, s *schema.Sch
 			return ls, nil
 		}
 	} else {
-		seg, err := format.Open(db.segmentPath(meta.File), format.OpenOptions{SkipChecksums: db.opts.skipChecksums})
+		seg, err := format.Open(db.segmentPath(meta.File), format.OpenOptions{SkipChecksums: db.opts.SkipChecksums})
 		if err != nil {
 			return nil, fmt.Errorf("columnardb: segment %d: %w", meta.ID, err)
 		}
 		if seg.Footer.Rows != meta.Rows {
 			_ = seg.Close()
-			return nil, fmt.Errorf("columnardb: segment %d has %d rows, manifest says %d: %w", meta.ID, seg.Footer.Rows, meta.Rows, ErrCorrupt)
+			return nil, fmt.Errorf("columnardb: segment %d has %d rows, manifest says %d: %w", meta.ID, seg.Footer.Rows, meta.Rows, format.ErrCorrupt)
 		}
 		if err := checkSegmentTypes(seg, s); err != nil {
 			_ = seg.Close()
@@ -125,11 +125,11 @@ func checkSegmentTypes(seg *format.Segment, s *schema.Schema) error {
 		}
 		found++
 		if t := seg.Footer.Columns[idx].Type; t != c.Type {
-			return fmt.Errorf("stores %q as %s, schema says %s: %w", c.Name, t, c.Type, ErrCorrupt)
+			return fmt.Errorf("stores %q as %s, schema says %s: %w", c.Name, t, c.Type, format.ErrCorrupt)
 		}
 	}
 	if extra := len(seg.Footer.Columns) - found; extra > 0 {
-		return fmt.Errorf("has %d columns the schema lacks: %w", extra, ErrCorrupt)
+		return fmt.Errorf("has %d columns the schema lacks: %w", extra, format.ErrCorrupt)
 	}
 	return nil
 }

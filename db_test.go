@@ -1,6 +1,7 @@
 package columnardb
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -167,101 +168,6 @@ func TestReadOnly_SeesCommittedWrites(t *testing.T) {
 	}
 }
 
-// The writer may remove a segment between a reader's load of the manifest
-// and its opening of that segment; the manifest has moved on by then.
-func TestReadOnly_OpenRetriesWhenTheWriterRemovesASegment(t *testing.T) {
-	dir := t.TempDir()
-	w, err := Create(dir, tinySchema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer w.Close()
-	for i := 0; i < 3; i++ {
-		if err := w.InsertRow(int64(i), "x"); err != nil {
-			t.Fatal(err)
-		}
-		if err := w.Flush(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	old := loadManifest
-	t.Cleanup(func() { loadManifest = old })
-	loadManifest = func(dir string) (*manifest.Manifest, os.FileInfo, error) {
-		loadManifest = old
-		m, info, err := old(dir)
-		if _, err := w.Compact(context.Background()); err != nil {
-			t.Fatal(err)
-		}
-		return m, info, err
-	}
-	r, err := Open(dir, ReadOnly())
-	if err != nil {
-		t.Fatalf("read-only open during a compaction: %v", err)
-	}
-	defer r.Close()
-	if n := countRows(t, r); n != 3 {
-		t.Fatalf("rows = %d, want 3", n)
-	}
-}
-
-// Windows may leave a removed segment pending deletion, so opening it
-// fails with access denied rather than not found: any failure to open a
-// segment is retried once the manifest has moved on, and only then.
-func TestReadOnly_OpenRetriesAnyErrorOnceTheManifestMoves(t *testing.T) {
-	for _, moved := range []bool{true, false} {
-		t.Run(map[bool]string{true: "manifest moved", false: "manifest unchanged"}[moved], func(t *testing.T) {
-			dir := t.TempDir()
-			w, err := Create(dir, tinySchema)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer w.Close()
-			for i := 0; i < 3; i++ {
-				if err := w.InsertRow(int64(i), "x"); err != nil {
-					t.Fatal(err)
-				}
-				if err := w.Flush(); err != nil {
-					t.Fatal(err)
-				}
-			}
-			first := filepath.Join(dir, manifest.SegmentFile(1))
-			old := loadManifest
-			t.Cleanup(func() { loadManifest = old })
-			loadManifest = func(dir string) (*manifest.Manifest, os.FileInfo, error) {
-				loadManifest = old
-				m, info, err := old(dir)
-				if moved {
-					if _, err := w.Compact(context.Background()); err != nil {
-						t.Fatal(err)
-					}
-				} else if err := os.Remove(first); err != nil {
-					t.Fatal(err)
-				}
-				// a segment that is there but cannot be opened
-				if err := os.Mkdir(first, 0o755); err != nil {
-					t.Fatal(err)
-				}
-				return m, info, err
-			}
-			r, err := Open(dir, ReadOnly())
-			if !moved {
-				if err == nil {
-					r.Close()
-					t.Fatal("read-only open succeeded with a segment it cannot open")
-				}
-				return
-			}
-			if err != nil {
-				t.Fatalf("read-only open during a compaction: %v", err)
-			}
-			defer r.Close()
-			if n := countRows(t, r); n != 3 {
-				t.Fatalf("rows = %d, want 3", n)
-			}
-		})
-	}
-}
-
 func TestBatch_BuildersSurviveReset(t *testing.T) {
 	t.Parallel()
 	db, err := Create(t.TempDir(), tinySchema)
@@ -329,5 +235,110 @@ func TestInsertBatch_ReusedMemoryKeepsRows(t *testing.T) {
 		if got := res.Value(i, 1); got != want[id] {
 			t.Fatalf("row with id %d has name %v, want %v", id, got, want[id])
 		}
+	}
+}
+
+func TestOpen_DetectsCorruptSegment(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 500; i++ {
+		if err := db.InsertRow(int64(i*7), "name"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, manifest.SegmentFile(1))
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[20] ^= 0xff
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	_, err = db.Query().Where(Gt("id", 10)).Count(context.Background())
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("query over corrupt data: err = %v, want ErrCorrupt", err)
+	}
+}
+
+// A first flush would publish segment id 0, which the next Open rejects.
+func TestOpen_RejectsNextSegmentIDZero(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := manifest.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.NextSegmentID = 0
+	if _, err := manifest.Save(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err == nil {
+		db.Close()
+	}
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("open: %v, want ErrCorrupt", err)
+	}
+}
+
+func TestOpen_RejectsSegmentOfAnotherType(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if err := db.InsertRow(int64(i), "name"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, manifest.FileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.Replace(data, []byte(`"type": "int64"`), []byte(`"type": "float64"`), 1)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err == nil {
+		defer db.Close()
+		err = func() (err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("panic: %v", r)
+				}
+			}()
+			_, err = db.Query().Aggregate(Sum("id")).Run(context.Background())
+			return err
+		}()
+	}
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("int segment under a float schema: err = %v, want ErrCorrupt", err)
 	}
 }
