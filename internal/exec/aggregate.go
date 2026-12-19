@@ -42,7 +42,7 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 		// A derived aggregate's value is not the column the group-by
 		// computes, so its top rows can't be picked there.
 		if ap.derive == nil {
-			top = groupTopOf(q)
+			top = groupTopOf(q, isHashed)
 		}
 		res, err = runGroupBy(ctx, sc, keys, aggs, top)
 	}
@@ -76,27 +76,29 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 
 // groupTopOf returns what of q's ORDER BY and LIMIT a group-by can apply
 // to each partition of its groups, or nil. The group-by's result holds
-// the hashed keys, which are q's ColRef group entries, then the
-// aggregates, so each order is mapped onto those.
-func groupTopOf(q *plan.Query) *groupTop {
+// the hashed keys, which are q's group entries that isHashed marks, then
+// the aggregates, so each order is mapped onto those.
+func groupTopOf(q *plan.Query, isHashed []bool) *groupTop {
 	// Groups that Having drops must not take the places of kept ones.
 	if len(q.Order) == 0 || q.Limit < 0 || q.Limit > math.MaxInt-q.Offset || q.Having != nil {
 		return nil
 	}
 	// The final sort breaks ties by every group entry in order, and topRows
 	// by the hashed keys ascending: the two agree only while every other
-	// entry is a constant and each key is hashed once.
+	// entry is a constant and each key is hashed once. A computed key
+	// orders as a column of its type does, in both.
 	keyAt := map[string]int{}
 	groupAt := make([]int, len(q.GroupBy))
 	for i, g := range q.GroupBy {
-		switch x := g.(type) {
-		case plan.ColRef:
-			if _, ok := keyAt[x.Name]; ok {
+		_, isConst := g.(plan.Const)
+		switch k := plan.Key(g); {
+		case isHashed[i]:
+			if _, ok := keyAt[k]; ok {
 				return nil
 			}
 			groupAt[i] = len(keyAt)
-			keyAt[x.Name] = len(keyAt)
-		case plan.Const:
+			keyAt[k] = len(keyAt)
+		case isConst:
 			groupAt[i] = -1
 		default:
 			return nil
@@ -107,13 +109,11 @@ func groupTopOf(q *plan.Query) *groupTop {
 	// such as on overflow, must see every group, as checkSums does for SUM.
 	postAt := make([]int, len(q.Post))
 	for j, p := range q.Post {
-		switch x := p.Value.(type) {
-		case plan.ColRef:
-			at, ok := keyAt[x.Name]
-			if !ok {
-				return nil
-			}
+		if at, ok := keyAt[plan.Key(p.Value)]; ok {
 			postAt[j] = at
+			continue
+		}
+		switch x := p.Value.(type) {
 		case plan.AggRef:
 			if x.Index < 0 || x.Index >= len(q.Aggs) {
 				return nil

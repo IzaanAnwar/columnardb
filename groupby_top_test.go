@@ -16,6 +16,7 @@ var groupTopSchema = &Schema{Version: 1, Columns: []Column{
 	{Name: "small", Type: Int64, Nullable: true},
 	{Name: "s", Type: String, Nullable: true},
 	{Name: "big", Type: Int64},
+	{Name: "ts", Type: Timestamp, Nullable: true},
 }}
 
 // TestSQL_GroupByLimitMatchesFullOrder checks that a GROUP BY with ORDER
@@ -45,6 +46,15 @@ func TestSQL_GroupByLimitMatchesFullOrder(t *testing.T) {
 		{"SELECT uid, MAX(100 - small) AS m, SUM(small) FROM t GROUP BY uid ORDER BY 2 DESC, uid", "LIMIT 4 OFFSET 2"},
 		{"SELECT uid, SUM(small + 1) AS a, SUM(small + 1) AS b FROM t GROUP BY uid ORDER BY b DESC, uid", "LIMIT 6"},
 		{"SELECT uid, MIN(small - 3) AS m, COUNT(*) AS c FROM t GROUP BY uid ORDER BY c DESC, m, uid", "LIMIT 5"},
+		// ClickBench Q19 and Q43, and other orders over computed keys.
+		{"SELECT uid, extract(minute FROM ts) AS m, s, COUNT(*) FROM t GROUP BY uid, m, s ORDER BY COUNT(*) DESC", "LIMIT 10"},
+		{"SELECT DATE_TRUNC('minute', ts) AS M, COUNT(*) AS PageViews FROM t WHERE id >= 100 AND small >= 0 GROUP BY DATE_TRUNC('minute', ts) ORDER BY DATE_TRUNC('minute', ts)", "LIMIT 10 OFFSET 30"},
+		{"SELECT extract(hour FROM ts) AS h, uid, COUNT(*) AS c FROM t GROUP BY uid, h ORDER BY c DESC, h DESC", "LIMIT 5"},
+		{"SELECT extract(hour FROM ts) AS h, uid, COUNT(*) AS c FROM t GROUP BY uid, h ORDER BY h DESC, c", "LIMIT 5 OFFSET 1"},
+		{"SELECT COUNT(*) AS c, small % 3 AS r FROM t GROUP BY r, s ORDER BY c, r DESC", "LIMIT 4 OFFSET 2"},
+		{"SELECT extract(minute FROM ts), COUNT(*) FROM t GROUP BY 1, extract(minute FROM ts) ORDER BY 2 DESC", "LIMIT 3"},
+		{"SELECT big + small AS x, SUM(big) FROM t GROUP BY x ORDER BY 2 DESC", "LIMIT 3"},
+		{"SELECT ts, date_trunc('hour', ts) AS h, COUNT(*) FROM t GROUP BY ts, h ORDER BY 3 DESC", "LIMIT 5"},
 	}
 	for _, par := range []int{1, 4, 8} {
 		db := groupTopDB(t, par)
@@ -100,6 +110,7 @@ func groupTopDB(t *testing.T, parallelism int) *DB {
 			"small": maybe(rng.Int64N(40) - 10),
 			"s":     maybe(fmt.Sprintf("s%04d", rng.IntN(5000))),
 			"big":   rng.Int64N(1000),
+			"ts":    maybe(1_373_846_400_000 + rng.Int64N(3*3_600_000)),
 		}
 	}
 	rows[len(rows)-1]["uid"], rows[len(rows)-1]["big"] = int64(1_000_000), int64(math.MaxInt64-1)
