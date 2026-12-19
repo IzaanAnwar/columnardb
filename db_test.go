@@ -4,7 +4,10 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
 	"testing"
+
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
 )
 
 var tinySchema = &Schema{Version: 1, Columns: []Column{
@@ -160,6 +163,43 @@ func TestReadOnly_SeesCommittedWrites(t *testing.T) {
 	}
 	if err := r.InsertRow(int64(2), "b"); !errors.Is(err, ErrReadOnly) {
 		t.Fatalf("read-only insert: err = %v", err)
+	}
+}
+
+// The writer may remove a segment between a reader's load of the manifest
+// and its opening of that segment; the manifest has moved on by then.
+func TestReadOnly_OpenRetriesWhenTheWriterRemovesASegment(t *testing.T) {
+	dir := t.TempDir()
+	w, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer w.Close()
+	for i := 0; i < 3; i++ {
+		if err := w.InsertRow(int64(i), "x"); err != nil {
+			t.Fatal(err)
+		}
+		if err := w.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	old := loadManifest
+	t.Cleanup(func() { loadManifest = old })
+	loadManifest = func(dir string) (*manifest.Manifest, os.FileInfo, error) {
+		loadManifest = old
+		m, info, err := old(dir)
+		if _, err := w.Compact(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		return m, info, err
+	}
+	r, err := Open(dir, ReadOnly())
+	if err != nil {
+		t.Fatalf("read-only open during a compaction: %v", err)
+	}
+	defer r.Close()
+	if n := countRows(t, r); n != 3 {
+		t.Fatalf("rows = %d, want 3", n)
 	}
 }
 

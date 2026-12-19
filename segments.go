@@ -36,6 +36,10 @@ type liveSegment struct {
 	deleted bitset.Bits
 }
 
+// loadManifest is manifest.Load; tests swap it to change the datastore
+// between the manifest's load and the opening of its segments.
+var loadManifest = manifest.Load
+
 func (db *DB) segmentPath(name string) string { return filepath.Join(db.dir, name) }
 
 // applyManifest makes m the DB's committed state, reusing segments that are
@@ -148,11 +152,16 @@ func (db *DB) refreshLocked() error {
 	if db.manInfo != nil && os.SameFile(info, db.manInfo) && info.ModTime().Equal(db.manInfo.ModTime()) && info.Size() == db.manInfo.Size() {
 		return nil
 	}
-	// The writer may delete a segment between our reading the manifest and
-	// opening that segment; the manifest has moved on by then, so retry.
+	return db.loadCommitted()
+}
+
+// loadCommitted loads the manifest and opens its segments. The writer may
+// delete a segment between our reading the manifest and opening that
+// segment; the manifest has moved on by then, so it retries.
+func (db *DB) loadCommitted() error {
 	const attempts = 5
 	for i := 0; ; i++ {
-		m, info, err := manifest.Load(db.dir)
+		m, info, err := loadManifest(db.dir)
 		if err != nil {
 			return fmt.Errorf("columnardb: %w", err)
 		}

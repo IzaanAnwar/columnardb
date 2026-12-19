@@ -159,17 +159,13 @@ func open(dir string, o options, lock *fsutil.Lock) (*DB, error) {
 		}
 		return nil, err
 	}
-	m, info, err := manifest.Load(dir)
-	if errors.Is(err, manifest.ErrNotExist) {
-		return fail(ErrNotFound)
-	}
-	if err != nil {
-		return fail(fmt.Errorf("columnardb: %w", err))
-	}
-	if err := db.applyManifest(m, info); err != nil {
+	if err := db.loadCommitted(); err != nil {
+		if errors.Is(err, manifest.ErrNotExist) {
+			return fail(ErrNotFound)
+		}
 		return fail(err)
 	}
-	db.nextSegID.Store(m.NextSegmentID)
+	db.nextSegID.Store(db.man.NextSegmentID)
 	if !o.isReadOnly {
 		if err := db.recover(); err != nil {
 			return fail(err)
