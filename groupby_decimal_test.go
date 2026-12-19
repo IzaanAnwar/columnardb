@@ -4,9 +4,8 @@ import (
 	"context"
 	"math"
 	"math/rand/v2"
+	"strings"
 	"testing"
-
-	"github.com/IzaanAnwar/columnardb/internal/format"
 )
 
 // loadDecimalPrices stores prices with two decimals, about one in seven
@@ -23,15 +22,31 @@ func loadDecimalPrices(t *testing.T) *DB {
 		}
 	}
 	insertRows(t, db, recs...)
-	for _, s := range db.segs {
-		seg := s.mapped.seg
-		for b, k := range seg.Footer.Columns[seg.ColumnIndex("price")].Chunks {
-			if k.Enc != format.EncDecimal {
-				t.Fatalf("price block %d has encoding %d, want decimal", b, k.Enc)
+	requireDecimal(t, db, "price")
+	return db
+}
+
+// requireDecimal fails unless every stored block of column is
+// decimal-encoded.
+func requireDecimal(t *testing.T, db *DB, column string) {
+	t.Helper()
+	st, err := db.Stats()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range st.Columns {
+		if c.Name != column {
+			continue
+		}
+		if len(c.Encodings) == 0 {
+			t.Fatalf("%s has no stored blocks", column)
+		}
+		for enc := range c.Encodings {
+			if !strings.HasPrefix(enc, "dec") {
+				t.Fatalf("%s has blocks encoded %s, want decimal", column, enc)
 			}
 		}
 	}
-	return db
 }
 
 func TestGroupBy_DecimalFloatAggregates(t *testing.T) {

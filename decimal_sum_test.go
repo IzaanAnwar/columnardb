@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
-	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/kernel"
 )
 
@@ -107,10 +106,7 @@ func TestDecimalSum_BitIdenticalToThePlainKernel(t *testing.T) {
 	if err := db.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	seg := db.segs[0].mapped.seg
-	if enc := seg.Footer.Columns[seg.ColumnIndex("x")].Chunks[0].Enc; enc != format.EncDecimal {
-		t.Fatalf("x is stored with encoding %d, want decimal", enc)
-	}
+	requireDecimal(t, db, "x")
 	for _, every := range []int{1, 3, 97} {
 		sel := make(bitset.Bits, bitset.Words(n))
 		count := int64(0)
