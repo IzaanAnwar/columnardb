@@ -29,8 +29,9 @@ var exprAggSchema = &Schema{Version: 1, Columns: []Column{
 // exprAggRow places values so that parts differ in what they prove: ids
 // below 1000 hold small integers and integral floats, with a block of
 // constants; ids 1000 to 1999 hold integers next to the int64 limits and
-// floats with fractions; ids from 2000 hold small integers and floats of
-// no decimal form. Ids from 3000 stay in memory.
+// floats with fractions; ids from 2000 hold floats of no decimal form,
+// with integers next to the int64 maximum up to 2255 and small ones
+// after, and a block of 0.1s from 2256 to 2511. Ids from 3000 stay in memory, and from 3300 their floats are 0.
 func exprAggRow(rng *rand.Rand, id int64) map[string]any {
 	maybe := func(x any) any {
 		if rng.IntN(10) == 0 {
@@ -55,10 +56,16 @@ func exprAggRow(rng *rand.Rand, id int64) map[string]any {
 			v = small
 		}
 		v, f = maybe(v), maybe(float64(rng.Int64N(400001)-200000)/100)
+	case id < 2256:
+		v, f = maybe(math.MaxInt64-rng.Int64N(1000)), maybe(rng.NormFloat64()*1e3)
+	case id < 2512:
+		v, f = maybe(small), maybe(0.1)
 	case id < 3000:
 		v, f = maybe(small), maybe(rng.NormFloat64()*1e3)
-	default:
+	case id < 3300:
 		v, f = maybe(small), maybe(float64(rng.Int64N(101)))
+	default:
+		v, f = maybe(small), 0.0
 	}
 	return map[string]any{"id": id, "g": id % 5, "v": v, "f": f}
 }
@@ -109,7 +116,7 @@ func TestSQL_AggregatesOfExpressionsMatchRowByRow(t *testing.T) {
 		"f + 1", "f - 3", "10 - f", "f + 0.5", "f + -0.0", "-0.0 - f", "f + 4503599627370496", "f + 9007199254740993",
 		"v * 3", "v * 9223372036854775807", "-v", "v % 7", "v % 0", "v / 0", "f / 2", "(v + 1) + 2", "v + NULL", "v * v",
 	}
-	filters := []string{"", "WHERE id < 1000", "WHERE id >= 1000 AND id < 2000", "WHERE id >= 2000", "WHERE id < 768", "WHERE g = 2", "WHERE id < 0"}
+	filters := []string{"", "WHERE id < 1000", "WHERE id >= 1000 AND id < 2000", "WHERE id >= 2000", "WHERE id >= 2000 AND id < 2256", "WHERE id >= 2256", "WHERE id >= 2256 AND id < 2512", "WHERE id >= 3300", "WHERE id < 768", "WHERE g = 2", "WHERE id < 0"}
 	for _, parallelism := range []int{1, 2, 8} {
 		t.Run(fmt.Sprintf("parallelism %d", parallelism), func(t *testing.T) {
 			t.Parallel()
@@ -209,12 +216,12 @@ func checkExprQuery(t *testing.T, db *DB, rows []map[string]any, items []string,
 	}
 }
 
-// sameValue compares exactly, except that -0 equals +0 as SQL has it.
+// exactlySame compares floats bit for bit, but for NaN payloads.
 func exactlySame(got, want any) bool {
 	g, gok := got.(float64)
 	w, wok := want.(float64)
 	if gok && wok {
-		return g == w || math.IsNaN(g) && math.IsNaN(w)
+		return g == w && math.Signbit(g) == math.Signbit(w) || math.IsNaN(g) && math.IsNaN(w)
 	}
 	return got == want
 }

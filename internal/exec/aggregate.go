@@ -13,10 +13,11 @@ import (
 )
 
 func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) {
-	aggs, err := bindAggs(sc.schema, q.Aggs)
+	ap, err := planAggs(sc, q.Aggs)
 	if err != nil {
 		return nil, err
 	}
+	aggs := ap.run
 	if len(q.Columns) > 0 {
 		return nil, fmt.Errorf("Select cannot be combined with Aggregate or GroupBy; group columns are returned automatically")
 	}
@@ -41,6 +42,11 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 	}
 	if err != nil {
 		return nil, err
+	}
+	if ap.derive != nil {
+		if res, err = ap.assemble(res, len(keys)); err != nil {
+			return nil, err
+		}
 	}
 	if len(keys) < len(q.GroupBy) {
 		if res, err = computeKeys(q, keys, res); err != nil {

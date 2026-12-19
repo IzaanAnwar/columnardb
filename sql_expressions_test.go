@@ -47,6 +47,12 @@ func TestSQL_Expressions(t *testing.T) {
 		{query: "SELECT i * 9223372036854775807 FROM t GROUP BY i", wantErr: "(i * 9223372036854775807) overflows int64"},
 		{query: "SELECT i FROM t GROUP BY i HAVING i * 9223372036854775807 > 0", wantErr: "overflows int64"},
 		{query: "SELECT i FROM t GROUP BY i HAVING i = 'x'", wantErr: "cannot compare"},
+		// Aggregates of expressions next to COUNT(DISTINCT), in HAVING, in
+		// ORDER BY and inside other expressions.
+		{query: "SELECT f, SUM(i + 1), COUNT(DISTINCT i) FROM t GROUP BY f ORDER BY f", want: "[[<nil> -3 1] [1 8 1] [2 8 2] [3.5 <nil> 0]]"},
+		{query: "SELECT f FROM t GROUP BY f HAVING SUM(i - 1) > 5 ORDER BY f", want: "[[1]]"},
+		{query: "SELECT f, MAX(10 - i) AS m FROM t GROUP BY f ORDER BY m DESC", want: "[[<nil> 14] [2 9] [1 3] [3.5 <nil>]]"},
+		{query: "SELECT SUM(i + 1) + COUNT(i * 2), AVG(f * 2), MIN(-i) FROM t", names: "[(sum((i + 1)) + count((i * 2))) avg((f * 2)) min((-i))]", want: "[[17 4.25 -7]]"},
 		{query: "SELECT i % 2, COUNT(*) FROM t GROUP BY i % 2", wantErr: "group by (i % 2) is not supported yet"},
 		{query: "SELECT strlen(i) FROM t GROUP BY i", wantErr: "function strlen is not supported yet"},
 		{query: "SELECT nope + 1 FROM t GROUP BY nope", wantErr: "unknown column"},
