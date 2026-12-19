@@ -63,13 +63,15 @@ func Path(dir string, seq uint64) string {
 }
 
 // Create starts log seq in dir, truncating any leftover with that number,
-// and makes the new file's directory entry durable.
+// and puts a barrier after its directory entry: the entry reaches the disk
+// before any later write, so before a manifest that retires the previous
+// log, and is durable by the time a later Sync returns.
 func Create(dir string, seq uint64) (*Writer, error) {
 	f, err := os.OpenFile(Path(dir, seq), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o644)
 	if err != nil {
 		return nil, fmt.Errorf("wal: create: %w", err)
 	}
-	if err := fsutil.SyncDir(dir); err != nil {
+	if err := fsutil.OrderDir(dir); err != nil {
 		_ = f.Close()
 		return nil, fmt.Errorf("wal: create: %w", err)
 	}

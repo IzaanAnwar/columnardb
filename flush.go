@@ -17,9 +17,8 @@ import (
 )
 
 // flushLocked turns buffered rows into segments. The order makes every
-// crash recoverable: segment files are durable before the manifest names
-// them, and the log is dropped only after the manifest says its rows are in
-// segments.
+// crash recoverable: segment files reach the disk before the manifest that
+// names them, and the log is dropped only after that manifest is durable.
 func (db *DB) flushLocked() error {
 	if db.mem == nil || db.mem.rows == 0 {
 		return nil
@@ -43,7 +42,7 @@ func (db *DB) flushRows() error {
 		// the earlier logs suffices, and the empty one stays in use. A log
 		// that failed an append may hold a partial record, so it rotates.
 		m.WALFlushed = db.log.Seq() - 1
-		if err := db.commitManifest(m, written); err != nil {
+		if _, err := db.commitManifest(m, written); err != nil {
 			return err
 		}
 		db.mem.flushed(m.Schema)
@@ -58,7 +57,8 @@ func (db *DB) flushRows() error {
 		return fmt.Errorf("columnardb: %w", err)
 	}
 	m.WALFlushed = db.log.Seq()
-	if err := db.commitManifest(m, written); err != nil {
+	synced, err := db.commitManifest(m, written)
+	if err != nil {
 		_ = next.Close()
 		if db.broken == nil {
 			_ = os.Remove(wal.Path(logDir, next.Seq()))
@@ -68,10 +68,12 @@ func (db *DB) flushRows() error {
 	db.mem.flushed(m.Schema)
 	old := db.log
 	db.log = next
-	// Recovery deletes logs the manifest has retired, so a failure here
-	// loses nothing.
+	// Recovery deletes logs the manifest has retired, so a failure or a skip
+	// here loses nothing.
 	_ = old.Close()
-	_ = os.Remove(wal.Path(logDir, old.Seq()))
+	if synced {
+		_ = os.Remove(wal.Path(logDir, old.Seq()))
+	}
 	return nil
 }
 
@@ -125,16 +127,16 @@ func writeSegmentFile(path string, specs []format.ColumnSpec, vecs []*vector.Vec
 	}
 	_, size, err := format.Write(f, specs, vecs, opts)
 	if err == nil {
-		err = f.Sync()
+		err = fsutil.Barrier(f)
 	}
 	if cerr := f.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {
-		err = os.Rename(tmp, path)
+		err = fsutil.Rename(tmp, path)
 	}
 	if err == nil {
-		err = fsutil.SyncDir(filepath.Dir(path))
+		err = fsutil.OrderDir(filepath.Dir(path))
 	}
 	if err != nil {
 		_ = os.Remove(tmp)
@@ -146,22 +148,35 @@ func writeSegmentFile(path string, specs []format.ColumnSpec, vecs []*vector.Vec
 // commitManifest publishes m. If it fails before the new manifest is in
 // place, the new files in written are removed. If the manifest may already
 // be in place, they are kept, since it names them, and the handle is broken
-// until reopened.
-func (db *DB) commitManifest(m *manifest.Manifest, written []string) error {
+// until reopened. It reports whether the manifest's directory was synced:
+// only then may files the old manifest names be removed.
+func (db *DB) commitManifest(m *manifest.Manifest, written []string) (synced bool, err error) {
+	if err := fsutil.SyncOtherDevices(db.dir, filepath.Join(db.dir, segmentsDir), filepath.Join(db.dir, walDir)); err != nil {
+		removeFiles(db, written)
+		return false, fmt.Errorf("columnardb: %w", err)
+	}
 	m.Generation++
-	if err := manifest.Save(db.dir, m); err != nil {
+	synced, err = manifest.Save(db.dir, m)
+	if err != nil {
 		if errors.Is(err, fsutil.ErrUnsynced) {
 			db.broken = fmt.Errorf("columnardb: a commit may not be durable, reopen the datastore: %w", err)
-			return db.broken
+			return false, db.broken
 		}
 		removeFiles(db, written)
-		return fmt.Errorf("columnardb: %w", err)
+		return false, fmt.Errorf("columnardb: %w", err)
 	}
 	info, err := os.Stat(filepath.Join(db.dir, manifest.FileName))
 	if err != nil {
-		return fmt.Errorf("columnardb: stat manifest: %w", err)
+		err = fmt.Errorf("stat manifest: %w", err)
+	} else {
+		err = db.applyManifest(m, info)
 	}
-	return db.applyManifest(m, info)
+	if err != nil {
+		// The manifest on disk has retired the log this handle writes to.
+		db.broken = fmt.Errorf("columnardb: a commit is on disk but not loaded, reopen the datastore: %w", err)
+		return false, db.broken
+	}
+	return synced, nil
 }
 
 func removeFiles(db *DB, names []string) {

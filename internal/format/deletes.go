@@ -18,7 +18,8 @@ import (
 // Layout: "CLMNDEL" 0x01 | rows uint64 | words | crc32c of everything before.
 var deletesMagic = [8]byte{'C', 'L', 'M', 'N', 'D', 'E', 'L', 1}
 
-// WriteDeletes durably writes a deletion vector for a segment of rows rows.
+// WriteDeletes writes a deletion vector for a segment of rows rows, ahead
+// of any later write; the manifest commit that names it makes it durable.
 func WriteDeletes(path string, deleted bitset.Bits, rows uint64) error {
 	buf := make([]byte, 0, 16+len(deleted)*8+4)
 	buf = append(buf, deletesMagic[:]...)
@@ -27,7 +28,7 @@ func WriteDeletes(path string, deleted bitset.Bits, rows uint64) error {
 		buf = binary.LittleEndian.AppendUint64(buf, w)
 	}
 	buf = binary.LittleEndian.AppendUint32(buf, crc32.Checksum(buf, castagnoli))
-	return fsutil.WriteFileAtomic(path, buf)
+	return fsutil.WriteFileOrdered(path, buf)
 }
 
 // ReadDeletes reads a deletion vector for a segment of rows rows.

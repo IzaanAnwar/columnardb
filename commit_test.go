@@ -2,12 +2,18 @@ package columnardb
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/IzaanAnwar/columnardb/internal/fsutil"
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
+	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
 // Directory permissions make a single step of a commit fail without test
@@ -28,33 +34,154 @@ func chmod(t *testing.T, path string, mode os.FileMode) {
 	}
 }
 
+// failAfterPublish makes the next commit fail once its manifest is renamed
+// into place, at the sync of the manifest's directory. With unsynced that
+// sync fails, which Windows counts as unsupported; otherwise the new
+// segments are hidden, so the manifest cannot be loaded. restore ends it.
+func failAfterPublish(t *testing.T, dir string, unsynced bool) (restore func()) {
+	t.Helper()
+	old := fsutil.Full
+	var hidden []string
+	restore = func() {
+		fsutil.Full = old
+		for _, p := range hidden {
+			if err := os.Rename(p+".hidden", p); err != nil {
+				t.Fatal(err)
+			}
+		}
+		hidden = nil
+	}
+	t.Cleanup(func() { fsutil.Full = old })
+	fsutil.Full = func(f *os.File) error {
+		if filepath.Clean(f.Name()) != filepath.Clean(dir) {
+			return old(f)
+		}
+		if unsynced {
+			return syscall.EIO
+		}
+		segs, _ := filepath.Glob(filepath.Join(dir, segmentsDir, "*.seg"))
+		for _, p := range segs {
+			if err := os.Rename(p, p+".hidden"); err != nil {
+				t.Fatal(err)
+			}
+			hidden = append(hidden, p)
+		}
+		return old(f)
+	}
+	return restore
+}
+
 func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
-	t.Parallel()
-	skipWithoutPermissions(t)
+	for _, unsynced := range []bool{true, false} {
+		name := map[bool]string{true: "directory sync fails", false: "manifest fails to load"}[unsynced]
+		t.Run(name, func(t *testing.T) {
+			if unsynced && runtime.GOOS == "windows" {
+				t.Skip("Windows counts every directory sync error as unsupported")
+			}
+			dir := t.TempDir()
+			db, err := Create(dir, tinySchema)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for i := 0; i < 100; i++ {
+				if err := db.InsertRow(int64(i), "x"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			restore := failAfterPublish(t, dir, unsynced)
+			flushErr := db.Flush()
+			restore()
+			if flushErr == nil {
+				t.Fatal("flush succeeded although its commit failed after publication")
+			}
+			if m, _, err := manifest.Load(dir); err != nil || len(m.Segments) != 1 {
+				t.Fatalf("manifest after the failure: %v (%v), want the new segment published", m.Segments, err)
+			}
+			if err := db.Close(); !errors.Is(err, flushErr) {
+				t.Fatalf("close of the broken writer: %v, want the commit's error %v", err, flushErr)
+			}
+			db, err = Open(dir)
+			if err != nil {
+				t.Fatalf("reopen after a failed commit: %v", err)
+			}
+			defer db.Close()
+			if n := countRows(t, db); n != 100 {
+				t.Fatalf("rows after reopen = %d, want 100", n)
+			}
+		})
+	}
+}
+
+// A broken writer still closes its log, so the same process can reopen
+// the datastore and remove the log, which Windows refuses while it is open;
+// Close reports why the writer broke.
+func TestClose_BrokenWriterClosesItsLog(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Create(dir, tinySchema)
 	if err != nil {
 		t.Fatal(err)
 	}
-	for i := 0; i < 100; i++ {
-		if err := db.InsertRow(int64(i), "x"); err != nil {
-			t.Fatal(err)
-		}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
 	}
-	chmod(t, dir, 0o300)
+	restore := failAfterPublish(t, dir, false)
 	flushErr := db.Flush()
-	chmod(t, dir, 0o755)
+	restore()
 	if flushErr == nil {
-		t.Fatal("flush succeeded although the manifest directory could not be synced")
+		t.Fatal("flush succeeded although its manifest could not be loaded")
 	}
-	crash(t, db)
+	log := db.log
+	retired := wal.Path(filepath.Join(dir, walDir), log.Seq())
+	if err := db.Close(); !errors.Is(err, flushErr) {
+		t.Errorf("close of a broken writer: %v, want the commit's error %v", err, flushErr)
+	}
+	if err := log.Sync(); !errors.Is(err, os.ErrClosed) {
+		t.Errorf("log after close: %v, want it closed", err)
+	}
 	db, err = Open(dir)
 	if err != nil {
-		t.Fatalf("reopen after a failed commit: %v", err)
+		t.Fatalf("reopen in the same process: %v", err)
 	}
 	defer db.Close()
-	if n := countRows(t, db); n != 100 {
-		t.Fatalf("rows after reopen = %d, want 100", n)
+	if _, err := os.Stat(retired); !errors.Is(err, os.ErrNotExist) {
+		t.Errorf("retired log after reopen: %v, want it removed", err)
+	}
+	if n := countRows(t, db); n != 1 {
+		t.Fatalf("rows after reopen = %d, want 1", n)
+	}
+}
+
+// Once the manifest may be in place, the log it retired must take no more
+// inserts: a reopen would discard them with it.
+func TestCommit_ErrorAfterPublishBreaksTheWriter(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	old := fsutil.Full
+	t.Cleanup(func() { fsutil.Full = old })
+	fsutil.Full = func(f *os.File) error {
+		err := old(f)
+		if filepath.Clean(f.Name()) == filepath.Clean(dir) {
+			// published: loading the new segment now fails
+			segs, _ := filepath.Glob(filepath.Join(dir, segmentsDir, "*.seg"))
+			for _, s := range segs {
+				_ = os.Remove(s)
+			}
+		}
+		return err
+	}
+	if err := db.Flush(); err == nil {
+		t.Fatal("flush succeeded although its segment could not be loaded")
+	}
+	fsutil.Full = old
+	if err := db.InsertRow(int64(2), "y"); err == nil {
+		t.Fatal("insert accepted after a commit failed past publication")
 	}
 }
 

@@ -133,16 +133,18 @@ func isDeletesFile(name string, id uint64) bool {
 	return ok && err == nil && DeletesFile(id, n) == name
 }
 
-// Save atomically replaces the manifest in dir.
-func Save(dir string, m *Manifest) error {
+// Save atomically replaces the manifest in dir. It reports whether dir was
+// synced, as fsutil.SyncDir does.
+func Save(dir string, m *Manifest) (synced bool, err error) {
 	data, err := json.MarshalIndent(m, "", "  ")
 	if err != nil {
-		return fmt.Errorf("encode manifest: %w", err)
+		return false, fmt.Errorf("encode manifest: %w", err)
 	}
-	if err := fsutil.WriteFileAtomic(filepath.Join(dir, FileName), append(data, '\n')); err != nil {
-		return fmt.Errorf("save manifest: %w", err)
+	synced, err = fsutil.WriteFileAtomic(filepath.Join(dir, FileName), append(data, '\n'))
+	if err != nil {
+		return false, fmt.Errorf("save manifest: %w", err)
 	}
-	return nil
+	return synced, nil
 }
 
 // Clone returns a deep copy.
