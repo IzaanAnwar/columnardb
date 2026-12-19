@@ -68,7 +68,9 @@ func (k stateKind) initValue() uint64 {
 	case stateIntMax:
 		return 1 << 63 // math.MinInt64
 	case stateFloatMin:
-		return math.Float64bits(math.Inf(1))
+		// NaN, not +Inf: it is the top of the float order, so a group of
+		// NaNs only keeps it.
+		return math.Float64bits(math.NaN())
 	case stateFloatMax:
 		return math.Float64bits(math.Inf(-1))
 	}
@@ -207,13 +209,13 @@ func (s *groupStates) addFloats(sl *stateSlot, gids []uint32, vals []float64) {
 		for i, g := range gids {
 			st := slab[int(g)*stride+off:][:2]
 			st[0]++
-			st[1] = math.Float64bits(math.Min(math.Float64frombits(st[1]), vals[i]))
+			st[1] = math.Float64bits(minFloat(math.Float64frombits(st[1]), vals[i]))
 		}
 	case stateFloatMax:
 		for i, g := range gids {
 			st := slab[int(g)*stride+off:][:2]
 			st[0]++
-			st[1] = math.Float64bits(math.Max(math.Float64frombits(st[1]), vals[i]))
+			st[1] = math.Float64bits(maxFloat(math.Float64frombits(st[1]), vals[i]))
 		}
 	}
 }
@@ -264,9 +266,9 @@ func (s *groupStates) merge(dst uint32, o *groupStates, src uint32) {
 		case stateIntMax:
 			dv[0] = uint64(max(int64(dv[0]), int64(fv[0])))
 		case stateFloatMin:
-			dv[0] = math.Float64bits(math.Min(math.Float64frombits(dv[0]), math.Float64frombits(fv[0])))
+			dv[0] = math.Float64bits(minFloat(math.Float64frombits(dv[0]), math.Float64frombits(fv[0])))
 		case stateFloatMax:
-			dv[0] = math.Float64bits(math.Max(math.Float64frombits(dv[0]), math.Float64frombits(fv[0])))
+			dv[0] = math.Float64bits(maxFloat(math.Float64frombits(dv[0]), math.Float64frombits(fv[0])))
 		case stateStrMin, stateStrMax:
 			cur, other := &s.strs[sl.str][dst], o.strs[sl.str][src]
 			if d[sl.off] == 0 || (sl.kind == stateStrMin && other < *cur) || (sl.kind == stateStrMax && other > *cur) {

@@ -2,7 +2,6 @@ package exec
 
 import (
 	"fmt"
-	"math"
 
 	"github.com/IzaanAnwar/columnardb/internal/kernel"
 	"github.com/IzaanAnwar/columnardb/internal/plan"
@@ -116,8 +115,8 @@ func (a *accumulator) mergeFloatRange(lo, hi float64) {
 		a.fmin, a.fmax, a.hasMinMax = lo, hi, true
 		return
 	}
-	a.fmin = math.Min(a.fmin, lo)
-	a.fmax = math.Max(a.fmax, hi)
+	a.fmin = minFloat(a.fmin, lo)
+	a.fmax = maxFloat(a.fmax, hi)
 }
 
 func (a *accumulator) mergeStringRange(lo, hi string) {
