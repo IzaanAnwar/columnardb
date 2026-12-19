@@ -102,8 +102,17 @@ func (w *groupWorker) rowKey(i int) []uint64 {
 // findGroups finds or adds through the hash tables the groups of the
 // first n rows of the last fillWords.
 func (w *groupWorker) findGroups(n int, gids []uint32) {
+	b := w.buf
+	if w.inline != nil {
+		b.hashes = resize(b.hashes, n)
+		hashKeys(b.words, b.hashes)
+		groups := w.inline.find(b.words, b.masks, b.hashes, gids, w.groups)
+		w.states.grow(groups - w.groups)
+		w.groups = groups
+		return
+	}
 	if w.wide == nil {
-		w.findSingle(w.buf.words[0][:n], w.buf.masks[:n], gids)
+		w.findSingle(b.words[0][:n], b.masks[:n], gids)
 		return
 	}
 	for i := range n {
@@ -160,18 +169,23 @@ func (w *groupWorker) key(g uint32) []uint64 {
 	return w.arena[int(g)*w.width : int(g+1)*w.width]
 }
 
-// groupKey returns group g's key words. Under a global layout they are
-// decoded from the packed key into buf, which must hold width words.
-func (w *groupWorker) groupKey(g uint32, buf []uint64) []uint64 {
-	if w.global == nil {
-		return w.key(g)
+// groupKey returns the key words of the group k names (see groupRef).
+// Unless they lie in the arena they are written to buf, which must hold
+// width words.
+func (w *groupWorker) groupKey(k uint32, buf []uint64) []uint64 {
+	switch {
+	case w.global != nil:
+		pk := uint64(k)
+		if !w.direct {
+			pk = uint64(w.packedKeys[k])
+		}
+		w.global.decode(pk, w.cols, buf)
+		return buf
+	case w.inline != nil:
+		w.inline.key(k, buf)
+		return buf
 	}
-	pk := uint64(g)
-	if !w.direct {
-		pk = uint64(w.packedKeys[g])
-	}
-	w.global.decode(pk, w.cols, buf)
-	return buf
+	return w.key(k)
 }
 
 // lookupDense sets gids from dense, which holds group id + 1 by packed key,

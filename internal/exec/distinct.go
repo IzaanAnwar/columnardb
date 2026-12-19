@@ -121,7 +121,7 @@ func (g *grouped) eachGroup(fn func(w *groupWorker, key []uint64)) {
 	for _, gp := range g.parts {
 		for _, ref := range gp.refs {
 			w := g.workers[ref.w]
-			fn(w, w.groupKey(ref.g, buf))
+			fn(w, w.groupKey(ref.k, buf))
 		}
 	}
 }

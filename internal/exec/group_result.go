@@ -35,12 +35,13 @@ func partitionResult(keys []schema.Column, aggs []boundAgg, workers []*groupWork
 	buf := make([]uint64, workers[0].width)
 	for id, ref := range gp.refs {
 		w := workers[ref.w]
-		key := w.groupKey(ref.g, buf)
+		key := w.groupKey(ref.k, buf)
 		for c := range keys {
 			w.appendKey(res.Vecs[c], key, c)
 		}
+		g := gp.state(id)
 		for i := range aggs {
-			acc := gp.states.accumulator(i, uint32(id))
+			acc := gp.states.accumulator(i, g)
 			if err := aggs[i].appendResult(res.Vecs[len(keys)+i], &acc); err != nil {
 				return nil, err
 			}

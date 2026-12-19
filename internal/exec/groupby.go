@@ -23,15 +23,19 @@ const maxGlobalKeyBits = 20
 // groups. A block is processed column at a time: first every selected
 // row's group id, then each aggregate over (group id, value) pairs.
 //
-// Rows find their group in one of three ways, cheapest first:
+// Rows find their group in one of four ways, cheapest first:
 //   - direct: under a global layout whose state fits PackedBudget, the
 //     packed key is the group id and present marks the keys seen;
 //   - global: under a global layout, dense maps packed keys to group ids
 //     and packedKeys keeps each group's packed key;
-//   - hashed: key words go through the hash tables, and group g's key is
-//     arena[g*width:(g+1)*width]: one word per key column (see keyColumn)
-//     followed by the null mask words. A segment whose own packed keys are
-//     few caches packed key to group id in dense.
+//   - inline: a key of two to four columns goes through an inlineTable,
+//     which keeps the key words in its slots;
+//   - hashed: any other key goes through single or wide, and group g's
+//     key is arena[g*width:(g+1)*width]: one word per key column (see
+//     keyColumn) followed by the null mask words.
+//
+// A segment whose own packed keys are few caches packed key to group id
+// in dense in front of the hash tables.
 type groupWorker struct {
 	cols      []schema.Column
 	keys      []keyColumn
@@ -43,6 +47,8 @@ type groupWorker struct {
 	single    u64Table
 	nullGroup uint32 // id + 1 of the null group of a one-column key
 	wide      *wideTable
+	inline    inlineKeys
+	strKeys   bool // some key column holds strings
 	states    *groupStates
 
 	global     *keyLayout
@@ -59,14 +65,15 @@ type groupWorker struct {
 // groupBuffers is a worker's memory, pooled across queries: a few
 // megabytes per worker, allocated afresh per query, would cost more in
 // page faults and garbage collection than a small group-by takes. The
-// scratch is kept whole; the groups' own memory (tables, keys, states)
-// only up to maxRetainedBytes.
+// scratch is kept whole; the groups' own memory (tables, keys, states,
+// merge partitions) only up to maxRetainedBytes.
 type groupBuffers struct {
 	dense                 []uint32
 	rows, vrows, missRows []int32
 	gids, vgids, missGids []uint32
 	words                 [][]uint64
 	masks, packed, tmp    []uint64
+	hashes                []uint64
 	newKeys               []uint64
 	key                   []uint64
 	ints                  []int64
@@ -74,6 +81,9 @@ type groupBuffers struct {
 	misses                []int
 	small                 smallTables
 
+	inline2    [2][]inlineSlot[[2]uint64]
+	inline3    [2][]inlineSlot[[3]uint64]
+	inline4    [2][]inlineSlot[[4]uint64]
 	single     [2][]u64Slot
 	wide       [2][]wideSlot
 	strs       strInterner
@@ -81,6 +91,9 @@ type groupBuffers struct {
 	slab       []uint64
 	packedKeys []uint32
 	present    []uint64
+	entries    []groupEntry
+	buckets    []groupEntry
+	part       partitionBuffers
 }
 
 // maxRetainedBytes bounds the group memory a pooled worker keeps for the
@@ -99,9 +112,14 @@ func newGroupWorker(keys []schema.Column, states *groupStates, plan *groupPlan) 
 	case plan.global != nil:
 	case len(keys) == 1:
 		w.single.slots, w.single.spare = firstSlots(b.single[0], b.single[1], minTableSlots)
+	case len(keys) <= maxInlineKeys:
+		w.inline = newInlineKeys(len(keys), b)
 	default:
 		w.wide = newWideTable(w.width)
 		w.wide.slots, w.wide.spare = firstSlots(b.wide[0], b.wide[1], minTableSlots)
+	}
+	for _, k := range keys {
+		w.strKeys = w.strKeys || k.Type == schema.TypeString
 	}
 	w.strs = b.strs.reuse()
 	w.arena, w.packedKeys = b.arena[:0], b.packedKeys[:0]
@@ -121,6 +139,9 @@ var groupBuffersInUse atomic.Int64
 // read afterwards.
 func (w *groupWorker) release() {
 	b := w.buf
+	if w.inline != nil {
+		w.inline.keep()
+	}
 	if w.single.slots != nil {
 		b.single = [2][]u64Slot{w.single.slots, w.single.spare}
 	}
@@ -151,10 +172,19 @@ func (b *groupBuffers) trim(budget int) {
 // retain offers each part of the group memory to fits, by size, and drops
 // the parts it refuses.
 func (b *groupBuffers) retain(fits func(bytes int) bool) {
+	trimPair(fits, &b.inline2)
+	trimPair(fits, &b.inline3)
+	trimPair(fits, &b.inline4)
 	trimPair(fits, &b.single)
 	trimPair(fits, &b.wide)
 	trimSlice(fits, &b.slab)
 	trimSlice(fits, &b.arena)
+	trimSlice(fits, &b.entries)
+	trimSlice(fits, &b.buckets)
+	trimSlice(fits, &b.part.refs)
+	trimSlice(fits, &b.part.gids)
+	trimSlice(fits, &b.part.slots)
+	trimSlice(fits, &b.part.slab)
 	trimSlice(fits, &b.packedKeys)
 	trimSlice(fits, &b.present)
 	if !fits(b.strs.size()) {
@@ -198,7 +228,8 @@ func runGroupBy(ctx context.Context, sc *scan, keys []schema.Column, aggs []boun
 }
 
 // grouped is the merged groups of a group-by, before they become rows.
-// Their keys live in the workers, which release returns to the pool.
+// Their keys and memory belong to the workers, which release returns to
+// the pool.
 type grouped struct {
 	workers []*groupWorker
 	parts   []*groupPartition
@@ -211,7 +242,8 @@ func (g *grouped) release() {
 }
 
 // groupRows groups the rows sc selects by keys and merges the workers'
-// groups. The caller releases the result.
+// groups; a single worker's groups need no merge. The caller releases the
+// result.
 func groupRows(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg) (*grouped, error) {
 	plan := planGroupBy(sc, keys, newGroupStates(aggs).bytesPerGroup())
 	g := &grouped{workers: make([]*groupWorker, plan.workers)}
@@ -226,10 +258,13 @@ func groupRows(ctx context.Context, sc *scan, keys []schema.Column, aggs []bound
 		g.release()
 		return nil, err
 	}
-	if plan.global != nil {
-		g.parts = mergeDense(g.workers, plan.workers, plan.global.totalBits)
-	} else {
-		g.parts = mergeGroups(g.workers, plan.workers)
+	switch {
+	case len(g.workers) == 1:
+		g.parts = []*groupPartition{g.workers[0].ownGroups()}
+	case plan.global != nil:
+		g.parts = mergeDense(g.workers, plan.global.totalBits)
+	default:
+		g.parts = mergeGroups(g.workers)
 	}
 	if err := ctx.Err(); err != nil {
 		g.release()

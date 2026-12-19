@@ -2,6 +2,7 @@ package exec
 
 import (
 	"bytes"
+	"slices"
 	"sync"
 
 	"github.com/IzaanAnwar/columnardb/internal/schema"
@@ -11,57 +12,156 @@ import (
 // goroutine beats starting more.
 const serialMergeBelow = 1 << 14
 
-// groupRef names group g of worker w.
-type groupRef struct{ w, g uint32 }
+// groupRef names the key of a group of worker w: k is the group's slot in
+// the worker's inline table, or else its group id (its packed key, for
+// direct ids).
+type groupRef struct{ w, k uint32 }
 
-// groupPartition holds the merged groups of one part of the key space: a
-// range of key hashes or of packed keys. Each merged group keeps a
-// reference to the first worker group it came from, which supplies its
-// key.
+// groupEntry is one group of a worker on its way to a partition: k names
+// its key as in groupRef, g is its id and h the hash that picks its
+// partition.
+type groupEntry struct {
+	k, g uint32
+	h    uint64
+}
+
+// groupPartition holds the result groups of one part of the key space: a
+// range of key hashes or of packed keys. Row i's key is refs[i]; its state
+// is group i of states, or, when gids is set, group gids[i]: the groups of
+// a single worker need no merge and stay in the worker's states.
 type groupPartition struct {
 	refs   []groupRef
-	hashes []uint64
-	slots  []uint32
+	gids   []uint32
 	states *groupStates
 }
 
-// workerBuckets lists a worker's groups by partition: partition p's are
-// order[starts[p]:starts[p+1]], in ascending id order so that their state
-// is read front to back.
-type workerBuckets struct {
-	order  []uint32
-	starts []int
-	// hashes holds each group's key hash, for hash partitioning.
-	hashes []uint64
+func (gp *groupPartition) state(i int) uint32 {
+	if gp.gids == nil {
+		return uint32(i)
+	}
+	return gp.gids[i]
 }
 
-func bucketGroups(n, parts int, partOf func(g int) int) workerBuckets {
-	b := workerBuckets{order: make([]uint32, n), starts: make([]int, parts+1)}
-	for g := range n {
-		b.starts[partOf(g)+1]++
+// partitionBuffers is the pooled memory of the partition a worker's
+// buffers merge into.
+type partitionBuffers struct {
+	refs  []groupRef
+	gids  []uint32
+	slots []wideSlot
+	slab  []uint64
+}
+
+// partition starts a partition for up to n groups with the aggregates of
+// like, so that adding them copies nothing.
+func (pb *partitionBuffers) partition(like *groupStates, n int) *groupPartition {
+	st := like.emptyLike()
+	pb.refs = slices.Grow(pb.refs[:0], n)
+	pb.slab = slices.Grow(pb.slab[:0], n*st.stride)
+	st.slab = pb.slab
+	return &groupPartition{refs: pb.refs, states: st}
+}
+
+// table returns cleared hash slots for n groups.
+func (pb *partitionBuffers) table(n int) []wideSlot {
+	size := minTableSlots
+	for size < 2*n {
+		size *= 2
+	}
+	pb.slots = nextSlots(pb.slots, size)
+	return pb.slots
+}
+
+// workerBuckets lists a worker's groups by partition: partition p's are
+// entries[starts[p]:starts[p+1]].
+type workerBuckets struct {
+	entries []groupEntry
+	starts  []int
+}
+
+func (b *workerBuckets) part(p int) []groupEntry { return b.entries[b.starts[p]:b.starts[p+1]] }
+
+// bucket sorts entries by partition, into the pooled bucket array.
+func (b *groupBuffers) bucket(entries []groupEntry, parts int, partOf func(e *groupEntry) int) workerBuckets {
+	starts := make([]int, parts+1)
+	if parts == 1 {
+		starts[1] = len(entries)
+		return workerBuckets{entries: entries, starts: starts}
+	}
+	for i := range entries {
+		starts[partOf(&entries[i])+1]++
 	}
 	for p := range parts {
-		b.starts[p+1] += b.starts[p]
+		starts[p+1] += starts[p]
 	}
-	next := append([]int(nil), b.starts[:parts]...)
-	for g := range n {
-		p := partOf(g)
-		b.order[next[p]] = uint32(g)
+	next := slices.Clone(starts[:parts])
+	b.buckets = resize(b.buckets, len(entries))
+	for i := range entries {
+		p := partOf(&entries[i])
+		b.buckets[next[p]] = entries[i]
 		next[p]++
 	}
-	return b
+	return workerBuckets{entries: b.buckets, starts: starts}
+}
+
+// entries lists the worker's groups, with hashed the hash each is merged
+// by: one that equal keys of any worker share.
+func (w *groupWorker) entries(hashed bool) []groupEntry {
+	b := w.buf
+	out := b.entries[:0]
+	switch {
+	case w.direct:
+		w.present.ForEach(func(pk int) {
+			out = append(out, groupEntry{k: uint32(pk), g: uint32(pk)})
+		})
+	case w.inline != nil:
+		out = w.inline.list(out)
+		if hashed && w.strKeys {
+			key, tmp := make([]uint64, w.width), make([]uint64, w.width)
+			for i := range out {
+				w.inline.key(out[i].k, key)
+				out[i].h = w.keyHash(key, tmp)
+			}
+		}
+	default:
+		out = slices.Grow(out, w.groups)
+		tmp := make([]uint64, w.width)
+		for g := range uint32(w.groups) {
+			e := groupEntry{k: g, g: g}
+			if hashed {
+				e.h = w.keyHash(w.key(g), tmp)
+			}
+			out = append(out, e)
+		}
+	}
+	b.entries = out
+	return out
+}
+
+// ownGroups returns the worker's groups as the only partition, its
+// states left where they are.
+func (w *groupWorker) ownGroups() *groupPartition {
+	entries := w.entries(false)
+	pb := &w.buf.part
+	pb.refs, pb.gids = resize(pb.refs, len(entries)), resize(pb.gids, len(entries))
+	for i, e := range entries {
+		pb.refs[i], pb.gids[i] = groupRef{k: e.k}, e.g
+	}
+	return &groupPartition{refs: pb.refs, gids: pb.gids, states: w.states}
 }
 
 // mergeGroups combines the workers' groups. The groups are split by key
 // hash into partitions that are merged in parallel: equal keys always
 // land in the same partition, so no two goroutines touch the same group.
-func mergeGroups(workers []*groupWorker, parallelism int) []*groupPartition {
+func mergeGroups(workers []*groupWorker) []*groupPartition {
 	parts := 1
 	if totalGroups(workers) >= serialMergeBelow {
-		parts = max(1, parallelism)
+		parts = len(workers)
 	}
 	buckets := make([]workerBuckets, len(workers))
-	forEach(len(workers), parts > 1, func(i int) { buckets[i] = workers[i].bucket(parts) })
+	forEach(len(workers), parts > 1, func(i int) {
+		w := workers[i]
+		buckets[i] = w.buf.bucket(w.entries(true), parts, func(e *groupEntry) int { return partitionOf(e.h, parts) })
+	})
 	out := make([]*groupPartition, parts)
 	forEach(parts, parts > 1, func(p int) { out[p] = mergePartition(workers, buckets, p) })
 	return out
@@ -81,10 +181,10 @@ func forEach(n int, parallel bool, fn func(i int)) {
 	wg.Wait()
 }
 
-// keyHash hashes group g's key so that equal keys from different workers
-// hash equally: string columns hash their bytes, not the worker's id.
-func (w *groupWorker) keyHash(g uint32, tmp []uint64) uint64 {
-	key := w.key(g)
+// keyHash hashes key so that equal keys from different workers hash
+// equally: string columns hash their bytes, not the worker's id. tmp
+// must hold width words.
+func (w *groupWorker) keyHash(key, tmp []uint64) uint64 {
 	copy(tmp, key)
 	for c := range w.keys {
 		if w.keys[c].col.Type == schema.TypeString && !w.isNullKey(key, c) {
@@ -99,35 +199,9 @@ func (w *groupWorker) isNullKey(key []uint64, c int) bool {
 	return key[len(w.keys)+k.maskWord]&k.bit != 0
 }
 
-// bucket sorts the worker's groups by hash partition.
-func (w *groupWorker) bucket(parts int) workerBuckets {
-	hashes := make([]uint64, w.groups)
-	tmp := make([]uint64, w.width)
-	for g := range hashes {
-		hashes[g] = w.keyHash(uint32(g), tmp)
-	}
-	b := bucketGroups(w.groups, parts, func(g int) int { return partitionOf(hashes[g], parts) })
-	b.hashes = hashes
-	return b
-}
-
 // partitionOf uses the hash's high bits; tables index by the low bits.
 func partitionOf(h uint64, parts int) int {
 	return int((h >> 32) * uint64(parts) >> 32)
-}
-
-func newGroupPartition(like *groupStates) *groupPartition {
-	return &groupPartition{states: like.emptyLike()}
-}
-
-func (gp *groupPartition) add(ref groupRef) uint32 {
-	gp.refs = append(gp.refs, ref)
-	gp.states.grow(1)
-	return uint32(len(gp.refs) - 1)
-}
-
-func (gp *groupPartition) mergeFrom(id uint32, w *groupWorker, g uint32) {
-	gp.states.merge(id, w.states, g)
 }
 
 func totalGroups(workers []*groupWorker) int {
@@ -138,53 +212,50 @@ func totalGroups(workers []*groupWorker) int {
 	return n
 }
 
+// mergePartition merges partition p of every worker's groups into a
+// partition sized for all of them, so that it never grows. A group met
+// first is copied; one met again is merged into the copy.
 func mergePartition(workers []*groupWorker, buckets []workerBuckets, p int) *groupPartition {
-	gp := newGroupPartition(workers[0].states)
+	n := 0
+	for i := range buckets {
+		n += len(buckets[i].part(p))
+	}
+	pb := &workers[p].buf.part
+	gp := pb.partition(workers[0].states, n)
+	slots := pb.table(n)
+	mask := uint64(len(slots) - 1)
+	width := workers[0].width
+	bufA, bufB := make([]uint64, width), make([]uint64, width)
 	for wi, w := range workers {
-		b := &buckets[wi]
-		for _, g := range b.order[b.starts[p]:b.starts[p+1]] {
-			gp.mergeFrom(gp.find(workers, groupRef{uint32(wi), g}, b.hashes[g]), w, g)
+		for _, e := range buckets[wi].part(p) {
+			ref := groupRef{uint32(wi), e.k}
+			tag := uint32(e.h >> 32)
+			for i := e.h & mask; ; i = (i + 1) & mask {
+				s := &slots[i]
+				if s.id == 0 {
+					s.tag, s.id = tag, uint32(len(gp.refs))+1
+					gp.refs = append(gp.refs, ref)
+					gp.states.appendFrom(w.states, e.g)
+					break
+				}
+				if s.tag == tag && sameKey(workers, gp.refs[s.id-1], ref, bufA, bufB) {
+					gp.states.merge(s.id-1, w.states, e.g)
+					break
+				}
+			}
 		}
 	}
 	return gp
 }
 
-// find returns the merged group with ref's key, adding it when absent.
-func (gp *groupPartition) find(workers []*groupWorker, ref groupRef, h uint64) uint32 {
-	if 2*(len(gp.refs)+1) > len(gp.slots) {
-		gp.grow()
-	}
-	mask := uint64(len(gp.slots) - 1)
-	for i := h & mask; ; i = (i + 1) & mask {
-		id := gp.slots[i]
-		if id == 0 {
-			id = gp.add(ref)
-			gp.slots[i] = id + 1
-			gp.hashes = append(gp.hashes, h)
-			return id
-		}
-		id--
-		if gp.hashes[id] == h && sameKey(workers, gp.refs[id], ref) {
-			return id
-		}
-	}
-}
-
-func (gp *groupPartition) grow() {
-	gp.slots = make([]uint32, max(minTableSlots, 2*len(gp.slots)))
-	mask := uint64(len(gp.slots) - 1)
-	for id, h := range gp.hashes {
-		i := h & mask
-		for gp.slots[i] != 0 {
-			i = (i + 1) & mask
-		}
-		gp.slots[i] = uint32(id) + 1
-	}
-}
-
-func sameKey(workers []*groupWorker, a, b groupRef) bool {
+// sameKey reports whether refs a and b name equal keys; bufA and bufB
+// hold width words.
+func sameKey(workers []*groupWorker, a, b groupRef, bufA, bufB []uint64) bool {
 	wa, wb := workers[a.w], workers[b.w]
-	ka, kb := wa.key(a.g), wb.key(b.g)
+	ka, kb := wa.groupKey(a.k, bufA), wb.groupKey(b.k, bufB)
+	if !wa.strKeys {
+		return wordsEqual(ka, kb)
+	}
 	nk := len(wa.keys)
 	if !wordsEqual(ka[nk:], kb[nk:]) {
 		return false

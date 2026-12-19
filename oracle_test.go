@@ -517,3 +517,145 @@ func TestOracle_GroupBy(t *testing.T) {
 		}
 	}
 }
+
+// TestOracle_GroupByKeyWidths covers each way a group-by holds its keys,
+// one word, two to four inline and five in an arena, with nulls in every
+// column, over enough groups that the workers' groups are merged in
+// parallel partitions, and with ORDER BY and LIMIT, at parallelism 1,
+// whose groups need no merge, 2 and 8.
+func TestOracle_GroupByKeyWidths(t *testing.T) {
+	t.Parallel()
+	keySets := [][]string{
+		{"uid"}, {"big"},
+		{"small", "city"}, {"uid", "flag"},
+		{"big", "city", "flag"}, {"small", "price", "ts"},
+		{"city", "flag", "small", "uid"},
+		{"small", "city", "flag", "ts", "big"}, {"uid", "price", "flag", "city", "small"},
+	}
+	type order struct {
+		col           string
+		desc          bool
+		limit, offset int
+	}
+	for _, par := range []int{1, 2, 8} {
+		t.Run(fmt.Sprintf("parallelism %d", par), func(t *testing.T) {
+			t.Parallel()
+			db, o := loadOracleDB(t, rand.New(rand.NewPCG(17, 6)), 30000, WithParallelism(par))
+			ctx := context.Background()
+			for _, keys := range keySets {
+				res, err := db.Query().GroupBy(keys...).Aggregate(aggsFor("price", Float64)...).Run(ctx)
+				if err != nil {
+					t.Fatalf("keys %v: %v", keys, err)
+				}
+				groups := oracleGroups(o.rows, keys)
+				if res.Len() != len(groups) {
+					t.Fatalf("keys %v: %d groups, want %d", keys, res.Len(), len(groups))
+				}
+				for r := range res.Len() {
+					k := make([]any, len(keys))
+					for j := range keys {
+						k[j] = res.Value(r, j)
+					}
+					rows, ok := groups[fmt.Sprint(k)]
+					if !ok {
+						t.Fatalf("keys %v: unexpected group %v", keys, k)
+					}
+					assertAgg(t, fmt.Sprintf("keys %v group %v", keys, k), res, r, oracleAggregate(rows, "price"), Float64)
+				}
+				for _, ord := range []order{{"n", true, 10, 0}, {"s", false, 5, 3}, {keys[0], true, 7, 0}} {
+					q := db.Query().GroupBy(keys...).Aggregate(CountAll().As("n"), Sum("small").As("s"))
+					o := Asc(ord.col)
+					if ord.desc {
+						o = Desc(ord.col)
+					}
+					res, err := q.OrderBy(o).Limit(ord.limit).Offset(ord.offset).Run(ctx)
+					if err != nil {
+						t.Fatalf("keys %v order %v: %v", keys, ord, err)
+					}
+					want := oracleTop(groups, keys, ord.col, ord.desc)
+					want = want[min(ord.offset, len(want)):min(ord.offset+ord.limit, len(want))]
+					got := make([]string, res.Len())
+					for r := range got {
+						row := make([]any, len(keys)+2)
+						for j := range row {
+							row[j] = toComparable(res.Value(r, j))
+						}
+						got[r] = fmt.Sprint(row)
+					}
+					if fmt.Sprint(got) != fmt.Sprint(want) {
+						t.Fatalf("keys %v order %v:\n got %v\nwant %v", keys, ord, got, want)
+					}
+				}
+			}
+		})
+	}
+}
+
+func oracleGroups(rows []map[string]any, keys []string) map[string][]map[string]any {
+	groups := map[string][]map[string]any{}
+	for _, r := range rows {
+		k := make([]any, len(keys))
+		for j, c := range keys {
+			k[j] = r[c]
+		}
+		groups[fmt.Sprint(k)] = append(groups[fmt.Sprint(k)], r)
+	}
+	return groups
+}
+
+// oracleTop returns every group's keys, count(*) as n and sum(small) as
+// s, printed, ordered by col and then by the keys, nulls first.
+func oracleTop(groups map[string][]map[string]any, keys []string, col string, desc bool) []string {
+	type row struct {
+		vals map[string]any
+		out  []any
+	}
+	var out []row
+	for _, rows := range groups {
+		vals := map[string]any{"n": int64(len(rows))}
+		var sum int64
+		for _, r := range rows {
+			if x, ok := r["small"].(int64); ok {
+				sum += x
+				vals["s"] = sum
+			}
+		}
+		for _, k := range keys {
+			vals[k] = rows[0][k]
+		}
+		var o []any
+		for _, k := range keys {
+			o = append(o, toComparable(vals[k]))
+		}
+		out = append(out, row{vals, append(o, vals["n"], vals["s"])})
+	}
+	nullsFirst := func(a, b any) int {
+		switch {
+		case a == nil && b == nil:
+			return 0
+		case a == nil:
+			return -1
+		case b == nil:
+			return 1
+		}
+		return cmpAny(a, b)
+	}
+	slices.SortFunc(out, func(a, b row) int {
+		c := nullsFirst(a.vals[col], b.vals[col])
+		if desc {
+			c = -c
+		}
+		for _, k := range keys {
+			if c != 0 {
+				return c
+			}
+			c = nullsFirst(a.vals[k], b.vals[k])
+		}
+		return c
+	})
+	printed := make([]string, len(out))
+	for i, r := range out {
+		printed[i] = fmt.Sprint(r.out)
+	}
+	return printed
+}
