@@ -54,9 +54,6 @@ type Writer struct {
 	seq  uint64
 	buf  []byte
 	size int64
-	// err is set when a failed append could not be undone; the log may
-	// then hold a partial record that would hide every later one.
-	err error
 }
 
 // Path returns the file name of log seq in dir.
@@ -100,18 +97,11 @@ func (w *Writer) Seq() uint64 { return w.seq }
 // Size returns the bytes written so far.
 func (w *Writer) Size() int64 { return w.size }
 
-// Err returns the error that made the writer refuse appends, or nil. Such
-// a log may hold a partial record even when Size is zero.
-func (w *Writer) Err() error { return w.err }
-
 // Append writes one record with a single write call, and fsyncs it when
 // sync is set. If the write fails, the partial record is cut off so the
-// next append is still recoverable; if that fails too, the writer refuses
-// further appends.
+// next append is still recoverable; the error says if that failed too, in
+// which case the log may hold a partial record that hides any later one.
 func (w *Writer) Append(payload []byte, sync bool) error {
-	if w.err != nil {
-		return w.err
-	}
 	if len(payload) == 0 || len(payload) > MaxRecord {
 		return fmt.Errorf("wal: record of %d bytes, want 1 to %d", len(payload), MaxRecord)
 	}
@@ -126,8 +116,7 @@ func (w *Writer) Append(payload []byte, sync bool) error {
 	copy(b[recordHeader:], payload)
 	if _, err := w.f.WriteAt(b, w.size); err != nil {
 		if terr := w.f.Truncate(w.size); terr != nil {
-			w.err = fmt.Errorf("wal: unusable after a failed append (%w), cutting it off failed: %v", err, terr)
-			return w.err
+			return fmt.Errorf("wal: unusable after a failed append (%w), cutting it off failed: %w", err, terr)
 		}
 		return fmt.Errorf("wal: append: %w", err)
 	}
