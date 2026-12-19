@@ -3,6 +3,7 @@
 package columnardb
 
 import (
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -13,6 +14,9 @@ import (
 func TestOpen_LongPath(t *testing.T) {
 	t.Parallel()
 	dir := filepath.Join(t.TempDir(), strings.Repeat("d", 100), strings.Repeat("e", 100), strings.Repeat("f", 100))
+	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
+		t.Fatal(err)
+	}
 	db, err := Create(dir, tinySchema)
 	if err != nil {
 		t.Fatalf("create at a path of %d characters: %v", len(dir), err)

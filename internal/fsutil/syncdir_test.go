@@ -8,7 +8,8 @@ import (
 )
 
 // The directories a commit syncs are the datastore's own: one that cannot
-// be opened is a failure there, and skipped only above the datastore.
+// be opened is a failure there, and skipped only in the directory holding
+// the datastore.
 func TestSyncDir_UnreadableDirectory(t *testing.T) {
 	t.Parallel()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -29,7 +30,7 @@ func TestSyncDir_UnreadableDirectory(t *testing.T) {
 	if err := os.Mkdir(db, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := SyncAncestors(db); err != nil {
-		t.Errorf("SyncAncestors through an unreadable directory: %v", err)
+	if err := SyncParent(db); err != nil {
+		t.Errorf("SyncParent in an unreadable directory: %v", err)
 	}
 }

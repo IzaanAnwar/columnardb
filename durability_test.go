@@ -140,16 +140,12 @@ func createAndClose(dir string) func() error {
 	}
 }
 
-// A directory Create makes survives a power loss only once its parent is
-// synced, and so does anything inserted into it. Create syncs the parent
-// of the root and every directory above it, whether it made them or found
-// them, so a retry after any failure syncs what the failed attempt left.
-func TestCreate_RetrySyncsTheDirectoryWhoseSyncFailed(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows cannot sync directories")
-	}
+// A new datastore survives a power loss only once the directory holding
+// its root is synced. Create syncs that directory each time, so a retry
+// after any failure syncs what the failed attempt left unsynced.
+func TestCreate_RetrySyncsTheParentWhoseSyncFailed(t *testing.T) {
 	base := t.TempDir()
-	root := filepath.Join(base, "a", "db")
+	root := filepath.Join(base, "db")
 	baseInfo, err := os.Stat(base)
 	if err != nil {
 		t.Fatal(err)
@@ -163,72 +159,47 @@ func TestCreate_RetrySyncsTheDirectoryWhoseSyncFailed(t *testing.T) {
 		return old(f)
 	}
 	if err := createAndClose(root)(); err == nil {
-		t.Fatal("Create succeeded although a directory above the root failed to sync")
+		t.Fatal("Create succeeded although the sync of its parent failed")
 	}
 	fsutil.Full = old
 	synced := fullSyncs(t, createAndClose(root))
-	for _, d := range []string{base, filepath.Join(base, "a"), root} {
+	for _, d := range []string{base, root} {
 		if !includesFile(t, synced, d) {
 			t.Errorf("retried Create did not sync %s", d)
 		}
 	}
 }
 
-// The directories synced are the physical parents of the root the
-// manifest is written in, wherever a symbolic link on the way points.
-func TestCreate_SyncsTheParentsOfTheRootItWrites(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows cannot sync directories")
+// Create makes only the datastore's own directory: a caller that wants a
+// deeper path makes it, and makes it durable, first.
+func TestCreate_MissingParentIsNotFound(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing")
+	err := createAndClose(filepath.Join(missing, "db"))()
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("create under a missing parent: %v, want ErrNotFound", err)
 	}
-	parent := t.TempDir()
-	base, sub := filepath.Join(parent, "base"), filepath.Join(parent, "other", "sub")
-	for _, d := range []string{base, sub} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := os.Symlink(sub, filepath.Join(base, "link")); err != nil {
-		t.Fatal(err)
-	}
-	dir := base + "/link/../db"
-	synced := fullSyncs(t, createAndClose(dir))
-	manifestDir := filepath.Dir(filepath.Join(filepath.Clean(dir), manifest.FileName))
-	if !allExist(filepath.Join(manifestDir, manifest.FileName)) {
-		t.Fatalf("no manifest in %s", manifestDir)
-	}
-	if !includesFile(t, synced, manifestDir+"/..") {
-		t.Errorf("Create did not sync %s, the parent of the root holding the manifest", manifestDir+"/..")
-	}
-	if !includesFile(t, synced, base) {
-		t.Errorf("Create did not sync %s", base)
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("create under a missing parent made it: %v", err)
 	}
 }
 
-// A relative root is resolved by the kernel from the physical working
-// directory, not from a logical $PWD that reached it through a link.
-func TestCreate_RelativeRootUnderALogicalWorkingDirectory(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows cannot sync directories")
+// An empty path is no datastore, not the working directory.
+func TestCreateAndOpen_RejectAnEmptyPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := createAndClose("")(); err == nil {
+		t.Fatal(`Create("") succeeded`)
 	}
-	base := t.TempDir()
-	project := filepath.Join(base, "work", "project")
-	if err := os.MkdirAll(project, 0o755); err != nil {
+	if allExist(manifest.FileName) {
+		t.Fatal(`Create("") made a datastore in the working directory`)
+	}
+	if err := createAndClose(".")(); err != nil {
 		t.Fatal(err)
 	}
-	alias := filepath.Join(base, "alias")
-	if err := os.Symlink(project, alias); err != nil {
-		t.Fatal(err)
-	}
-	t.Chdir(alias)
-	t.Setenv("PWD", alias)
-	synced := fullSyncs(t, createAndClose("../new/db"))
-	if !allExist(filepath.Join(base, "work", "new", "db", manifest.FileName)) {
-		t.Fatal("the datastore is not in the physical parent of the working directory")
-	}
-	for _, d := range []string{filepath.Join(base, "work", "new"), filepath.Join(base, "work")} {
-		if !includesFile(t, synced, d) {
-			t.Errorf("Create did not sync %s", d)
-		}
+	db, err := Open("")
+	if err == nil {
+		db.Close()
+		t.Fatal(`Open("") opened the datastore in the working directory`)
 	}
 }
 

@@ -33,6 +33,26 @@ var (
 // created in.
 func SyncDir(dir string) (synced bool, err error) { return syncDir(dir, Full) }
 
+// SyncParent syncs the directory holding dir, so that dir's entry there
+// survives a crash. It is meant for the directory a datastore is created
+// in, which the datastore does not own: one it may not open for reading,
+// such as an execute-only directory, cannot be synced and is skipped, like
+// one whose file system cannot sync directories. Any other error is
+// returned. The kernel resolves dir/.., so the parent synced is the one
+// that holds dir's entry whatever links dir was reached through.
+func SyncParent(dir string) error {
+	f, err := os.Open(dir + string(filepath.Separator) + "..")
+	if errors.Is(err, os.ErrPermission) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open dir for sync: %w", err)
+	}
+	defer f.Close()
+	_, err = syncOpenDir(f, Full)
+	return err
+}
+
 // OrderDir puts a barrier after the entries created, renamed or removed in
 // a directory: they reach the disk before any later write, and are durable
 // once a later SyncDir or Full on the same device returns.

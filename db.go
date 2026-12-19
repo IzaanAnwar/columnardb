@@ -82,8 +82,19 @@ const (
 	Timestamp = schema.TypeTimestamp
 )
 
-// Create makes a new datastore in dir and opens it for writing.
+// errEmptyPath keeps an empty path from meaning the working directory.
+var errEmptyPath = errors.New("columnardb: the datastore path is empty")
+
+// Create makes a new datastore in dir and opens it for writing. It makes
+// dir itself, or takes it over if it is empty, but not the directories
+// above it: if dir's parent does not exist, it fails with ErrNotFound. It
+// syncs that parent, so the datastore survives a crash once Create returns
+// if the parent's own entry does; a caller that made the parent makes it
+// durable.
 func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
+	if dir == "" {
+		return nil, errEmptyPath
+	}
 	o, err := applyOptions(opts)
 	if err != nil {
 		return nil, err
@@ -101,12 +112,18 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 	// One path for every step: the root made, synced, written and opened
 	// is then the same directory.
 	dir = filepath.Clean(dir)
-	for _, d := range []string{dir, filepath.Join(dir, segmentsDir), filepath.Join(dir, walDir)} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
-			return nil, fmt.Errorf("columnardb: create %s: %w", d, err)
+	if err := os.Mkdir(dir, 0o755); errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("%w: parent directory %s does not exist; create it first", ErrNotFound, filepath.Dir(dir))
+	} else if err != nil && !errors.Is(err, os.ErrExist) {
+		return nil, fmt.Errorf("columnardb: create %s: %w", dir, err)
+	}
+	for _, d := range []string{segmentsDir, walDir} {
+		if err := os.Mkdir(filepath.Join(dir, d), 0o755); err != nil && !errors.Is(err, os.ErrExist) {
+			return nil, fmt.Errorf("columnardb: create %s: %w", filepath.Join(dir, d), err)
 		}
 	}
-	if err := fsutil.SyncAncestors(dir); err != nil {
+	// An earlier attempt may have made dir and failed before this sync.
+	if err := fsutil.SyncParent(dir); err != nil {
 		return nil, fmt.Errorf("columnardb: create %s: %w", dir, err)
 	}
 	lock, err := fsutil.TryLock(filepath.Join(dir, lockFile))
@@ -140,6 +157,9 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 // a checksum or structural check, and ErrUnsupportedFormat if a newer
 // release wrote it.
 func Open(dir string, opts ...Option) (*DB, error) {
+	if dir == "" {
+		return nil, errEmptyPath
+	}
 	o, err := applyOptions(opts)
 	if err != nil {
 		return nil, err
