@@ -4,6 +4,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"hash/crc32"
+	"math"
 	"os"
 	"runtime"
 	"testing"
@@ -156,5 +157,26 @@ func TestReplay_RecordCutShortIsATornTail(t *testing.T) {
 	got, valid, err := replayAll(path)
 	if err != nil || valid != ends[1] || len(got) != 2 {
 		t.Fatalf("Replay = %q, valid %d, err %v; want 2 records, valid %d, nil", got, valid, err, ends[1])
+	}
+}
+
+// The size checks hold for counts whose byte sizes overflow an int, as a
+// count of 1<<29 int64 values does on 32-bit platforms.
+func TestDecodeBatch_SizeChecksCannotOverflow(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		typ schema.ColumnType
+		n   int
+	}{
+		{schema.TypeInt64, math.MaxInt/8 + 1},
+		{schema.TypeFloat64, math.MaxInt/8 + 1},
+		{schema.TypeBool, math.MaxInt},
+		{schema.TypeString, math.MaxInt},
+	}
+	for _, tt := range tests {
+		r := &reader{b: make([]byte, 64)}
+		if r.fitsColumn(tt.typ, tt.n) {
+			t.Errorf("a column of %d %s values fits in 64 bytes", tt.n, tt.typ)
+		}
 	}
 }
