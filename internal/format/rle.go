@@ -60,10 +60,10 @@ func encodeRuns(rw *regionWriter, k *Chunk, vals []int64, valid bitset.Bits, run
 // RunEnds returns the last row of each run of an EncRLE chunk.
 func RunEnds(cv ChunkView) []uint16 { return View[uint16](cv.Aux) }
 
-// ExpandRLE returns an EncRLE chunk as the EncFOR chunk holding the same
+// expandRLE returns an EncRLE chunk as the EncFOR chunk holding the same
 // offsets, written to buf when it has room. Readers that have no kernel for
 // runs work on the result unchanged.
-func ExpandRLE(cv ChunkView, buf []byte) (ChunkView, []byte) {
+func expandRLE(cv ChunkView, buf []byte) (ChunkView, []byte) {
 	n := int(cv.Rows) * int(cv.Width)
 	if cap(buf) < n {
 		buf = make([]byte, n)
@@ -98,7 +98,7 @@ func Expanded(cv ChunkView) (ChunkView, func()) {
 		return cv, noRelease
 	}
 	buf := expandBufs.Get().(*[]byte)
-	cv, *buf = ExpandRLE(cv, *buf)
+	cv, *buf = expandRLE(cv, *buf)
 	return cv, func() { expandBufs.Put(buf) }
 }
 
@@ -107,8 +107,7 @@ func Expanded(cv ChunkView) (ChunkView, func()) {
 // eight copies of a run's value before looking at the run's length: the
 // next run overwrites the extra ones, and runs of up to eight rows cost no
 // branch on their length. Measured 1.5 to 2.5 times faster than a fill
-// loop per run on runs of four to sixteen rows, and as fast as gathering
-// FOR offsets on a ClickBench SearchPhrase block.
+// loop per run on runs of four to sixteen rows.
 func FillRuns[T, D Unsigned](vals []T, ends []uint16, j, first int, dst []D) {
 	n, i := len(dst), 0
 	for ; i+8 <= n; j++ {
@@ -130,35 +129,42 @@ func FillRuns[T, D Unsigned](vals []T, ends []uint16, j, first int, dst []D) {
 }
 
 // runReader reads row i of an EncRLE chunk. It keeps the run it read last,
-// so reading rows in order costs a compare per row; a row elsewhere is
-// found by binary search. The cursor makes the function unsafe to share
-// between goroutines.
+// so reading rows in order costs two compares per row, a row a few runs
+// further a step per run, and any other row a binary search. The cursor
+// makes the function unsafe to share between goroutines.
 func runReader(cv ChunkView) func(i int) int64 {
-	ends := RunEnds(cv)
-	j := 0
-	at := func(i int) int {
-		switch {
-		case i <= int(ends[j]) && (j == 0 || i > int(ends[j-1])):
-		case j+1 < len(ends) && i > int(ends[j]) && i <= int(ends[j+1]):
-			j++
-		default:
-			j = sort.Search(len(ends), func(k int) bool { return int(ends[k]) >= i })
-		}
-		return j
-	}
-	base := cv.Base
 	switch cv.Width {
 	case 1:
-		d := View[uint8](cv.Data)
-		return func(i int) int64 { return base + int64(d[at(i)]) }
+		return runReaderOf(View[uint8](cv.Data), RunEnds(cv), cv.Base)
 	case 2:
-		d := View[uint16](cv.Data)
-		return func(i int) int64 { return base + int64(d[at(i)]) }
+		return runReaderOf(View[uint16](cv.Data), RunEnds(cv), cv.Base)
 	case 4:
-		d := View[uint32](cv.Data)
-		return func(i int) int64 { return base + int64(d[at(i)]) }
+		return runReaderOf(View[uint32](cv.Data), RunEnds(cv), cv.Base)
 	default:
-		d := View[uint64](cv.Data)
-		return func(i int) int64 { return int64(uint64(base) + d[at(i)]) }
+		return runReaderOf(View[uint64](cv.Data), RunEnds(cv), cv.Base)
+	}
+}
+
+func runReaderOf[T Unsigned](vals []T, ends []uint16, base int64) func(i int) int64 {
+	j, from := 0, 0
+	return func(i int) int64 {
+		if i < from || i > int(ends[j]) {
+			lo, hi := 0, j
+			if i > int(ends[j]) {
+				lo, hi = j+1, len(ends)
+				for lo < min(hi, j+8) && int(ends[lo]) < i {
+					lo++
+				}
+				if lo < min(hi, j+8) {
+					hi = lo
+				}
+			}
+			j = lo + sort.Search(hi-lo, func(k int) bool { return int(ends[lo+k]) >= i })
+			from = 0
+			if j > 0 {
+				from = int(ends[j-1]) + 1
+			}
+		}
+		return int64(uint64(base) + uint64(vals[j]))
 	}
 }
