@@ -47,7 +47,8 @@ func (db *DB) recover() error {
 			}
 			continue
 		}
-		valid, err := wal.Replay(wal.Path(dir, seq), func(payload []byte) error {
+		path := wal.Path(dir, seq)
+		valid, err := wal.Replay(path, func(payload []byte) error {
 			vecs, err := wal.DecodeBatch(payload, types)
 			if err != nil {
 				return err
@@ -57,6 +58,13 @@ func (db *DB) recover() error {
 		})
 		if err != nil {
 			return fmt.Errorf("columnardb: replay log %d: %w", seq, err)
+		}
+		// Rows written without a sync may still be in the page cache only,
+		// and Sync syncs no log but the one appended to.
+		if valid > 0 {
+			if err := fsutil.SyncFile(path); err != nil {
+				return fmt.Errorf("columnardb: %w", err)
+			}
 		}
 		last, lastValid = seq, valid
 	}

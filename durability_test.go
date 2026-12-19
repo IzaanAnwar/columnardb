@@ -231,6 +231,45 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 	}
 }
 
+// After a crash between creating the next log and publishing the manifest
+// that retires the current one, recovery replays the current log but
+// appends to the next: Sync would never sync the rows it replayed.
+func TestOpen_SyncsTheLogsItReplays(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithDurability(DurabilityProcess))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	logDir := filepath.Join(dir, walDir)
+	replayed := db.log.Seq()
+	crash(t, db)
+	next, err := wal.Create(logDir, replayed+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Close(); err != nil {
+		t.Fatal(err)
+	}
+	got := recordSyncs(t, dir, func() error {
+		db, err = Open(dir, WithDurability(DurabilityProcess))
+		return err
+	})
+	defer db.Close()
+	if db.log.Seq() != replayed+1 {
+		t.Fatalf("recovery appends to log %d, want %d", db.log.Seq(), replayed+1)
+	}
+	rel, err := filepath.Rel(dir, wal.Path(logDir, replayed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "full " + filepath.ToSlash(rel); !slices.Contains(got, want) {
+		t.Fatalf("Open issued %q, want %q", got, want)
+	}
+}
+
 // seedOrphans leaves a segment and a segment temporary file that no
 // manifest names, as a crash in a flush would.
 func seedOrphans(t *testing.T, dir string) []string {
