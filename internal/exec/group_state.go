@@ -229,6 +229,15 @@ func (s *groupStates) addString(sl *stateSlot, g uint32, b []byte) {
 	*n++
 }
 
+// appendFrom adds a group whose state is a copy of group src of o, which
+// holds the same aggregates.
+func (s *groupStates) appendFrom(o *groupStates, src uint32) {
+	s.slab = append(s.slab, o.slab[int(src)*s.stride:][:s.stride]...)
+	for i := range s.strs {
+		s.strs[i] = append(s.strs[i], o.strs[i][src])
+	}
+}
+
 // merge folds group src of o, which holds the same aggregates, into
 // group dst.
 func (s *groupStates) merge(dst uint32, o *groupStates, src uint32) {

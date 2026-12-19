@@ -18,6 +18,8 @@ func TestFirstRows_MatchesSort(t *testing.T) {
 		{"heap", 1000, 7},
 		{"sort", 100, 60},
 		{"all", 50, 50},
+		{"parallel sort", 5 * minSortPart, 4 * minSortPart},
+		{"parallel sort of all", 5 * minSortPart, 5 * minSortPart},
 		{"empty", 0, 0},
 	}
 	for _, tt := range tests {
@@ -33,8 +35,10 @@ func TestFirstRows_MatchesSort(t *testing.T) {
 			}
 			want := sequence(tt.n, func(i int) int { return i })
 			slices.SortStableFunc(want, compare)
-			if got := firstRows(tt.n, tt.k, compare); !slices.Equal(got, want[:tt.k]) {
-				t.Fatalf("got %v, want %v", got, want[:tt.k])
+			for _, par := range []int{1, 3, 8} {
+				if got := firstRows(tt.n, tt.k, compare, par); !slices.Equal(got, want[:tt.k]) {
+					t.Fatalf("parallelism %d: got %v, want %v", par, got, want[:tt.k])
+				}
 			}
 		})
 	}

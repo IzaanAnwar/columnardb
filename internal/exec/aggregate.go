@@ -1,9 +1,9 @@
 package exec
 
 import (
-	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"slices"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
@@ -37,7 +37,7 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 	case len(keys) == 0:
 		res, err = runGlobalAggregate(ctx, sc, aggs)
 	default:
-		res, err = runGroupBy(ctx, sc, keys, aggs)
+		res, err = runGroupBy(ctx, sc, keys, aggs, groupTopOf(q))
 	}
 	if err != nil {
 		return nil, err
@@ -59,7 +59,83 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 	if q.Post != nil {
 		outputs = len(q.GroupBy) + len(q.Aggs)
 	}
-	return orderResult(q, res, outputs)
+	return orderResult(q, res, outputs, sc.parallelism)
+}
+
+// groupTopOf returns what of q's ORDER BY and LIMIT a group-by can apply
+// to each partition of its groups, or nil. The group-by's result holds
+// the hashed keys, which are q's ColRef group entries, then the
+// aggregates, so each order is mapped onto those.
+func groupTopOf(q *plan.Query) *groupTop {
+	// Groups that Having drops must not take the places of kept ones.
+	if len(q.Order) == 0 || q.Limit < 0 || q.Limit > math.MaxInt-q.Offset || q.Having != nil {
+		return nil
+	}
+	// The final sort breaks ties by every group entry in order, and topRows
+	// by the hashed keys ascending: the two agree only while every other
+	// entry is a constant and each key is hashed once.
+	keyAt := map[string]int{}
+	groupAt := make([]int, len(q.GroupBy))
+	for i, g := range q.GroupBy {
+		switch x := g.(type) {
+		case plan.ColRef:
+			if _, ok := keyAt[x.Name]; ok {
+				return nil
+			}
+			groupAt[i] = len(keyAt)
+			keyAt[x.Name] = len(keyAt)
+		case plan.Const:
+			groupAt[i] = -1
+		default:
+			return nil
+		}
+	}
+	hashed := len(keyAt)
+	// Post items are computed only for the rows kept, so one that can fail,
+	// such as on overflow, must see every group, as checkSums does for SUM.
+	postAt := make([]int, len(q.Post))
+	for j, p := range q.Post {
+		switch x := p.Value.(type) {
+		case plan.ColRef:
+			at, ok := keyAt[x.Name]
+			if !ok {
+				return nil
+			}
+			postAt[j] = at
+		case plan.AggRef:
+			if x.Index < 0 || x.Index >= len(q.Aggs) {
+				return nil
+			}
+			postAt[j] = hashed + x.Index
+		case plan.Const:
+			postAt[j] = -1
+		default:
+			return nil
+		}
+	}
+	idx, err := q.OrderColumns()
+	if err != nil {
+		return nil
+	}
+	base := len(q.GroupBy) + len(q.Aggs)
+	top := &groupTop{keep: q.Offset + q.Limit}
+	for i, c := range idx {
+		at := -1
+		switch {
+		case c < 0:
+		case c < len(q.GroupBy):
+			at = groupAt[c]
+		case c < base:
+			at = hashed + c - len(q.GroupBy)
+		case c-base < len(q.Post):
+			at = postAt[c-base]
+		}
+		if at < 0 {
+			return nil
+		}
+		top.order = append(top.order, resultOrder{col: at, desc: q.Order[i].IsDesc})
+	}
+	return top
 }
 
 // bindGroupKeys returns the columns to hash, which are the group-by
@@ -247,41 +323,48 @@ func aggResult(keys []schema.Column, aggs []boundAgg) *Table {
 }
 
 // orderResult sorts and limits an aggregate result by its columns, and
-// returns those from position outputs on.
-// Without OrderBy, groups come out ordered by their keys.
-func orderResult(q *plan.Query, res *Table, outputs int) (*Table, error) {
+// returns those from position outputs on. Without OrderBy the groups keep
+// the order they were built in, which depends on how the rows were split
+// among workers: no order is promised, so none is paid for.
+func orderResult(q *plan.Query, res *Table, outputs, parallelism int) (*Table, error) {
 	idx, err := q.OrderColumns()
 	if err != nil {
 		return nil, err
-	}
-	compare := func(a, b int) int {
-		for i, o := range q.Order {
-			c := vector.Compare(res.Vecs[idx[i]], a, b)
-			if o.IsDesc {
-				c = -c
-			}
-			if c != 0 {
-				return c
-			}
-		}
-		// Group keys are unique, so they settle ties in one order whichever
-		// worker met a group first.
-		for i := range q.GroupBy {
-			if c := vector.Compare(res.Vecs[i], a, b); c != 0 {
-				return c
-			}
-		}
-		return cmp.Compare(a, b)
 	}
 	from := min(q.Offset, res.Len())
 	keep := res.Len()
 	if q.Limit >= 0 {
 		keep = from + min(q.Limit, res.Len()-from)
 	}
-	perm := firstRows(res.Len(), keep, compare)[from:]
+	if len(idx) == 0 {
+		if from == 0 && keep == res.Len() && outputs == 0 {
+			return res, nil
+		}
+		return sliceTable(&Table{Columns: res.Columns[outputs:], Vecs: res.Vecs[outputs:]}, from, keep-from), nil
+	}
+	cols := make([]columnOrder, 0, len(idx)+len(q.GroupBy))
+	for i, c := range idx {
+		cols = append(cols, columnOrder{res.Vecs[c], q.Order[i].IsDesc})
+	}
+	// Group keys are unique, so they settle ties in one order whichever
+	// worker met a group first.
+	for i := range q.GroupBy {
+		if !slices.Contains(idx, i) {
+			cols = append(cols, columnOrder{vec: res.Vecs[i]})
+		}
+	}
+	perm := firstRows(res.Len(), keep, rowComparator(cols), parallelism)[from:]
 	out := &Table{Columns: res.Columns[outputs:], Vecs: make([]*vector.Vector, len(res.Vecs)-outputs)}
 	for i, v := range res.Vecs[outputs:] {
 		out.Vecs[i] = v.Permute(perm)
 	}
 	return out, nil
+}
+
+func sliceTable(t *Table, from, n int) *Table {
+	out := &Table{Columns: t.Columns, Vecs: make([]*vector.Vector, len(t.Vecs))}
+	for i, v := range t.Vecs {
+		out.Vecs[i] = v.Slice(from, n)
+	}
+	return out
 }

@@ -79,7 +79,7 @@ func indexedGroups(ctx context.Context, sc *scan, keys []schema.Column, plain []
 		kb = w.keyBytes(kb[:0], key, len(keys))
 		rowOf[string(kb)] = int32(len(rowOf))
 	})
-	res, err := groupResult(keys, plain, g.workers, g.parts)
+	res, err := groupResult(keys, plain, g.workers, g.parts, nil)
 	return res, rowOf, err
 }
 
@@ -121,7 +121,7 @@ func (g *grouped) eachGroup(fn func(w *groupWorker, key []uint64)) {
 	for _, gp := range g.parts {
 		for _, ref := range gp.refs {
 			w := g.workers[ref.w]
-			fn(w, w.groupKey(ref.g, buf))
+			fn(w, w.groupKey(ref.k, buf))
 		}
 	}
 }
