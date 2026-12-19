@@ -3,6 +3,8 @@ package exec
 import (
 	"context"
 	"sync"
+	"sync/atomic"
+	"unsafe"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
@@ -54,9 +56,11 @@ type groupWorker struct {
 	buf        *groupBuffers
 }
 
-// groupBuffers is a worker's scratch. It is pooled across queries: a few
+// groupBuffers is a worker's memory, pooled across queries: a few
 // megabytes per worker, allocated afresh per query, would cost more in
-// page faults and garbage collection than a small group-by takes.
+// page faults and garbage collection than a small group-by takes. The
+// scratch is kept whole; the groups' own memory (tables, keys, states)
+// only up to maxRetainedBytes.
 type groupBuffers struct {
 	dense                 []uint32
 	rows, vrows, missRows []int32
@@ -69,27 +73,112 @@ type groupBuffers struct {
 	floats                []float64
 	misses                []int
 	small                 smallTables
+
+	single     [2][]u64Slot
+	wide       [2][]wideSlot
+	strs       strInterner
+	arena      []uint64
+	slab       []uint64
+	packedKeys []uint32
+	present    []uint64
 }
+
+// maxRetainedBytes bounds the group memory a pooled worker keeps for the
+// next query. A larger query's memory goes to the garbage collector.
+const maxRetainedBytes = 4 << 20
 
 func newGroupWorker(keys []schema.Column, states *groupStates, plan *groupPlan) *groupWorker {
 	w := &groupWorker{cols: keys, keys: newKeyColumns(keys), maskWords: (len(keys) + 63) >> 6}
 	w.global, w.direct, w.share = plan.global, plan.direct, plan.share
 	w.width = len(keys) + w.maskWords
-	if len(keys) > 1 {
-		w.wide = newWideTable(w.width)
-	}
 	w.states = states
-	w.buf = groupBufferPool.Get().(*groupBuffers)
-	w.buf.words = resize(w.buf.words, len(keys))
-	w.buf.key = resize(w.buf.key, w.width)
+	b := groupBufferPool.Get().(*groupBuffers)
+	groupBuffersInUse.Add(1)
+	w.buf = b
+	switch {
+	case plan.global != nil:
+	case len(keys) == 1:
+		w.single.slots, w.single.spare = firstSlots(b.single[0], b.single[1], minTableSlots)
+	default:
+		w.wide = newWideTable(w.width)
+		w.wide.slots, w.wide.spare = firstSlots(b.wide[0], b.wide[1], minTableSlots)
+	}
+	w.strs = b.strs.reuse()
+	w.arena, w.packedKeys = b.arena[:0], b.packedKeys[:0]
+	states.slab = b.slab[:0]
+	b.words = resize(b.words, len(keys))
+	b.key = resize(b.key, w.width)
 	return w
 }
 
 var groupBufferPool = sync.Pool{New: func() any { return new(groupBuffers) }}
 
+// groupBuffersInUse counts the buffers taken from the pool and not yet
+// returned.
+var groupBuffersInUse atomic.Int64
+
+// release returns the worker's memory to the pool. Its groups must not be
+// read afterwards.
 func (w *groupWorker) release() {
-	groupBufferPool.Put(w.buf)
-	w.buf, w.dense = nil, nil
+	b := w.buf
+	if w.single.slots != nil {
+		b.single = [2][]u64Slot{w.single.slots, w.single.spare}
+	}
+	if w.wide != nil {
+		b.wide = [2][]wideSlot{w.wide.slots, w.wide.spare}
+	}
+	if w.present != nil {
+		b.present = w.present
+	}
+	b.slab, b.arena, b.packedKeys, b.strs = w.states.slab, w.arena, w.packedKeys, w.strs
+	b.trim(maxRetainedBytes)
+	groupBufferPool.Put(b)
+	groupBuffersInUse.Add(-1)
+	*w = groupWorker{}
+}
+
+// trim drops the group memory past budget bytes.
+func (b *groupBuffers) trim(budget int) {
+	b.retain(func(n int) bool {
+		if n > budget {
+			return false
+		}
+		budget -= n
+		return true
+	})
+}
+
+// retain offers each part of the group memory to fits, by size, and drops
+// the parts it refuses.
+func (b *groupBuffers) retain(fits func(bytes int) bool) {
+	trimPair(fits, &b.single)
+	trimPair(fits, &b.wide)
+	trimSlice(fits, &b.slab)
+	trimSlice(fits, &b.arena)
+	trimSlice(fits, &b.packedKeys)
+	trimSlice(fits, &b.present)
+	if !fits(b.strs.size()) {
+		b.strs = strInterner{}
+	}
+}
+
+func trimSlice[T any](fits func(int) bool, s *[]T) {
+	if !fits(sliceBytes(*s)) {
+		*s = nil
+	}
+}
+
+func trimPair[T any](fits func(int) bool, p *[2][]T) {
+	if !fits(pairBytes(*p)) {
+		*p = [2][]T{}
+	}
+}
+
+func pairBytes[T any](p [2][]T) int { return sliceBytes(p[0]) + sliceBytes(p[1]) }
+
+func sliceBytes[T any](s []T) int {
+	var zero T
+	return cap(s) * int(unsafe.Sizeof(zero))
 }
 
 // useDense points dense at n zeroed slots of the pooled array.
@@ -198,7 +287,7 @@ func (w *groupWorker) enterSegment(seg *format.Segment) error {
 		w.packer = w.global.packer(seg, w.cols)
 		switch {
 		case w.direct && w.present == nil:
-			w.present = bitset.New(1 << w.global.totalBits)
+			w.present = nextSlots(w.buf.present, bitset.Words(1<<w.global.totalBits))
 			w.groups = 1 << w.global.totalBits
 			w.states.grow(w.groups)
 		case !w.direct && w.dense == nil:

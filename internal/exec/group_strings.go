@@ -14,10 +14,21 @@ var stringSeed = maphash.MakeSeed()
 // the garbage collector sees a few large pointer-free slices instead of a
 // string header per group.
 type strInterner struct {
-	data   []byte
-	ends   []int
-	hashes []uint64
-	slots  []wideSlot
+	data         []byte
+	ends         []int
+	hashes       []uint64
+	slots, spare []wideSlot
+}
+
+// reuse returns an empty interner in s's arrays.
+func (s *strInterner) reuse() strInterner {
+	r := strInterner{data: s.data[:0], ends: s.ends[:0], hashes: s.hashes[:0]}
+	r.slots, r.spare = firstSlots(s.slots, s.spare, minTableSlots)
+	return r
+}
+
+func (s *strInterner) size() int {
+	return sliceBytes(s.data) + sliceBytes(s.ends) + sliceBytes(s.hashes) + sliceBytes(s.slots) + sliceBytes(s.spare)
 }
 
 // intern returns the id of b, adding a copy of it when new.
@@ -56,7 +67,7 @@ func (s *strInterner) bytes(id uint32) []byte {
 func (s *strInterner) hash(id uint32) uint64 { return s.hashes[id] }
 
 func (s *strInterner) grow() {
-	s.slots = make([]wideSlot, max(minTableSlots, 2*len(s.slots)))
+	s.slots, s.spare = nextSlots(s.spare, max(minTableSlots, 2*len(s.slots))), s.slots
 	mask := uint64(len(s.slots) - 1)
 	for id, h := range s.hashes {
 		i := h & mask
