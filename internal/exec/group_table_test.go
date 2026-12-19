@@ -129,3 +129,25 @@ func TestInlineTable_DenseStableIDs(t *testing.T) {
 		tab.keep()
 	}
 }
+
+// TestInlineTable_GrowsAtThreeQuarters fills a fresh table one key at a
+// time: it keeps its first slots until they are three quarters full.
+func TestInlineTable_GrowsAtThreeQuarters(t *testing.T) {
+	t.Parallel()
+	var kept [2][]inlineSlot[[2]uint64]
+	tab := newInlineTable(&kept)
+	groups := 0
+	for i := range minTableSlots*3/4 + 1 {
+		row := [][]uint64{{uint64(i)}, {7}}
+		hashes := make([]uint64, 1)
+		hashKeys(row, hashes)
+		groups = tab.find(row, []uint64{0}, hashes, make([]uint32, 1), groups)
+		want := minTableSlots
+		if groups > minTableSlots*3/4 {
+			want = 2 * minTableSlots
+		}
+		if len(tab.slots) != want {
+			t.Fatalf("%d groups in %d slots, want %d", groups, len(tab.slots), want)
+		}
+	}
+}
