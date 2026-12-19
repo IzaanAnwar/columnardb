@@ -3,7 +3,7 @@ package plan
 import "errors"
 
 // ErrUnknownColumn means a name matches no column of the schema.
-var ErrUnknownColumn = errors.New("columnardb: unknown column")
+var ErrUnknownColumn = errors.New("unknown column")
 
 // Query describes a read: filter, then either project rows or aggregate
 // them, then order and limit.
