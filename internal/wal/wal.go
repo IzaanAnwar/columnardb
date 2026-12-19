@@ -140,10 +140,18 @@ func (w *Writer) Append(payload []byte, sync bool) error {
 
 // Sync makes every appended record durable.
 func (w *Writer) Sync() error {
-	if err := w.f.Sync(); err != nil {
+	if err := syncFile(w.f); err != nil {
 		return fmt.Errorf("wal: sync: %w", err)
 	}
 	return nil
+}
+
+// syncFile syncs a log file through fsutil.Full, which tests swap.
+func syncFile(f file) error {
+	if f, ok := f.(*os.File); ok {
+		return fsutil.Full(f)
+	}
+	return f.Sync()
 }
 
 // Close closes the file.

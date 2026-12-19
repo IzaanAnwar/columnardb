@@ -275,6 +275,50 @@ func TestInsert_PersistentFlushFailureStopsInserts(t *testing.T) {
 	}
 }
 
+// A log whose sync failed may or may not hold the insert, and a retried
+// sync can succeed without having written it (fsyncgate): the writer takes
+// nothing more until a reopen reads what the log holds.
+func TestInsert_FailedLogSyncBreaksTheWriter(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(1), "synced"); err != nil {
+		t.Fatal(err)
+	}
+	old := fsutil.Full
+	t.Cleanup(func() { fsutil.Full = old })
+	fsutil.Full = func(f *os.File) error {
+		if filepath.Ext(f.Name()) == ".wal" {
+			return syscall.EIO
+		}
+		return old(f)
+	}
+	failed := db.InsertRow(int64(2), "unknown")
+	fsutil.Full = old
+	if !errors.Is(failed, syscall.EIO) {
+		t.Fatalf("insert whose log sync failed: %v, want EIO", failed)
+	}
+	if err := db.InsertRow(int64(3), "refused"); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("insert after a failed log sync: %v, want the sync's error", err)
+	}
+	if err := db.Close(); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("close: %v, want the sync's error", err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if n := countRows(t, db, Eq("id", 3)); n != 0 {
+		t.Fatalf("the refused insert is in the datastore %d times", n)
+	}
+	if n := countRows(t, db, Eq("id", 1)); n != 1 {
+		t.Fatalf("rows with id 1 = %d, want 1", n)
+	}
+}
+
 func TestInsertBatch_RejectsBatchFromAnotherLayout(t *testing.T) {
 	t.Parallel()
 	ab := &Schema{Columns: []Column{{Name: "a", Type: Int64}, {Name: "b", Type: Int64}}}
