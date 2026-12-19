@@ -4,7 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
-	"slices"
+	"sync"
 	"testing"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
@@ -114,24 +114,98 @@ func TestGroupRows_LeavesScanWhole(t *testing.T) {
 	}
 }
 
-// TestSelected_BitmapWithinSpan lists the rows of a span whose block has a
-// bitmap: only the selected rows inside the span count.
-func TestSelected_BitmapWithinSpan(t *testing.T) {
+// TestRun_SpansSelectOnlyTheirRows cuts every block into spans by hand,
+// filtered or not and with a deleted row, so that some spans carry a
+// bitmap, over a column of long runs among others. runSpans must hand
+// each span only its own selected rows, and run must give every span a
+// bitmap of them, which the global aggregate, reading a selection as its
+// whole block's, then sums correctly.
+func TestRun_SpansSelectOnlyTheirRows(t *testing.T) {
 	t.Parallel()
-	const rows = 1000
-	bits := bitset.New(rows)
-	for r := 0; r < rows; r += 3 {
-		bits.Set(r)
-	}
-	task := &blockTask{rows: rows, from: 100, to: 400}
-	got := new(groupBuffers).selected(&blockSel{blockTask: task, bits: bits})
-	var want []int32
-	for r := task.from; r < task.to; r++ {
-		if bits.Get(r) {
-			want = append(want, int32(r))
+	const blockRows, blocks, cuts = 8192, 2, 4
+	rng := rand.New(rand.NewPCG(4, 5))
+	recs := make([]map[string]any, blockRows*blocks)
+	for i := range recs {
+		recs[i] = map[string]any{"id": int64(i), "dense": rng.Int64N(1000), "sparse": int64(i / 700), "name": fmt.Sprintf("n%d", rng.IntN(300))}
+		if rng.IntN(10) == 0 {
+			recs[i]["dense"] = nil
+		}
+		if i/700%5 == 0 {
+			recs[i]["sparse"] = nil
 		}
 	}
-	if !slices.Equal(got, want) {
-		t.Fatalf("selected rows of span [%d, %d) = %d rows from %d, want %d from %d", task.from, task.to, len(got), got[0], len(want), want[0])
+	deleted := blockRows + 3*blockRows/cuts + 5
+	filters := []plan.Expr{nil, plan.CompareExpr{Column: "id", Op: plan.OpGe, Values: []any{int64(3000)}}}
+	aggs := []plan.Agg{{Fn: plan.AggCountAll}, {Fn: plan.AggCount, Column: "dense"}, {Fn: plan.AggSum, Column: "dense"},
+		{Fn: plan.AggMin, Column: "dense"}, {Fn: plan.AggMax, Column: "dense"}, {Fn: plan.AggMin, Column: "name"},
+		{Fn: plan.AggCount, Column: "sparse"}, {Fn: plan.AggSum, Column: "sparse"}, {Fn: plan.AggMin, Column: "sparse"}, {Fn: plan.AggMax, Column: "sparse"}}
+	for fi, filter := range filters {
+		src := memSource(t, groupTestSchema, blockRows, recs)
+		src.Parts[0].Deleted = bitset.New(len(recs))
+		src.Parts[0].Deleted.Set(deleted)
+		root, err := bindFilter(src.Schema, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		whole, err := newScan(src, root, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[int]bool{}
+		for i := range recs {
+			if i != deleted && (filter == nil || i >= 3000) {
+				want[i] = true
+			}
+		}
+		cut := *whole
+		cut.tasks = nil
+		for _, task := range whole.tasks {
+			for k := range cuts {
+				task.index, task.from, task.to = len(cut.tasks), blockRows*k/cuts, blockRows*(k+1)/cuts
+				cut.tasks = append(cut.tasks, task)
+			}
+		}
+
+		var mu sync.Mutex
+		got := map[int]bool{}
+		err = cut.runSpans(context.Background(), func(_ int, s *blockSel) error {
+			rows := new(groupBuffers).selected(s)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(rows) != s.count {
+				t.Errorf("filter %d: span [%d, %d) of block %d lists %d rows, counts %d", fi, s.from, s.to, s.blk, len(rows), s.count)
+			}
+			for _, r := range rows {
+				if int(r) < s.from || int(r) >= s.to || got[s.blk*blockRows+int(r)] {
+					t.Errorf("filter %d: span [%d, %d) of block %d lists row %d", fi, s.from, s.to, s.blk, r)
+				}
+				got[s.blk*blockRows+int(r)] = true
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("filter %d: spans list %d rows, want %d", fi, len(got), len(want))
+		}
+
+		bound, err := bindAggs(src.Schema, aggs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantRes, err := runGlobalAggregate(context.Background(), whole, bound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotRes, err := runGlobalAggregate(context.Background(), &cut, bound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range aggs {
+			if g, w := fmt.Sprint(gotRes.Vecs[i].Value(0)), fmt.Sprint(wantRes.Vecs[i].Value(0)); g != w {
+				t.Errorf("filter %d: %s over spans = %s, over whole blocks %s", fi, bound[i].Name(), g, w)
+			}
+		}
 	}
 }

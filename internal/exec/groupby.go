@@ -2,7 +2,6 @@ package exec
 
 import (
 	"context"
-	"slices"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -256,7 +255,7 @@ func groupRows(ctx context.Context, sc *scan, keys []groupKey, aggs []boundAgg) 
 	for i := range g.workers {
 		g.workers[i] = newGroupWorker(keys, newGroupStates(aggs), &plan)
 	}
-	err := sc.run(ctx, func(w int, s *blockSel) error { return g.workers[w].consume(s) }, nil)
+	err := sc.runSpans(ctx, func(w int, s *blockSel) error { return g.workers[w].consume(s) })
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -302,14 +301,12 @@ func (w *groupWorker) consume(s *blockSel) error {
 	return nil
 }
 
-// selected lists the selected rows of s within its span, read-only:
-// every unfiltered span within DefaultBlockRows rows shares ascendingRows.
+// selected lists the selected rows of s, read-only: every unfiltered
+// span within DefaultBlockRows rows shares ascendingRows.
 func (b *groupBuffers) selected(s *blockSel) []int32 {
 	if s.bits != nil {
 		b.rows = selectedRows(s.bits, s.rows, b.rows)
-		lo, _ := slices.BinarySearch(b.rows, int32(s.from))
-		hi, _ := slices.BinarySearch(b.rows, int32(s.to))
-		return b.rows[lo:hi]
+		return b.rows
 	}
 	all := ascendingRows()
 	if s.to > len(all) {
