@@ -171,48 +171,6 @@ func TestOpen_RejectsNextSegmentIDZero(t *testing.T) {
 	}
 }
 
-func TestOpen_RejectsSegmentOfAnotherType(t *testing.T) {
-	t.Parallel()
-	dir := t.TempDir()
-	db, err := Create(dir, tinySchema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	for i := range 2 {
-		if err := db.InsertRow(int64(i), "name"); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-	path := filepath.Join(dir, manifest.FileName)
-	data, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	data = bytes.Replace(data, []byte(`"type": "int64"`), []byte(`"type": "float64"`), 1)
-	if err := os.WriteFile(path, data, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	db, err = Open(dir)
-	if err == nil {
-		defer db.Close()
-		err = func() (err error) {
-			defer func() {
-				if r := recover(); r != nil {
-					err = fmt.Errorf("panic: %v", r)
-				}
-			}()
-			_, err = db.Query().Aggregate(Sum("id")).Run(context.Background())
-			return err
-		}()
-	}
-	if !errors.Is(err, ErrCorrupt) {
-		t.Fatalf("int segment under a float schema: err = %v, want ErrCorrupt", err)
-	}
-}
-
 // A flush keeps a log that holds none of the flushed rows: rows replayed
 // from earlier logs, or inserted without a log, are retired by the
 // manifest alone, and the empty log goes on taking inserts.
@@ -282,4 +240,46 @@ func TestRecover_FlushKeepsAnEmptyLog(t *testing.T) {
 			t.Fatal(err)
 		}
 	})
+}
+
+func TestOpen_RejectsSegmentOfAnotherType(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if err := db.InsertRow(int64(i), "name"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, manifest.FileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.Replace(data, []byte(`"type": "int64"`), []byte(`"type": "float64"`), 1)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err == nil {
+		defer db.Close()
+		err = func() (err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("panic: %v", r)
+				}
+			}()
+			_, err = db.Query().Aggregate(Sum("id")).Run(context.Background())
+			return err
+		}()
+	}
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("int segment under a float schema: err = %v, want ErrCorrupt", err)
+	}
 }
