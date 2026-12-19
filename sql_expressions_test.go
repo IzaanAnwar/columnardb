@@ -35,6 +35,7 @@ func TestSQL_Expressions(t *testing.T) {
 		{query: "SELECT COUNT(*) FROM t HAVING COUNT(*) > 5", want: "[]"},
 		{query: "SELECT 1 FROM t HAVING MIN(i) < 0", want: "[[1]]"},
 		{query: "SELECT f, COUNT(*) AS c FROM t GROUP BY f HAVING c > 1", want: "[[2 2]]"},
+		{query: "SELECT f, COUNT(*) AS c FROM t GROUP BY f HAVING c > 0 --1\nORDER BY f", want: "[[<nil> 1] [1 1] [2 2] [3.5 1]]"},
 		{query: "SELECT f FROM t GROUP BY f HAVING SUM(i) >= 6 AND NOT f IS NULL ORDER BY f", want: "[[1] [2]]"},
 		{query: "SELECT f FROM t GROUP BY f HAVING f > 1.5 OR MAX(i) IS NULL ORDER BY 1", want: "[[2] [3.5]]"},
 		{query: "SELECT f FROM t GROUP BY f HAVING MAX(i) BETWEEN 0 AND 6 OR f IN (1, 3.5) ORDER BY 1", want: "[[1] [2] [3.5]]"},
