@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"os"
@@ -12,12 +12,12 @@ import (
 // flushFullSyncs counts the full syncs of one flush, barriers left real.
 func flushFullSyncs(t *testing.T) int {
 	t.Helper()
-	db, err := Create(t.TempDir(), tinySchema)
+	db, err := Create(t.TempDir(), tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	oldFull := fsutil.Full
@@ -62,12 +62,12 @@ func TestBarrier_DoesNotFallBackOnAPFS(t *testing.T) {
 func TestBarrier_IOErrorFailsTheCommit(t *testing.T) {
 	fakeAPFS(t)
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	old := fsutil.BarrierFcntl

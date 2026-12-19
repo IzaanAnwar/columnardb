@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"context"
@@ -15,6 +15,7 @@ import (
 
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
+	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
@@ -62,15 +63,14 @@ func recordSyncs(t *testing.T, dir string, fn func() error) []string {
 // Each file reaches the disk before the rename that publishes it, and each
 // directory entry before the manifest that names it.
 func TestCommit_SyncOrder(t *testing.T) {
-	ctx := context.Background()
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	for i := 0; i < 100; i++ {
-		if err := db.InsertRow(int64(i), "x"); err != nil {
+		if err := insertRow(db, int64(i), "x"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -91,7 +91,7 @@ func TestCommit_SyncOrder(t *testing.T) {
 	}
 
 	del := manifest.DeletesFile(1, db.man.Generation+1)
-	got = recordSyncs(t, dir, func() error { _, err := db.Delete(ctx, Lt("id", int64(10))); return err })
+	got = recordSyncs(t, dir, func() error { _, err := deleteWhere(db, func(id int64) bool { return id < 10 }); return err })
 	want = append([]string{
 		"barrier " + path.Dir(del) + "/." + path.Base(del) + ".tmp-*",
 		"rename " + del,
@@ -132,7 +132,7 @@ func includesFile(t *testing.T, infos []os.FileInfo, path string) bool {
 
 func createAndClose(dir string) func() error {
 	return func() error {
-		db, err := Create(dir, tinySchema)
+		db, err := Create(dir, tinySchema, Options{})
 		if err != nil {
 			return err
 		}
@@ -196,10 +196,10 @@ func TestCreateAndOpen_RejectAnEmptyPath(t *testing.T) {
 	if err := createAndClose(".")(); err != nil {
 		t.Fatal(err)
 	}
-	db, err := Open("")
+	db, err := Open("", Options{})
 	if err == nil {
 		db.Close()
-		t.Fatal(`Open("") opened the datastore in the working directory`)
+		t.Fatal(`Open("", Options{}) opened the datastore in the working directory`)
 	}
 }
 
@@ -207,19 +207,20 @@ func TestCreateAndOpen_RejectAnEmptyPath(t *testing.T) {
 // durable; the syncs before it only order writes.
 func TestCommit_OneFullSyncPerCommit(t *testing.T) {
 	ctx := context.Background()
-	db, err := Create(t.TempDir(), tinySchema)
+	db, err := Create(t.TempDir(), tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	insert := func(from int) {
 		for i := from; i < from+100; i++ {
-			if err := db.InsertRow(int64(i), "x"); err != nil {
+			if err := insertRow(db, int64(i), "x"); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
 	insert(0)
+	extra := schema.Column{Name: "extra", Type: schema.TypeInt64, Nullable: true}
 	steps := []struct {
 		name         string
 		prepare      func()
@@ -229,11 +230,11 @@ func TestCommit_OneFullSyncPerCommit(t *testing.T) {
 		// segment file, segments dir, next log's dir, manifest temp file
 		{name: "flush", run: db.Flush, wantBarriers: 4},
 		// deletion vector, segments dir, manifest temp file
-		{name: "delete", run: func() error { _, err := db.Delete(ctx, Lt("id", int64(10))); return err }, wantBarriers: 3},
+		{name: "delete", run: func() error { _, err := deleteWhere(db, func(id int64) bool { return id < 10 }); return err }, wantBarriers: 3},
 		// segment file, segments dir, manifest temp file
 		{name: "compact", prepare: func() { insert(100); _ = db.Flush() }, run: func() error { _, err := db.Compact(ctx); return err }, wantBarriers: 3},
 		// manifest temp file
-		{name: "add column", run: func() error { return db.AddColumn(Column{Name: "extra", Type: Int64, Nullable: true}) }, wantBarriers: 1},
+		{name: "add column", run: func() error { return db.AddColumn(extra) }, wantBarriers: 1},
 	}
 	for _, s := range steps {
 		if s.prepare != nil {
@@ -251,11 +252,11 @@ func TestCommit_OneFullSyncPerCommit(t *testing.T) {
 // bring back the old one with its log already gone.
 func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	retired := wal.Path(filepath.Join(dir, walDir), db.log.Seq())
@@ -273,7 +274,7 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 	}
 	orphans := seedOrphans(t, dir)
 
-	open := func(opts ...Option) (full, barriers int, syncedBeforeRemoval bool) {
+	open := func(o Options) (full, barriers int, syncedBeforeRemoval bool) {
 		oldFull, oldBarrier := fsutil.Full, fsutil.Barrier
 		defer func() { fsutil.Full, fsutil.Barrier = oldFull, oldBarrier }()
 		fsutil.Full = func(f *os.File) error {
@@ -284,7 +285,7 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 			return oldFull(f)
 		}
 		fsutil.Barrier = func(*os.File) error { barriers++; return nil }
-		db, err := Open(dir, opts...)
+		db, err := Open(dir, o)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -294,13 +295,13 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 		return full, barriers, syncedBeforeRemoval
 	}
 
-	if full, barriers, _ := open(ReadOnly()); full != 0 || barriers != 0 {
+	if full, barriers, _ := open(Options{ReadOnly: true}); full != 0 || barriers != 0 {
 		t.Errorf("read-only open: %d full syncs and %d barriers, want none", full, barriers)
 	}
 	if _, err := os.Stat(retired); err != nil {
 		t.Fatalf("read-only open touched the retired log: %v", err)
 	}
-	full, barriers, synced := open()
+	full, barriers, synced := open(Options{})
 	if !synced {
 		t.Error("the retired log or an orphan was removed before the datastore directory was fully synced")
 	}
@@ -322,11 +323,11 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 // returns, and Open fails if it cannot.
 func TestOpen_FlushesTheRowsItReplays(t *testing.T) {
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithDurability(DurabilityProcess))
+	db, err := Create(dir, tinySchema, Options{Durability: DurabilityProcess})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	logDir := filepath.Join(dir, walDir)
@@ -349,7 +350,7 @@ func TestOpen_FlushesTheRowsItReplays(t *testing.T) {
 		}
 		return old(f)
 	}
-	if db, err := Open(dir, WithDurability(DurabilityProcess)); err == nil {
+	if db, err := Open(dir, Options{Durability: DurabilityProcess}); err == nil {
 		db.Close()
 		t.Fatal("Open succeeded although it could not flush the rows it replayed")
 	}
@@ -359,7 +360,7 @@ func TestOpen_FlushesTheRowsItReplays(t *testing.T) {
 	}
 
 	got := recordSyncs(t, dir, func() error {
-		db, err = Open(dir, WithDurability(DurabilityProcess))
+		db, err = Open(dir, Options{Durability: DurabilityProcess})
 		return err
 	})
 	defer db.Close()
@@ -386,11 +387,11 @@ func TestOpen_FlushesTheRowsItReplays(t *testing.T) {
 // taking writes, or a synced insert could be lost with it.
 func TestOpen_OrdersTheLogDirectoryItAppendsTo(t *testing.T) {
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	db, err := Create(dir, tinySchema, Options{Durability: DurabilitySync})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	logDir := filepath.Join(dir, walDir)
@@ -405,7 +406,7 @@ func TestOpen_OrdersTheLogDirectoryItAppendsTo(t *testing.T) {
 		}
 		return old(f)
 	}
-	if db, err := Open(dir, WithDurability(DurabilitySync)); err == nil {
+	if db, err := Open(dir, Options{Durability: DurabilitySync}); err == nil {
 		db.Close()
 		t.Fatal("Open succeeded although the log directory failed its barrier")
 	}
@@ -415,14 +416,14 @@ func TestOpen_OrdersTheLogDirectoryItAppendsTo(t *testing.T) {
 	}
 
 	got := recordSyncs(t, dir, func() error {
-		db, err = Open(dir, WithDurability(DurabilitySync))
+		db, err = Open(dir, Options{Durability: DurabilitySync})
 		return err
 	})
 	defer db.Close()
 	if !slices.Contains(got, "barrier wal") {
 		t.Fatalf("Open issued %q, want the log directory ordered", got)
 	}
-	got = recordSyncs(t, dir, func() error { return db.InsertRow(int64(2), "y") })
+	got = recordSyncs(t, dir, func() error { return insertRow(db, int64(2), "y") })
 	if want := "full wal/" + filepath.Base(next); !slices.Contains(got, want) {
 		t.Fatalf("insert issued %q, want %q", got, want)
 	}
@@ -459,11 +460,11 @@ func TestCleanup_KeepsFilesWhenTheDirectorySyncFails(t *testing.T) {
 		t.Skip("directories cannot be synced on Windows; cleanup keeps its old behaviour")
 	}
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	logDir := filepath.Join(dir, walDir)
@@ -489,7 +490,7 @@ func TestCleanup_KeepsFilesWhenTheDirectorySyncFails(t *testing.T) {
 		}
 		return old(f)
 	}
-	db, err = Open(dir)
+	db, err = Open(dir, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -499,7 +500,7 @@ func TestCleanup_KeepsFilesWhenTheDirectorySyncFails(t *testing.T) {
 	if n := countRows(t, db); n != 1 {
 		t.Fatalf("rows = %d, want 1: the retired log was replayed", n)
 	}
-	if err := db.InsertRow(int64(2), "y"); err != nil {
+	if err := insertRow(db, int64(2), "y"); err != nil {
 		t.Fatal(err)
 	}
 	current := wal.Path(logDir, db.log.Seq())
@@ -514,7 +515,7 @@ func TestCleanup_KeepsFilesWhenTheDirectorySyncFails(t *testing.T) {
 	}
 
 	fsutil.Full = old
-	db, err = Open(dir)
+	db, err = Open(dir, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -533,11 +534,11 @@ func TestCleanup_KeepsFilesWhenTheDirectorySyncFails(t *testing.T) {
 // it: here a new column, whose log records the old schema cannot read.
 func TestOpen_FailsWhenTheDirectorySyncFails(t *testing.T) {
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.AddColumn(Column{Name: "extra", Type: Int64, Nullable: true}); err != nil {
+	if err := db.AddColumn(schema.Column{Name: "extra", Type: schema.TypeInt64, Nullable: true}); err != nil {
 		t.Fatal(err)
 	}
 	crash(t, db)
@@ -549,7 +550,7 @@ func TestOpen_FailsWhenTheDirectorySyncFails(t *testing.T) {
 		}
 		return old(f)
 	}
-	db, err = Open(dir, WithDurability(DurabilitySync))
+	db, err = Open(dir, Options{Durability: DurabilitySync})
 	if err == nil {
 		db.Close()
 		t.Fatal("writer opened although the manifest it would build on could not be synced")

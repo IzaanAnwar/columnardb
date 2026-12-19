@@ -10,6 +10,7 @@ import (
 // TestLayering keeps the query packages' dependencies pointing down: a
 // plan knows nothing of how it was written or how it runs, the parser
 // only produces plans, and the executor runs plans without the parser.
+// Storage knows nothing of queries.
 func TestLayering(t *testing.T) {
 	t.Parallel()
 	const mod = "github.com/IzaanAnwar/columnardb/"
@@ -21,6 +22,7 @@ func TestLayering(t *testing.T) {
 		{pkg: "internal/plan", allow: []string{}},
 		{pkg: "internal/sql", allow: []string{"internal/plan"}},
 		{pkg: "internal/exec", deny: []string{"internal/sql"}},
+		{pkg: "internal/engine", deny: []string{"internal/plan", "internal/sql", "internal/exec"}},
 	}
 	for _, r := range rules {
 		allowed := "the standard library"

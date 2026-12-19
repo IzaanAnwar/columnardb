@@ -184,12 +184,12 @@ func (q *Query) Run(ctx context.Context) (*Result, error) {
 	if q.spec.Limit < -1 || q.spec.Offset < 0 {
 		return nil, fmt.Errorf("columnardb: limit and offset cannot be negative")
 	}
-	snap, err := q.db.snapshot()
+	snap, err := q.db.e.Snapshot()
 	if err != nil {
 		return nil, err
 	}
-	defer snap.release()
-	t, err := exec.Run(ctx, snap.source(), &q.spec, q.db.opts.parallelism)
+	defer snap.Release()
+	t, err := exec.Run(ctx, exec.Source{Schema: snap.Schema, Parts: snap.Parts}, &q.spec, q.db.parallelism)
 	if err != nil {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
@@ -199,12 +199,12 @@ func (q *Query) Run(ctx context.Context) (*Result, error) {
 // Count returns the number of rows the filter selects. Without a filter
 // it reads only segment footers.
 func (q *Query) Count(ctx context.Context) (int64, error) {
-	snap, err := q.db.snapshot()
+	snap, err := q.db.e.Snapshot()
 	if err != nil {
 		return 0, err
 	}
-	defer snap.release()
-	n, err := exec.Count(ctx, snap.source(), q.spec.Filter, q.db.opts.parallelism)
+	defer snap.Release()
+	n, err := exec.Count(ctx, exec.Source{Schema: snap.Schema, Parts: snap.Parts}, q.spec.Filter, q.db.parallelism)
 	if err != nil {
 		return 0, fmt.Errorf("columnardb: %w", err)
 	}
