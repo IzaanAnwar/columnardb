@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -222,30 +223,112 @@ func TestGroupBy_IntSumOverflow(t *testing.T) {
 	}
 }
 
+// TestGroupBy_SignedZeroFloatKeysAreOneGroup puts +0 and -0 in one
+// segment, in separate segments, in a segment and the memtable, and in the
+// blocks of different workers among enough groups to merge in parallel,
+// under one-column and multi-column keys.
 func TestGroupBy_SignedZeroFloatKeysAreOneGroup(t *testing.T) {
 	t.Parallel()
-	db, err := Create(t.TempDir(), groupTestSchema)
-	if err != nil {
-		t.Fatal(err)
+	negZero := math.Copysign(0, -1)
+	layouts := []struct {
+		name   string
+		opts   []Option
+		insert func(t *testing.T, db *DB) int64
+	}{
+		{"one segment", nil, func(t *testing.T, db *DB) int64 {
+			insertRows(t, db, zeroRow(0, 0), zeroRow(1, negZero), zeroRow(2, 0))
+			return 3
+		}},
+		{"two segments", nil, func(t *testing.T, db *DB) int64 {
+			insertRows(t, db, zeroRow(0, 0))
+			insertRows(t, db, zeroRow(1, negZero))
+			return 2
+		}},
+		{"segment and memtable", nil, func(t *testing.T, db *DB) int64 {
+			insertRows(t, db, zeroRow(0, negZero))
+			if err := db.Insert(zeroRow(1, 0)); err != nil {
+				t.Fatal(err)
+			}
+			return 2
+		}},
+		{"parallel merge", []Option{WithBlockRows(1024), WithParallelism(4)}, func(t *testing.T, db *DB) int64 {
+			var zeros int64
+			for seg := range 4 {
+				rows := make([]map[string]any, 0, 8192)
+				for i := range 8192 {
+					id := int64(seg*8192 + i)
+					price := float64(id) + 1
+					if i%1024 == 0 {
+						price = [2]float64{0, negZero}[(i/1024+seg)%2]
+						zeros++
+					}
+					rows = append(rows, zeroRow(id, price))
+				}
+				insertRows(t, db, rows...)
+			}
+			return zeros
+		}},
 	}
-	defer db.Close()
-	for id, zero := range []float64{0, math.Copysign(0, -1)} {
-		if err := db.Insert(map[string]any{"id": int64(id), "price": zero}); err != nil {
-			t.Fatal(err)
-		}
-		if err := db.Flush(); err != nil {
-			t.Fatal(err)
-		}
+	keySets := [][]string{{"price"}, {"price", "flag"}, {"city", "price"}}
+	for _, l := range layouts {
+		t.Run(l.name, func(t *testing.T) {
+			t.Parallel()
+			db := newGroupEdgeDB(t, l.opts...)
+			zeros := l.insert(t, db)
+			for _, keys := range keySets {
+				res, err := db.Query().Where(Eq("price", 0.0)).GroupBy(keys...).Aggregate(CountAll()).Run(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				if res.Len() != 1 || res.Value(0, len(keys)) != zeros {
+					t.Fatalf("keys %v: groups = %v, want one group of %d", keys, resultRows(res), zeros)
+				}
+				all, err := db.Query().GroupBy(keys...).Aggregate(CountAll()).Run(context.Background())
+				if err != nil {
+					t.Fatal(err)
+				}
+				pos := slices.Index(keys, "price")
+				var zeroGroups int
+				for r := range all.Len() {
+					if all.Value(r, pos) == 0.0 {
+						zeroGroups++
+						if got := all.Value(r, len(keys)); got != zeros {
+							t.Fatalf("keys %v: zero group count = %v, want %d", keys, got, zeros)
+						}
+					}
+				}
+				if zeroGroups != 1 {
+					t.Fatalf("keys %v: %d zero groups among %d, want 1", keys, zeroGroups, all.Len())
+				}
+			}
+		})
 	}
-	res, err := db.Query().GroupBy("price").Aggregate(CountAll()).Run(context.Background())
-	if err != nil {
-		t.Fatal(err)
+}
+
+func zeroRow(id int64, price float64) map[string]any {
+	return map[string]any{"id": id, "price": price, "flag": true, "city": "oslo"}
+}
+
+func resultRows(res *Result) [][]any {
+	var rows [][]any
+	for _, row := range res.Rows() {
+		rows = append(rows, row)
 	}
-	if res.Len() != 1 || res.Value(0, 1) != int64(2) {
-		var groups [][]any
-		for _, row := range res.Rows() {
-			groups = append(groups, row)
-		}
-		t.Fatalf("groups = %v, want one group of 2", groups)
+	return rows
+}
+
+// TestGroupBy_NaNKeysCannotBeStored pins why float keys need no NaN
+// canonicalization: no NaN can reach a segment.
+func TestGroupBy_NaNKeysCannotBeStored(t *testing.T) {
+	t.Parallel()
+	db := newGroupEdgeDB(t)
+	if err := db.Insert(zeroRow(0, math.NaN())); err == nil || !strings.Contains(err.Error(), "NaN") {
+		t.Fatalf("Insert of a NaN: err = %v", err)
+	}
+	b := db.NewBatch()
+	b.Column("id").Int64(1)
+	b.Column("price").Float64(math.NaN())
+	if err := db.InsertBatch(b); err == nil || !strings.Contains(err.Error(), "NaN") {
+		t.Fatalf("InsertBatch of a NaN: err = %v", err)
 	}
 }
