@@ -69,6 +69,7 @@ func BenchmarkGroupBy(b *testing.B) {
 		{"TwoDictKeysFiltered", "SELECT country, device, sum(amount) FROM e WHERE event = 'purchase' GROUP BY country, device"},
 		{"HighCardinality", "SELECT user_id, count(*) FROM e GROUP BY user_id ORDER BY count(*) DESC LIMIT 3"},
 		{"HighCardinalityManyAggs", "SELECT user_id, count(*), sum(latency_ms), min(country), max(amount) FROM e GROUP BY user_id"},
+		{"HighCardinalityOrderedByKey", "SELECT user_id, count(*) FROM e GROUP BY user_id ORDER BY user_id"},
 	}
 	for _, c := range cases {
 		b.Run(c.name, func(b *testing.B) {

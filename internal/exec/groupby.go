@@ -250,6 +250,7 @@ func (g *grouped) release() {
 // groups; a single worker's groups need no merge. The caller releases the
 // result.
 func groupRows(ctx context.Context, sc *scan, keys []groupKey, aggs []boundAgg) (*grouped, error) {
+	sc.splitBlocks()
 	plan := planGroupBy(sc, keys, newGroupStates(aggs).bytesPerGroup())
 	g := &grouped{workers: make([]*groupWorker, plan.workers)}
 	for i := range g.workers {
@@ -303,13 +304,18 @@ func (w *groupWorker) consume(s *blockSel) error {
 }
 
 // selected lists the selected rows of s, read-only: every unfiltered
-// block of at most DefaultBlockRows rows shares ascendingRows.
+// span within DefaultBlockRows rows shares ascendingRows.
 func (b *groupBuffers) selected(s *blockSel) []int32 {
-	if all := ascendingRows(); s.bits == nil && s.rows <= len(all) {
-		return all[:s.rows]
+	if s.bits != nil {
+		b.rows = selectedRows(s.bits, s.rows, b.rows)
+		return b.rows
 	}
-	b.rows = selectedRows(s.bits, s.rows, b.rows)
-	return b.rows
+	all := ascendingRows()
+	if s.to > len(all) {
+		b.rows = selectedRows(nil, s.to, b.rows)
+		all = b.rows
+	}
+	return all[s.from:s.to]
 }
 
 // groupBatchRows is how many rows go through each step at a time: few
