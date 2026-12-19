@@ -48,6 +48,19 @@ func splitCSV(r io.Reader, comma byte, want int) ([][]string, error) {
 	}
 }
 
+// lfOnly rewrites CRLF to LF in every field, as encoding/csv does inside
+// quoted fields, so records can be compared with its for their structure.
+func lfOnly(recs [][]string) [][]string {
+	out := make([][]string, len(recs))
+	for i, r := range recs {
+		out[i] = make([]string, len(r))
+		for j, f := range r {
+			out[i][j] = strings.ReplaceAll(f, "\r\n", "\n")
+		}
+	}
+	return out
+}
+
 func readStdlib(input string, comma byte) ([][]string, error) {
 	r := csv.NewReader(strings.NewReader(input))
 	r.Comma = rune(comma)
@@ -97,7 +110,7 @@ func TestCSVParser_MatchesEncodingCSV(t *testing.T) {
 				if (err != nil) != (wantErr != nil) {
 					t.Fatalf("chunks of %d: error %v, encoding/csv error %v", chunkRows, err, wantErr)
 				}
-				if err == nil && !slices.EqualFunc(got, want, slices.Equal) {
+				if err == nil && !slices.EqualFunc(lfOnly(got), want, slices.Equal) {
 					t.Fatalf("chunks of %d: got %q, encoding/csv gives %q", chunkRows, got, want)
 				}
 			}
@@ -143,8 +156,11 @@ func TestCSVParser_RandomRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("comma %q, chunks of %d: %v", comma, chunkRows, err)
 			}
-			if !slices.EqualFunc(got, expected, slices.Equal) {
+			if !slices.EqualFunc(lfOnly(got), expected, slices.Equal) {
 				t.Fatalf("comma %q, chunks of %d: records differ from encoding/csv", comma, chunkRows)
+			}
+			if comma == ',' && !slices.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("chunks of %d: records differ from the ones written", chunkRows)
 			}
 		}
 	}
@@ -285,5 +301,93 @@ func TestCSVScanner_WideQuotedLineIsLinear(t *testing.T) {
 	}
 	if d := time.Since(start); d > 150*time.Millisecond {
 		t.Fatalf("scanning one %d-byte line took %s", len(buf), d)
+	}
+}
+
+// A quoted empty field is an empty string; only an unquoted one is no value.
+func TestImport_QuotedEmptyFieldIsAnEmptyString(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "db")
+	if _, err := runCLI(t, "", "import", dir, writeFile(t, tmp, "in.csv", "id,s\n1,\"\"\n2,\n3,x\n")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, "", "query", dir, "SELECT COUNT(*) FROM t WHERE s IS NULL", "-o", "csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(out); !strings.HasSuffix(got, "\n1") {
+		t.Fatalf("rows with no value:\n%s\nwant 1 (only the unquoted empty field)", got)
+	}
+}
+
+// A quoted empty field in a column that is not text is no value, as tools
+// that quote every field write a missing number.
+func TestImport_QuotedEmptyNumberIsNoValue(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "db")
+	if _, err := runCLI(t, "", "import", dir, writeFile(t, tmp, "in.csv", "\"id\",\"n\"\n\"1\",\"\"\n\"2\",\"5\"\n")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, "", "query", dir, "SELECT COUNT(*), SUM(n) FROM t WHERE n IS NULL OR n = 5", "-o", "csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(out); !strings.HasSuffix(got, "\n2,5") {
+		t.Fatalf("got\n%s\nwant n inferred as a number with one missing value: 2,5", got)
+	}
+}
+
+// Only CSV has quoting: in TSV "" is still no value, and a JSONL "" string
+// is a value that inference and loading keep.
+func TestImport_EmptyFieldsOutsideCSVKeepTheirMeaning(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, file, in, query, want string }{
+		{"tsv quoted empty", "a.tsv", "id\ts\n1\t\"\"\n2\t\n3\tx\n", "SELECT COUNT(*) FROM t WHERE s IS NULL", "\n2"},
+		{"jsonl empty string beside a number", "b.jsonl", `{"n":""}` + "\n" + `{"n":5}` + "\n", "SELECT COUNT(*) FROM t WHERE n = ''", "\n1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			dir := filepath.Join(tmp, "db")
+			if _, err := runCLI(t, "", "import", dir, writeFile(t, tmp, tt.file, tt.in)); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runCLI(t, "", "query", dir, tt.query, "-o", "csv")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(out); !strings.HasSuffix(got, tt.want) {
+				t.Fatalf("got\n%s\nwant it to end %q", got, tt.want)
+			}
+		})
+	}
+}
+
+// The bytes between a field's quotes are its value: a CRLF inside one is
+// kept, as RFC 4180 has it, not rewritten to LF as encoding/csv does.
+func TestImport_QuotedCRLFIsKept(t *testing.T) {
+	t.Parallel()
+	for _, in := range []struct{ file, text string }{
+		{"in.csv", "id,s\r\n1,\"a\r\nb\"\r\n2,\"c\nd\"\r\n"},
+		{"in.tsv", "id\ts\r\n1\t\"a\r\nb\"\r\n2\t\"c\nd\"\r\n"},
+	} {
+		t.Run(in.file, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			dir := filepath.Join(tmp, "db")
+			if _, err := runCLI(t, "", "import", dir, writeFile(t, tmp, in.file, in.text)); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runCLI(t, "", "query", dir, "SELECT COUNT(*) FROM t WHERE s = 'a\r\nb' OR s = 'c\nd'", "-o", "csv")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(out); !strings.HasSuffix(got, "\n2") {
+				t.Fatalf("got\n%s\nwant both rows found by their own line breaks", got)
+			}
+		})
 	}
 }
