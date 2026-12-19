@@ -3,6 +3,10 @@ package columnardb
 import (
 	"context"
 	"fmt"
+
+	"github.com/IzaanAnwar/columnardb/internal/exec"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
+	"github.com/IzaanAnwar/columnardb/internal/sql"
 )
 
 // Query describes a read: filter, then either project rows or aggregate
@@ -10,17 +14,8 @@ import (
 // Count. A Query is immutable; every method returns a modified copy, so a
 // base query can be shared and extended safely.
 type Query struct {
-	db      *DB
-	filter  Expr
-	columns []string
-	groupBy []string
-	aggs    []Agg
-	order   []Order
-	// orderAt, when set, holds the output column each order sorts by, as
-	// resolved by SQL from its SELECT list instead of by name.
-	orderAt []int
-	limit   int
-	offset  int
+	db   *DB
+	spec plan.Query
 }
 
 // Order sorts by one column, of the table or of an aggregate's output.
@@ -35,29 +30,93 @@ func Asc(column string) Order { return Order{Column: column} }
 // Desc orders by column, largest first, nulls last.
 func Desc(column string) Order { return Order{Column: column, IsDesc: true} }
 
+// Agg is an aggregate to compute: build one with CountAll, Count, Sum,
+// Avg, Min or Max.
+type Agg struct {
+	a plan.Agg
+}
+
+// CountAll counts rows.
+func CountAll() Agg { return Agg{plan.Agg{Fn: plan.AggCountAll}} }
+
+// Count counts non-null values of column.
+func Count(column string) Agg { return Agg{plan.Agg{Fn: plan.AggCount, Column: column}} }
+
+// Sum adds up a numeric column; for a bool column it counts true values.
+// Integer sums that overflow int64 are an error.
+func Sum(column string) Agg { return Agg{plan.Agg{Fn: plan.AggSum, Column: column}} }
+
+// Avg averages a numeric column.
+func Avg(column string) Agg { return Agg{plan.Agg{Fn: plan.AggAvg, Column: column}} }
+
+// Min returns the smallest value of column.
+func Min(column string) Agg { return Agg{plan.Agg{Fn: plan.AggMin, Column: column}} }
+
+// Max returns the largest value of column.
+func Max(column string) Agg { return Agg{plan.Agg{Fn: plan.AggMax, Column: column}} }
+
+// As names the aggregate's output column.
+func (a Agg) As(alias string) Agg {
+	a.a.Alias = alias
+	return a
+}
+
+// Name returns the output column name.
+func (a Agg) Name() string { return a.a.Name() }
+
 // Query starts a query over every row.
-func (db *DB) Query() *Query { return &Query{db: db, limit: -1} }
+func (db *DB) Query() *Query { return &Query{db: db, spec: plan.Query{Limit: -1}} }
 
 func (q *Query) clone() *Query {
 	c := *q
-	c.columns = append([]string(nil), q.columns...)
-	c.groupBy = append([]string(nil), q.groupBy...)
-	c.aggs = append([]Agg(nil), q.aggs...)
-	c.order = append([]Order(nil), q.order...)
+	c.spec.Columns = append([]string(nil), q.spec.Columns...)
+	c.spec.GroupBy = append([]string(nil), q.spec.GroupBy...)
+	c.spec.Aggs = append([]plan.Agg(nil), q.spec.Aggs...)
+	c.spec.Order = append([]plan.Order(nil), q.spec.Order...)
 	return &c
+}
+
+// SQL runs a single-table SELECT:
+//
+//	SELECT * | col, ... | agg(col) [AS name], ...
+//	FROM anything
+//	[WHERE filter] [GROUP BY col, ...] [ORDER BY col [ASC|DESC], ...]
+//	[LIMIT n] [OFFSET m]
+//
+// Filters support =, !=, <>, <, <=, >, >=, [NOT] BETWEEN, [NOT] IN,
+// IS [NOT] NULL, [NOT] LIKE with a pattern of the form 'abc', 'abc%' or
+// '%abc%', and AND, OR, NOT and parentheses. Aggregates are COUNT(*),
+// COUNT, SUM, AVG, MIN and MAX. There are no joins or expressions: this is
+// a front end for the query builder, not a general SQL engine.
+func (db *DB) SQL(ctx context.Context, query string) (*Result, error) {
+	spec, err := sql.Parse(query)
+	if err != nil {
+		return nil, fmt.Errorf("columnardb: %w", err)
+	}
+	return (&Query{db: db, spec: spec}).Run(ctx)
+}
+
+// ParseFilter parses a WHERE clause on its own, such as "age > 30 AND
+// city = 'oslo'".
+func ParseFilter(text string) (Expr, error) {
+	e, err := sql.ParseFilter(text)
+	if err != nil {
+		return nil, fmt.Errorf("columnardb: %w", err)
+	}
+	return e, nil
 }
 
 // Where adds filters; several filters, in one call or many, are ANDed.
 func (q *Query) Where(filters ...Expr) *Query {
 	c := q.clone()
 	terms := filters
-	if c.filter != nil {
-		terms = append([]Expr{c.filter}, filters...)
+	if c.spec.Filter != nil {
+		terms = append([]Expr{c.spec.Filter}, filters...)
 	}
 	if len(terms) == 1 {
-		c.filter = terms[0]
+		c.spec.Filter = terms[0]
 	} else {
-		c.filter = And(terms...)
+		c.spec.Filter = And(terms...)
 	}
 	return c
 }
@@ -65,51 +124,55 @@ func (q *Query) Where(filters ...Expr) *Query {
 // Select sets the columns to return. Without it every column is returned.
 func (q *Query) Select(columns ...string) *Query {
 	c := q.clone()
-	c.columns = append([]string(nil), columns...)
+	c.spec.Columns = append([]string(nil), columns...)
 	return c
 }
 
 // GroupBy groups rows by columns before aggregating.
 func (q *Query) GroupBy(columns ...string) *Query {
 	c := q.clone()
-	c.groupBy = append([]string(nil), columns...)
+	c.spec.GroupBy = append([]string(nil), columns...)
 	return c
 }
 
 // Aggregate computes aggregates, over every row or per group.
 func (q *Query) Aggregate(aggs ...Agg) *Query {
 	c := q.clone()
-	c.aggs = append([]Agg(nil), aggs...)
+	c.spec.Aggs = make([]plan.Agg, len(aggs))
+	for i, a := range aggs {
+		c.spec.Aggs[i] = a.a
+	}
 	return c
 }
 
 // OrderBy sorts the result.
 func (q *Query) OrderBy(orders ...Order) *Query {
 	c := q.clone()
-	c.order = append([]Order(nil), orders...)
-	c.orderAt = nil
+	c.spec.Order = make([]plan.Order, len(orders))
+	for i, o := range orders {
+		c.spec.Order[i] = plan.Order(o)
+	}
+	c.spec.OrderAt = nil
 	return c
 }
 
 // Limit returns at most n rows.
 func (q *Query) Limit(n int) *Query {
 	c := q.clone()
-	c.limit = n
+	c.spec.Limit = n
 	return c
 }
 
 // Offset skips the first n rows of the result.
 func (q *Query) Offset(n int) *Query {
 	c := q.clone()
-	c.offset = n
+	c.spec.Offset = n
 	return c
 }
 
-func (q *Query) isAggregate() bool { return len(q.aggs) > 0 || len(q.groupBy) > 0 }
-
 // Run executes the query.
 func (q *Query) Run(ctx context.Context) (*Result, error) {
-	if q.limit < -1 || q.offset < 0 {
+	if q.spec.Limit < -1 || q.spec.Offset < 0 {
 		return nil, fmt.Errorf("columnardb: limit and offset cannot be negative")
 	}
 	snap, err := q.db.snapshot()
@@ -117,24 +180,11 @@ func (q *Query) Run(ctx context.Context) (*Result, error) {
 		return nil, err
 	}
 	defer snap.release()
-	root, err := bindFilter(snap.schema, q.filter)
+	t, err := exec.Run(ctx, snap.source(), &q.spec, q.db.opts.parallelism)
 	if err != nil {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
-	sc, err := newScan(snap, root, q.db.opts.parallelism)
-	if err != nil {
-		return nil, err
-	}
-	var res *Result
-	if q.isAggregate() {
-		res, err = q.runAggregate(ctx, sc)
-	} else {
-		res, err = q.runSelect(ctx, sc)
-	}
-	if err != nil {
-		return nil, fmt.Errorf("columnardb: %w", err)
-	}
-	return res, nil
+	return newResult(t), nil
 }
 
 // Count returns the number of rows the filter selects. Without a filter
@@ -145,28 +195,9 @@ func (q *Query) Count(ctx context.Context) (int64, error) {
 		return 0, err
 	}
 	defer snap.release()
-	root, err := bindFilter(snap.schema, q.filter)
+	n, err := exec.Count(ctx, snap.source(), q.spec.Filter, q.db.opts.parallelism)
 	if err != nil {
 		return 0, fmt.Errorf("columnardb: %w", err)
 	}
-	if root.kind == nodeTrue {
-		return int64(snap.rows()), nil
-	}
-	sc, err := newScan(snap, root, q.db.opts.parallelism)
-	if err != nil {
-		return 0, err
-	}
-	counts := make([]int64, sc.parallelism)
-	err = sc.run(ctx, func(w int, s *blockSel) error {
-		counts[w] += int64(s.count)
-		return nil
-	}, nil)
-	if err != nil {
-		return 0, fmt.Errorf("columnardb: %w", err)
-	}
-	var total int64
-	for _, c := range counts {
-		total += c
-	}
-	return total, nil
+	return n, nil
 }

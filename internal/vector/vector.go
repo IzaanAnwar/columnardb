@@ -3,6 +3,7 @@
 package vector
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"time"
@@ -401,4 +402,33 @@ func (v *Vector) Slice(from, n int) *Vector {
 		out.Valid = v.Valid.Slice(from, n)
 	}
 	return out
+}
+
+// Compare orders rows a and b of v, nulls first.
+func Compare(v *Vector, a, b int) int {
+	na, nb := v.IsNull(a), v.IsNull(b)
+	switch {
+	case na && nb:
+		return 0
+	case na:
+		return -1
+	case nb:
+		return 1
+	}
+	switch v.Type {
+	case schema.TypeInt64, schema.TypeTimestamp:
+		return cmp.Compare(v.Ints[a], v.Ints[b])
+	case schema.TypeFloat64:
+		return cmp.Compare(v.Floats[a], v.Floats[b])
+	case schema.TypeBool:
+		x, y := v.Bools.Get(a), v.Bools.Get(b)
+		switch {
+		case x == y:
+			return 0
+		case !x:
+			return -1
+		}
+		return 1
+	}
+	return cmp.Compare(v.Strs[a], v.Strs[b])
 }

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
 
 // The oracle keeps every inserted row in memory and answers queries the
@@ -55,9 +57,9 @@ func randomRow(rng *rand.Rand, id int64) map[string]any {
 
 func (o *oracle) matches(e Expr, row map[string]any) (bool, bool) {
 	switch x := e.(type) {
-	case andExpr:
+	case plan.AndExpr:
 		res, known := true, true
-		for _, t := range x.terms {
+		for _, t := range x.Terms {
 			v, k := o.matches(t, row)
 			if k && !v {
 				return false, true
@@ -65,9 +67,9 @@ func (o *oracle) matches(e Expr, row map[string]any) (bool, bool) {
 			known = known && k
 		}
 		return res, known
-	case orExpr:
+	case plan.OrExpr:
 		known := true
-		for _, t := range x.terms {
+		for _, t := range x.Terms {
 			v, k := o.matches(t, row)
 			if k && v {
 				return true, true
@@ -75,12 +77,12 @@ func (o *oracle) matches(e Expr, row map[string]any) (bool, bool) {
 			known = known && k
 		}
 		return false, known
-	case notExpr:
-		v, k := o.matches(x.term, row)
+	case plan.NotExpr:
+		v, k := o.matches(x.Term, row)
 		return !v, k
-	case compareExpr:
-		val := row[x.column]
-		if x.op == opIsNull {
+	case plan.CompareExpr:
+		val := row[x.Column]
+		if x.Op == plan.OpIsNull {
 			return val == nil, true
 		}
 		if val == nil {
@@ -133,33 +135,33 @@ func cmpAny(a, b any) int {
 	panic(fmt.Sprintf("cannot compare %T with %T", a, b))
 }
 
-func compareOracle(val any, x compareExpr) bool {
-	switch x.op {
-	case opEq:
-		return cmpAny(val, x.values[0]) == 0
-	case opNe:
-		return cmpAny(val, x.values[0]) != 0
-	case opLt:
-		return cmpAny(val, x.values[0]) < 0
-	case opLe:
-		return cmpAny(val, x.values[0]) <= 0
-	case opGt:
-		return cmpAny(val, x.values[0]) > 0
-	case opGe:
-		return cmpAny(val, x.values[0]) >= 0
-	case opBetween:
-		return cmpAny(val, x.values[0]) >= 0 && cmpAny(val, x.values[1]) <= 0
-	case opIn:
-		for _, v := range x.values {
+func compareOracle(val any, x plan.CompareExpr) bool {
+	switch x.Op {
+	case plan.OpEq:
+		return cmpAny(val, x.Values[0]) == 0
+	case plan.OpNe:
+		return cmpAny(val, x.Values[0]) != 0
+	case plan.OpLt:
+		return cmpAny(val, x.Values[0]) < 0
+	case plan.OpLe:
+		return cmpAny(val, x.Values[0]) <= 0
+	case plan.OpGt:
+		return cmpAny(val, x.Values[0]) > 0
+	case plan.OpGe:
+		return cmpAny(val, x.Values[0]) >= 0
+	case plan.OpBetween:
+		return cmpAny(val, x.Values[0]) >= 0 && cmpAny(val, x.Values[1]) <= 0
+	case plan.OpIn:
+		for _, v := range x.Values {
 			if cmpAny(val, v) == 0 {
 				return true
 			}
 		}
 		return false
-	case opPrefix:
-		return strings.HasPrefix(val.(string), x.values[0].(string))
-	case opContains:
-		return strings.Contains(val.(string), x.values[0].(string))
+	case plan.OpPrefix:
+		return strings.HasPrefix(val.(string), x.Values[0].(string))
+	case plan.OpContains:
+		return strings.Contains(val.(string), x.Values[0].(string))
 	}
 	panic("unknown op")
 }

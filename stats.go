@@ -63,14 +63,14 @@ func (db *DB) Stats() (Stats, error) {
 		cols[st.Columns[i].Name] = &st.Columns[i]
 	}
 	for i, m := range snap.segments {
-		f := snap.parts[i].seg.Footer
+		f := snap.parts[i].Seg.Footer
 		st.Segments = append(st.Segments, SegmentStats{ID: m.ID, File: m.File, Rows: int64(m.Rows), DeletedRows: int64(m.Deleted), Bytes: m.Bytes, SortedBy: f.SortedBy})
 		st.Rows += int64(m.Rows - m.Deleted)
 		st.DeletedRows += int64(m.Deleted)
 		st.Bytes += m.Bytes
 		for c := range f.Columns {
 			if cs := cols[f.Columns[c].Name]; cs != nil {
-				addColumnStats(cs, &f.Columns[c], snap.parts[i].seg)
+				addColumnStats(cs, &f.Columns[c], snap.parts[i].Seg)
 			}
 		}
 	}
@@ -131,10 +131,10 @@ func (db *DB) Verify(ctx context.Context) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if err := p.seg.Verify(); err != nil {
+		if err := p.Seg.Verify(); err != nil {
 			return fmt.Errorf("columnardb: segment %d of the snapshot: %w", i, err)
 		}
-		if err := checkSegmentTypes(p.seg, snap.schema); err != nil {
+		if err := checkSegmentTypes(p.Seg, snap.schema); err != nil {
 			return fmt.Errorf("columnardb: segment %d of the snapshot: %w", i, err)
 		}
 	}

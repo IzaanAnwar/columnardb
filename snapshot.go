@@ -1,24 +1,17 @@
 package columnardb
 
 import (
-	"github.com/IzaanAnwar/columnardb/internal/bitset"
-	"github.com/IzaanAnwar/columnardb/internal/format"
+	"github.com/IzaanAnwar/columnardb/internal/exec"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
-
-// part is one segment of a snapshot: committed, or rows still in memory.
-type part struct {
-	seg     *format.Segment
-	deleted bitset.Bits
-}
 
 // snapshot is an immutable view of the datastore. A query works entirely
 // on one snapshot, so it sees a consistent state no matter what the writer
 // commits meanwhile.
 type snapshot struct {
 	schema *schema.Schema
-	parts  []part
+	parts  []exec.Part
 	mapped []*mappedSegment
 	// segments describes parts[:len(segments)], the committed ones; the
 	// remaining parts hold buffered rows.
@@ -33,16 +26,7 @@ func (s *snapshot) release() {
 	s.mapped = nil
 }
 
-func (s *snapshot) rows() int {
-	n := 0
-	for _, p := range s.parts {
-		n += int(p.seg.Footer.Rows)
-		if p.deleted != nil {
-			n -= p.deleted.Count()
-		}
-	}
-	return n
-}
+func (s *snapshot) source() exec.Source { return exec.Source{Schema: s.schema, Parts: s.parts} }
 
 func (db *DB) snapshot() (*snapshot, error) {
 	db.mu.Lock()
@@ -59,7 +43,7 @@ func (db *DB) snapshot() (*snapshot, error) {
 	for _, s := range db.segs {
 		s.mapped.acquire()
 		snap.mapped = append(snap.mapped, s.mapped)
-		snap.parts = append(snap.parts, part{seg: s.mapped.seg, deleted: s.deleted})
+		snap.parts = append(snap.parts, exec.Part{Seg: s.mapped.seg, Deleted: s.deleted})
 		snap.segments = append(snap.segments, s.meta)
 	}
 	if db.mem != nil {
