@@ -89,20 +89,19 @@ func aggResult(keys []schema.Column, aggs []boundAgg) *Result {
 // orderResult sorts and limits an aggregate result by its output columns.
 // Without OrderBy, groups come out ordered by their keys.
 func (q *Query) orderResult(res *Result) (*Result, error) {
-	order := q.order
-	if len(order) == 0 {
-		for _, g := range q.groupBy {
-			order = append(order, Asc(g))
-		}
-	}
-	idx := make([]int, len(order))
-	for i, o := range order {
-		if idx[i] = res.ColumnIndex(o.Column); idx[i] < 0 {
-			return nil, fmt.Errorf("%w: order by %q is not a group column or aggregate", ErrUnknownColumn, o.Column)
+	idx := q.orderAt
+	if idx == nil {
+		items, cols := q.outputItems()
+		idx = make([]int, len(q.order))
+		for i, o := range q.order {
+			var err error
+			if idx[i], err = orderColumn(sqlOrder{name: o.Column}, items, cols, q.aggs, q.groupBy); err != nil {
+				return nil, err
+			}
 		}
 	}
 	compare := func(a, b int) int {
-		for i, o := range order {
+		for i, o := range q.order {
 			c := compareValues(res.vecs[idx[i]], a, b)
 			if o.IsDesc {
 				c = -c
@@ -131,4 +130,21 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 		out.vecs[i] = v.Permute(perm)
 	}
 	return out, nil
+}
+
+// outputItems lists a builder query's outputs as a SELECT list: every
+// group column, then every aggregate, each at its own result position.
+func (q *Query) outputItems() ([]selectItem, []int) {
+	items := make([]selectItem, 0, len(q.groupBy)+len(q.aggs))
+	for _, g := range q.groupBy {
+		items = append(items, selectItem{col: g, agg: -1})
+	}
+	for k := range q.aggs {
+		items = append(items, selectItem{agg: k})
+	}
+	cols := make([]int, len(items))
+	for i := range cols {
+		cols[i] = i
+	}
+	return items, cols
 }

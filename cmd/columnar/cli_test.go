@@ -303,6 +303,26 @@ func TestQuery_OutputModes(t *testing.T) {
 	}
 }
 
+// TestQuery_DuplicateOutputNames checks that JSONL, whose objects cannot
+// hold a key twice, refuses outputs sharing a name before writing a row,
+// while CSV and table output keep every column.
+func TestQuery_DuplicateOutputNames(t *testing.T) {
+	t.Parallel()
+	dir := newStore(t)
+	const sql = "SELECT COUNT(*), COUNT(*) FROM t WHERE id <= 2"
+	out, err := runCLI(t, "", "query", dir, sql, "-o", "jsonl")
+	want := `output column "count(*)" appears twice; give one an alias with AS`
+	if err == nil || !strings.Contains(err.Error(), want) || out != "" {
+		t.Fatalf("jsonl: out %q, err %v, want no output and %q", out, err, want)
+	}
+	if got := mustRun(t, "query", dir, sql, "-o", "csv"); got != "count(*),count(*)\n2,2\n" {
+		t.Fatalf("csv: got %q", got)
+	}
+	if got := mustRun(t, "query", dir, "SELECT COUNT(*) AS n, COUNT(*) AS m FROM t WHERE id <= 2", "-o", "jsonl"); got != `{"m":2,"n":2}`+"\n" {
+		t.Fatalf("aliased jsonl: got %q", got)
+	}
+}
+
 func TestAdminCommands(t *testing.T) {
 	t.Parallel()
 	dir := newStore(t)

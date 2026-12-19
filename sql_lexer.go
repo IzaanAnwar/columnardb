@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type tokenKind uint8
@@ -35,10 +36,10 @@ var sqlKeywords = map[string]bool{
 func lexSQL(src string) ([]token, error) {
 	var toks []token
 	for i := 0; i < len(src); {
-		c := rune(src[i])
+		c, size := utf8.DecodeRuneInString(src[i:])
 		switch {
 		case unicode.IsSpace(c):
-			i++
+			i += size
 		case c == '\'':
 			s, n, err := lexString(src, i)
 			if err != nil {
@@ -51,22 +52,33 @@ func lexSQL(src string) ([]token, error) {
 			if end < 0 {
 				return nil, fmt.Errorf("unterminated quoted identifier at %d", i)
 			}
-			toks = append(toks, token{tokIdent, src[i+1 : i+1+end], i})
+			name := src[i+1 : i+1+end]
+			if !utf8.ValidString(name) {
+				return nil, errInvalidIdent(name, i)
+			}
+			toks = append(toks, token{tokIdent, name, i})
 			i += end + 2
-		case unicode.IsDigit(c) || (c == '-' || c == '.') && i+1 < len(src) && unicode.IsDigit(rune(src[i+1])):
+		case isDigit(src[i]) || (c == '-' || c == '.') && i+1 < len(src) && isDigit(src[i+1]):
 			j := i + 1
-			for j < len(src) && (unicode.IsDigit(rune(src[j])) || strings.ContainsRune(".eE", rune(src[j])) || (src[j] == '-' || src[j] == '+') && strings.ContainsRune("eE", rune(src[j-1]))) {
+			for j < len(src) && (isDigit(src[j]) || strings.ContainsRune(".eE", rune(src[j])) || (src[j] == '-' || src[j] == '+') && strings.ContainsRune("eE", rune(src[j-1]))) {
 				j++
 			}
 			toks = append(toks, token{tokNumber, src[i:j], i})
 			i = j
-		case c == '_' || unicode.IsLetter(c):
-			j := i + 1
-			for j < len(src) && (src[j] == '_' || unicode.IsLetter(rune(src[j])) || unicode.IsDigit(rune(src[j]))) {
-				j++
+		case c == '_' || unicode.IsLetter(c) || c == utf8.RuneError && size == 1:
+			j := i
+			for j < len(src) {
+				r, n := utf8.DecodeRuneInString(src[j:])
+				if r == utf8.RuneError && n == 1 {
+					return nil, errInvalidIdent(src[i:j+1], i)
+				}
+				if r != '_' && !unicode.IsLetter(r) && !(j > i && unicode.IsDigit(r)) {
+					break
+				}
+				j += n
 			}
 			word := src[i:j]
-			if up := strings.ToUpper(word); sqlKeywords[up] {
+			if up, ok := keyword(word); ok {
 				toks = append(toks, token{tokKeyword, up, i})
 			} else {
 				toks = append(toks, token{tokIdent, word, i})
@@ -85,6 +97,31 @@ func lexSQL(src string) ([]token, error) {
 		}
 	}
 	return append(toks, token{kind: tokEOF, pos: len(src)}), nil
+}
+
+func isDigit(b byte) bool { return b >= '0' && b <= '9' }
+
+// keyword returns word upper-cased if it is a keyword. Keywords fold in
+// ASCII only: Unicode case rules would read ſum (long s) as SUM.
+func keyword(word string) (string, bool) {
+	up := make([]byte, len(word))
+	for i := range len(word) {
+		c := word[i]
+		if c >= utf8.RuneSelf {
+			return "", false
+		}
+		if 'a' <= c && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		up[i] = c
+	}
+	return string(up), sqlKeywords[string(up)]
+}
+
+// errInvalidIdent rejects an identifier that is not valid UTF-8: as a
+// column name or alias it would reach output that must be text.
+func errInvalidIdent(name string, pos int) error {
+	return fmt.Errorf("identifier %q at %d is not valid UTF-8", name, pos)
 }
 
 // lexString reads a single-quoted string where ” is an escaped quote.

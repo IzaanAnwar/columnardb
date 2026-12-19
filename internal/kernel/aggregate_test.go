@@ -2,6 +2,9 @@ package kernel
 
 import (
 	"math"
+	"math/big"
+	"math/rand/v2"
+	"slices"
 	"testing"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
@@ -169,4 +172,188 @@ func TestFloat2_AddMulInfinite(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTwoSum_ErrorIsExact checks twoSum against an exact sum on pairs near
+// the edge of the float range, where s-a can overflow though s does not,
+// and among subnormals: s must be a+b rounded and e exactly what rounding
+// lost.
+func TestTwoSum_ErrorIsExact(t *testing.T) {
+	t.Parallel()
+	m, u := math.MaxFloat64, math.Ldexp(1, 971)
+	rng := rand.New(rand.NewPCG(5, 13))
+	pick := func() float64 {
+		var x float64
+		switch rng.IntN(5) {
+		case 0:
+			x = m - float64(rng.IntN(8))*u
+		case 1:
+			x = float64(1+rng.IntN(16)) * u / 2
+		case 2:
+			x = math.Ldexp(1+rng.Float64(), 960+rng.IntN(64))
+		case 3:
+			x = math.Ldexp(rng.Float64(), -1074+rng.IntN(60))
+		default:
+			x = math.Ldexp(1+rng.Float64(), rng.IntN(2100)-1074)
+		}
+		if rng.IntN(2) == 0 {
+			x = -x
+		}
+		return x
+	}
+	for range 200_000 {
+		a, b := pick(), pick()
+		s, e := twoSum(a, b)
+		if math.IsInf(s, 0) {
+			continue
+		}
+		exact := new(big.Float).SetPrec(2200).SetFloat64(a)
+		exact.Add(exact, new(big.Float).SetFloat64(b))
+		want, _ := exact.Float64()
+		lost := exact.Sub(exact, new(big.Float).SetFloat64(s))
+		if s != want || math.IsNaN(e) || lost.Cmp(new(big.Float).SetFloat64(e)) != 0 {
+			t.Fatalf("twoSum(%x, %x) = %x, %x; want %x, %v", a, b, s, e, want, lost)
+		}
+	}
+}
+
+// floatSumPaths sums the values of blocks every way the engine does: the
+// four-lane kernel over them all and over a selection, one value at a
+// time, merging single-value partial sums, and block by block as a scan
+// does, a block of one repeated value through AddMul.
+func floatSumPaths(blocks [][]float64) map[string]float64 {
+	d := slices.Concat(blocks...)
+	whole, _ := SumFloatSelected(d, nil)
+	sel := bitset.New(len(d))
+	for i := range d {
+		sel.Set(i)
+	}
+	selected, _ := SumFloatSelected(d, sel)
+	var seq, merged, scan Float2
+	for _, x := range d {
+		seq.Add(x)
+		var one Float2
+		one.Add(x)
+		merged.Merge(one)
+	}
+	for _, b := range blocks {
+		if slices.Min(b) == slices.Max(b) {
+			scan.AddMul(b[0], int64(len(b)))
+			continue
+		}
+		sum, _ := SumFloatSelected(b, nil)
+		scan.Merge(sum)
+	}
+	return map[string]float64{
+		"block":      whole.Value(),
+		"selection":  selected.Value(),
+		"sequential": seq.Value(),
+		"merged":     merged.Value(),
+		"scan":       scan.Value(),
+	}
+}
+
+func TestFloat2_FiniteSumNearOverflowIsNotNaN(t *testing.T) {
+	t.Parallel()
+	m, u := math.MaxFloat64, math.Ldexp(1, 971)
+	d := []float64{-m / 2, m / 2, m, -m / 2, -1.5 * u}
+	want := 0x1.ffffffffffffcp+1022
+	for path, got := range floatSumPaths([][]float64{d}) {
+		if got != want {
+			t.Errorf("%s: sum = %x, want %x", path, got, want)
+		}
+	}
+}
+
+func TestFloat2_OverflowingConstantBlockKeepsItsError(t *testing.T) {
+	t.Parallel()
+	m := math.MaxFloat64
+	for path, got := range floatSumPaths([][]float64{{m, m, m}, {-m, -m, -m, 0}}) {
+		if got != 0 {
+			t.Errorf("%s: sum = %x, want 0", path, got)
+		}
+	}
+}
+
+// TestFloat2_SumsNearOverflowMatchExactSum checks random vectors near the
+// edge of the float range, in blocks some of which repeat one value,
+// against an exact sum. One within the range must
+// come out finite and within the error bound of compensated summation, one
+// unit in the last place plus n²u²·Σ|x| (u = 2^-53), which is far inside
+// plain summation's n·u·Σ|x|. One that rounds beyond the range must come
+// out as an infinity of its sign; one past MaxFloat64 that still rounds to
+// it may read as either, since the bound cannot tell them apart.
+func TestFloat2_SumsNearOverflowMatchExactSum(t *testing.T) {
+	t.Parallel()
+	m, u := math.MaxFloat64, math.Ldexp(1, 971)
+	rng := rand.New(rand.NewPCG(3, 11))
+	pick := func() float64 {
+		var x float64
+		switch rng.IntN(5) {
+		case 0:
+			x = m - float64(rng.IntN(4))*u
+		case 1:
+			x = m / float64(1+rng.IntN(4))
+		case 2:
+			x = float64(1+rng.IntN(8)) * u / 2
+		case 3:
+			x = math.Ldexp(rng.Float64(), 960+rng.IntN(64))
+		default:
+			x = rng.NormFloat64()
+		}
+		if rng.IntN(2) == 0 {
+			x = -x
+		}
+		return x
+	}
+	for range 20_000 {
+		blocks := make([][]float64, 1+rng.IntN(4))
+		for i := range blocks {
+			if rng.IntN(2) == 0 {
+				x := pick()
+				for range 1 + rng.IntN(6) {
+					blocks[i] = append(blocks[i], x)
+				}
+				continue
+			}
+			for range 1 + rng.IntN(8) {
+				blocks[i] = append(blocks[i], pick())
+			}
+		}
+		d := slices.Concat(blocks...)
+		exact := new(big.Float).SetPrec(4096)
+		abs := new(big.Float).SetPrec(4096)
+		for _, x := range d {
+			exact.Add(exact, new(big.Float).SetFloat64(x))
+			abs.Add(abs, new(big.Float).SetFloat64(math.Abs(x)))
+		}
+		nu := math.Ldexp(float64(len(d)), -53)
+		bound := abs.Mul(abs, new(big.Float).SetFloat64(nu*nu))
+		want, _ := exact.Float64()
+		edge := new(big.Float).SetFloat64(math.Copysign(m, want))
+		pastEdge := new(big.Float).Abs(exact).Cmp(new(big.Float).Abs(edge)) > 0
+		for path, got := range floatSumPaths(blocks) {
+			if pastEdge && !math.IsInf(want, 0) && (got == want || got == math.Inf(int(math.Copysign(1, want)))) {
+				continue
+			}
+			if math.IsInf(want, 0) {
+				if got != want {
+					t.Fatalf("%s: sum of %v = %v, want %v", path, blocks, got, want)
+				}
+				continue
+			}
+			if math.IsNaN(got) || math.IsInf(got, 0) {
+				t.Fatalf("%s: sum of %v = %v, want %v", path, blocks, got, want)
+			}
+			ulp := new(big.Float).SetFloat64(math.Ldexp(1, max(math.Ilogb(want), -1022)-52))
+			if sumError(exact, got).Cmp(ulp.Add(ulp, bound)) > 0 {
+				t.Fatalf("%s: sum of %v = %v, want %v within %v", path, blocks, got, want, ulp)
+			}
+		}
+	}
+}
+
+func sumError(exact *big.Float, got float64) *big.Float {
+	e := new(big.Float).SetPrec(4096).Sub(exact, new(big.Float).SetFloat64(got))
+	return e.Abs(e)
 }
