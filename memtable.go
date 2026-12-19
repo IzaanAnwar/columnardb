@@ -1,7 +1,6 @@
 package columnardb
 
 import (
-	"github.com/IzaanAnwar/columnardb/internal/exec"
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/vector"
@@ -94,7 +93,7 @@ func (m *memtable) reserve(n int) {
 	}
 }
 
-func (m *memtable) parts(blockRows int) ([]exec.Part, error) {
+func (m *memtable) parts(blockRows int) ([]format.Part, error) {
 	for m.rows-m.frozenRows >= blockRows {
 		seg, err := m.encode(m.frozenRows, blockRows, blockRows)
 		if err != nil {
@@ -103,9 +102,9 @@ func (m *memtable) parts(blockRows int) ([]exec.Part, error) {
 		m.frozen = append(m.frozen, seg)
 		m.frozenRows += blockRows
 	}
-	out := make([]exec.Part, 0, len(m.frozen)+1)
+	out := make([]format.Part, 0, len(m.frozen)+1)
 	for _, s := range m.frozen {
-		out = append(out, exec.Part{Seg: s})
+		out = append(out, format.Part{Seg: s})
 	}
 	if rest := m.rows - m.frozenRows; rest > 0 {
 		if m.tail == nil || m.tailRows != m.rows {
@@ -115,7 +114,7 @@ func (m *memtable) parts(blockRows int) ([]exec.Part, error) {
 			}
 			m.tail, m.tailRows = seg, m.rows
 		}
-		out = append(out, exec.Part{Seg: m.tail})
+		out = append(out, format.Part{Seg: m.tail})
 	}
 	return out, nil
 }

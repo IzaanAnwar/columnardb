@@ -2,6 +2,7 @@ package columnardb
 
 import (
 	"github.com/IzaanAnwar/columnardb/internal/exec"
+	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
@@ -11,7 +12,7 @@ import (
 // commits meanwhile.
 type snapshot struct {
 	schema *schema.Schema
-	parts  []exec.Part
+	parts  []format.Part
 	mapped []*mappedSegment
 	// segments describes parts[:len(segments)], the committed ones; the
 	// remaining parts hold buffered rows.
@@ -43,7 +44,7 @@ func (db *DB) snapshot() (*snapshot, error) {
 	for _, s := range db.segs {
 		s.mapped.acquire()
 		snap.mapped = append(snap.mapped, s.mapped)
-		snap.parts = append(snap.parts, exec.Part{Seg: s.mapped.seg, Deleted: s.deleted})
+		snap.parts = append(snap.parts, format.Part{Seg: s.mapped.seg, Deleted: s.deleted})
 		snap.segments = append(snap.segments, s.meta)
 	}
 	if db.mem != nil {

@@ -77,7 +77,7 @@ func memSource(t *testing.T, s *schema.Schema, blockRows int, rows []map[string]
 	if err != nil {
 		t.Fatal(err)
 	}
-	return Source{Schema: s, Parts: []Part{{Seg: seg}}}
+	return Source{Schema: s, Parts: []format.Part{{Seg: seg}}}
 }
 
 func TestPlanGroupBy_ChargesOnlyWorkersThatRun(t *testing.T) {
