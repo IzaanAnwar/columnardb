@@ -95,10 +95,11 @@ func (q *Query) clone() *Query {
 // IS [NOT] NULL, [NOT] LIKE with a pattern of the form 'abc', 'abc%' or
 // '%abc%', and AND, OR, NOT and parentheses; WHERE compares a column with
 // constants. Aggregates are COUNT(*), COUNT, COUNT(DISTINCT col), SUM,
-// AVG, MIN and MAX, each of a column. In a query that aggregates, SELECT
-// items, HAVING and ORDER BY may use +, -, *, / and % over group columns,
-// aggregates and constants: integer +, - and * fail on overflow, / is
-// float division, and integer % 0 fails. GROUP BY and ORDER BY take a
+// AVG, MIN and MAX, each of a column or, but for COUNT(DISTINCT), of
+// arithmetic over one column and constants. In a query that aggregates,
+// SELECT items, HAVING and ORDER BY may use +, -, *, / and % over group
+// columns, aggregates and constants. Integer +, - and * fail on overflow,
+// / is float division, and integer % 0 fails. GROUP BY and ORDER BY take a
 // SELECT item's position or alias, and GROUP BY may group by an expression
 // of other group columns, such as GROUP BY x, x - 1. As in SQL, a GROUP BY
 // without ORDER BY returns its groups in no particular order, which may

@@ -36,15 +36,24 @@ func evalArith(op plan.ArithOp, l, r *vector.Vector, name string) (*vector.Vecto
 	n := l.N
 	out := &vector.Vector{Type: t, N: n, Valid: bothValid(l.Valid, r.Valid, n)}
 	if t == schema.TypeFloat64 {
-		out.Floats = floatArith(op, asFloats(l), asFloats(r))
-	} else if out.Ints, err = intArith(op, l.Ints[:n], r.Ints[:n], out.Valid); err != nil {
-		if err == errDivByZero {
-			return nil, fmt.Errorf("%w in %s", err, name)
+		out.Floats = make([]float64, n)
+		floatArith(out.Floats, op, asFloats(l), asFloats(r))
+	} else {
+		out.Ints = make([]int64, n)
+		if err := intArith(out.Ints, op, l.Ints[:n], r.Ints[:n], out.Valid); err != nil {
+			return nil, arithError(err, name)
 		}
-		return nil, fmt.Errorf("%s %w", name, err)
 	}
 	zeroNulls(out)
 	return out, nil
+}
+
+// arithError names the expression an integer operation failed in.
+func arithError(err error, name string) error {
+	if err == errDivByZero {
+		return fmt.Errorf("%w in %s", err, name)
+	}
+	return fmt.Errorf("%s %w", name, err)
 }
 
 func evalNeg(x *vector.Vector, name string) (*vector.Vector, error) {
@@ -70,8 +79,10 @@ func evalNeg(x *vector.Vector, name string) (*vector.Vector, error) {
 	return out, nil
 }
 
-func floatArith(op plan.ArithOp, a, b []float64) []float64 {
-	out := make([]float64, len(a))
+// floatArith sets out to a op b.
+func floatArith(out []float64, op plan.ArithOp, a, b []float64) {
+	out = out[:len(a)]
+	b = b[:len(a)]
 	switch op {
 	case plan.ArithAdd:
 		for i := range out {
@@ -94,15 +105,18 @@ func floatArith(op plan.ArithOp, a, b []float64) []float64 {
 			out[i] = math.Mod(a[i], b[i])
 		}
 	}
-	return out
 }
 
-var errDivByZero = errors.New("division by zero")
+var (
+	errDivByZero = errors.New("division by zero")
+	errOverflow  = errors.New("overflows int64")
+)
 
-// intArith computes a op b. A null slot holds zero, which can still
+// intArith sets out to a op b. A null slot holds zero, which can still
 // overflow (0 - MinInt64) or divide, so errors count only where valid.
-func intArith(op plan.ArithOp, a, b []int64, valid bitset.Bits) ([]int64, error) {
-	out := make([]int64, len(a))
+func intArith(out []int64, op plan.ArithOp, a, b []int64, valid bitset.Bits) error {
+	out = out[:len(a)]
+	b = b[:len(a)]
 	var overflow int64
 	switch op {
 	case plan.ArithAdd:
@@ -129,18 +143,18 @@ func intArith(op plan.ArithOp, a, b []int64, valid bitset.Bits) ([]int64, error)
 			if b[i] != 0 {
 				out[i] = a[i] % b[i]
 			} else if valid == nil || valid.Get(i) {
-				return nil, errDivByZero
+				return errDivByZero
 			}
 		}
 	}
 	if overflow < 0 {
 		for i := range out {
 			if (valid == nil || valid.Get(i)) && intOverflows(op, a[i], b[i]) {
-				return nil, fmt.Errorf("overflows int64")
+				return errOverflow
 			}
 		}
 	}
-	return out, nil
+	return nil
 }
 
 func intOverflows(op plan.ArithOp, x, y int64) bool {
@@ -167,10 +181,15 @@ func asFloats(v *vector.Vector) []float64 {
 		return v.Floats[:v.N]
 	}
 	out := make([]float64, v.N)
-	for i, x := range v.Ints[:v.N] {
-		out[i] = float64(x)
-	}
+	intsToFloats(out, v.Ints[:v.N])
 	return out
+}
+
+func intsToFloats(dst []float64, src []int64) {
+	dst = dst[:len(src)]
+	for i, x := range src {
+		dst[i] = float64(x)
+	}
 }
 
 // bothValid returns the rows where neither a nor b is null, or nil when

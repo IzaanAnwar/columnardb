@@ -488,14 +488,13 @@ func (p *sqlParser) aggregate() (plan.Scalar, error) {
 		if err != nil {
 			return nil, err
 		}
-		col, ok := arg.(plan.ColRef)
-		switch {
-		case hasAggregate(arg):
+		if hasAggregate(arg) {
 			return nil, fmt.Errorf("sql: aggregates cannot be nested")
-		case !ok:
-			return nil, fmt.Errorf("sql: %s of an expression is not supported yet", fn)
 		}
-		a = plan.Agg{Fn: sqlAggs[fn], Column: col.Name}
+		a = plan.Agg{Fn: sqlAggs[fn], Arg: arg}
+		if col, ok := arg.(plan.ColRef); ok {
+			a = plan.Agg{Fn: sqlAggs[fn], Column: col.Name}
+		}
 	}
 	if err := p.expectSymbol(")"); err != nil {
 		return nil, err

@@ -36,12 +36,19 @@ func TestAggKey_IgnoresAlias(t *testing.T) {
 	if AggKey(Agg{Fn: AggCount, Column: "x"}) == AggKey(Agg{Fn: AggCountDistinct, Column: "x"}) {
 		t.Error("count and count distinct share a key")
 	}
+	plus := func(c any) Agg { return Agg{Fn: AggSum, Arg: Arith{ArithAdd, ColRef{"x"}, Const{c}}} }
+	if AggKey(plus(int64(1))) != AggKey(plus(int64(1))) || AggKey(plus(int64(1))) == AggKey(plus(1.0)) || AggKey(plus(int64(0))) == AggKey(Agg{Fn: AggSum, Column: "x"}) {
+		t.Error("aggregate keys of expressions must follow the expression")
+	}
 }
 
 func TestName(t *testing.T) {
 	t.Parallel()
 	aggs := []Agg{{Fn: AggSum, Column: "x", Alias: "s"}, {Fn: AggCountAll}}
 	if got := Name(Arith{ArithDiv, AggRef{0}, AggRef{1}}, aggs); got != "(sum(x) / count(*))" {
+		t.Errorf("name = %s", got)
+	}
+	if got := Name(AggRef{0}, []Agg{{Fn: AggSum, Arg: Arith{ArithAdd, ColRef{"x"}, Const{int64(1)}}}}); got != "sum((x + 1))" {
 		t.Errorf("name = %s", got)
 	}
 	if got := Name(ColRef{"Client IP"}, nil); got != "Client IP" {

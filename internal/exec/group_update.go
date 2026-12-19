@@ -16,6 +16,9 @@ func (w *groupWorker) update(sl *stateSlot, blk int, rows []int32, gids []uint32
 		w.addCounts(sl, gids, small)
 		return nil
 	}
+	if a.expr != nil {
+		return w.updateArg(sl, blk, rows, gids)
+	}
 	col := w.seg.ColumnIndex(a.col.Name)
 	if col < 0 || !w.seg.Footer.Columns[col].Chunks[blk].HasStats {
 		return nil
