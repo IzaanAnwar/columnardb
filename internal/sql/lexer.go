@@ -30,7 +30,7 @@ var sqlKeywords = map[string]bool{
 	"GROUP": true, "BY": true, "ORDER": true, "ASC": true, "DESC": true, "LIMIT": true,
 	"OFFSET": true, "AS": true, "IN": true, "BETWEEN": true, "IS": true, "NULL": true,
 	"LIKE": true, "TRUE": true, "FALSE": true, "COUNT": true, "SUM": true, "AVG": true,
-	"MIN": true, "MAX": true, "DISTINCT": true,
+	"MIN": true, "MAX": true, "DISTINCT": true, "HAVING": true,
 }
 
 func lexSQL(src string) ([]token, error) {
@@ -58,7 +58,7 @@ func lexSQL(src string) ([]token, error) {
 			}
 			toks = append(toks, token{tokIdent, name, i})
 			i += end + 2
-		case isDigit(src[i]) || (c == '-' || c == '.') && i+1 < len(src) && isDigit(src[i+1]):
+		case isDigit(src[i]) || c == '.' && i+1 < len(src) && isDigit(src[i+1]):
 			j := i + 1
 			for j < len(src) && (isDigit(src[j]) || strings.ContainsRune(".eE", rune(src[j])) || (src[j] == '-' || src[j] == '+') && strings.ContainsRune("eE", rune(src[j-1]))) {
 				j++
@@ -85,7 +85,7 @@ func lexSQL(src string) ([]token, error) {
 			}
 			i = j
 		default:
-			for _, sym := range []string{"<=", ">=", "<>", "!=", "=", "<", ">", "(", ")", ",", "*", ";"} {
+			for _, sym := range []string{"<=", ">=", "<>", "!=", "=", "<", ">", "(", ")", ",", "*", ";", "+", "-", "/", "%"} {
 				if strings.HasPrefix(src[i:], sym) {
 					toks = append(toks, token{tokSymbol, sym, i})
 					i += len(sym)

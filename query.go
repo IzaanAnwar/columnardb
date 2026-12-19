@@ -78,7 +78,7 @@ func (db *DB) Query() *Query { return &Query{db: db, spec: plan.Query{Limit: -1}
 func (q *Query) clone() *Query {
 	c := *q
 	c.spec.Columns = append([]string(nil), q.spec.Columns...)
-	c.spec.GroupBy = append([]string(nil), q.spec.GroupBy...)
+	c.spec.GroupBy = append([]plan.Scalar(nil), q.spec.GroupBy...)
 	c.spec.Aggs = append([]plan.Agg(nil), q.spec.Aggs...)
 	c.spec.Order = append([]plan.Order(nil), q.spec.Order...)
 	return &c
@@ -86,19 +86,28 @@ func (q *Query) clone() *Query {
 
 // SQL runs a single-table SELECT:
 //
-//	SELECT * | col, ... | agg(col) [AS name], ...
+//	SELECT * | expr [AS name], ...
 //	FROM anything
-//	[WHERE filter] [GROUP BY col, ...] [ORDER BY col [ASC|DESC], ...]
-//	[LIMIT n] [OFFSET m]
+//	[WHERE filter] [GROUP BY expr, ...] [HAVING condition]
+//	[ORDER BY expr [ASC|DESC], ...] [LIMIT n] [OFFSET m]
 //
 // Filters support =, !=, <>, <, <=, >, >=, [NOT] BETWEEN, [NOT] IN,
 // IS [NOT] NULL, [NOT] LIKE with a pattern of the form 'abc', 'abc%' or
-// '%abc%', and AND, OR, NOT and parentheses. Aggregates are COUNT(*),
-// COUNT, COUNT(DISTINCT col), SUM, AVG, MIN and MAX. There are no joins
-// or expressions: this is a front end for the query builder, not a
-// general SQL engine.
+// '%abc%', and AND, OR, NOT and parentheses; WHERE compares a column with
+// constants. Aggregates are COUNT(*), COUNT, COUNT(DISTINCT col), SUM,
+// AVG, MIN and MAX, each of a column. In a query that aggregates, SELECT
+// items, HAVING and ORDER BY may use +, -, *, / and % over group columns,
+// aggregates and constants: integer +, - and * fail on overflow, / is
+// float division, and integer % 0 fails. GROUP BY and ORDER BY take a
+// SELECT item's position or alias, and GROUP BY may group by an expression
+// of other group columns, such as GROUP BY x, x - 1. There are no joins:
+// this is a front end for the query builder, not a general SQL engine.
 func (db *DB) SQL(ctx context.Context, query string) (*Result, error) {
-	spec, err := sql.Parse(query)
+	s := db.Schema()
+	spec, err := sql.Parse(query, func(name string) bool {
+		_, ok := s.Lookup(name)
+		return ok
+	})
 	if err != nil {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
@@ -140,7 +149,10 @@ func (q *Query) Select(columns ...string) *Query {
 // GroupBy groups rows by columns before aggregating.
 func (q *Query) GroupBy(columns ...string) *Query {
 	c := q.clone()
-	c.spec.GroupBy = append([]string(nil), columns...)
+	c.spec.GroupBy = make([]plan.Scalar, len(columns))
+	for i, name := range columns {
+		c.spec.GroupBy[i] = plan.ColRef{Name: name}
+	}
 	return c
 }
 
