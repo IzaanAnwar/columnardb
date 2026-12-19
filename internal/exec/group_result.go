@@ -230,7 +230,7 @@ func topRows(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *
 	if err := checkSums(aggs, gp); err != nil {
 		return nil, err
 	}
-	return firstRows(n, top.keep, chainComparators(cmps)), nil
+	return firstRows(n, top.keep, chainComparators(cmps), 1), nil
 }
 
 // aggValues returns aggregate a, the agg-th, of every group of gp.

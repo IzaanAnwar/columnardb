@@ -562,7 +562,7 @@ func TestOracle_GroupByKeyWidths(t *testing.T) {
 					}
 					assertAgg(t, fmt.Sprintf("keys %v group %v", keys, k), res, r, oracleAggregate(rows, "price"), Float64)
 				}
-				for _, ord := range []order{{"n", true, 10, 0}, {"s", false, 5, 3}, {keys[0], true, 7, 0}} {
+				for _, ord := range []order{{"n", true, 10, 0}, {"s", false, 5, 3}, {keys[0], true, 7, 0}, {"n", false, 1 << 30, 0}} {
 					q := db.Query().GroupBy(keys...).Aggregate(CountAll().As("n"), Sum("small").As("s"))
 					o := Asc(ord.col)
 					if ord.desc {

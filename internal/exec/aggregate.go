@@ -40,7 +40,7 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 	if err != nil {
 		return nil, err
 	}
-	if res, err = orderResult(q, res); err != nil {
+	if res, err = orderResult(q, res, sc.parallelism); err != nil {
 		return nil, err
 	}
 	return pickColumns(res, q.Output), nil
@@ -129,7 +129,7 @@ func aggResult(keys []schema.Column, aggs []boundAgg) *Table {
 // Without OrderBy the groups keep the order they were built in, which
 // depends on how the rows were split among workers: no order is promised,
 // so none is paid for.
-func orderResult(q *plan.Query, res *Table) (*Table, error) {
+func orderResult(q *plan.Query, res *Table, parallelism int) (*Table, error) {
 	idx, err := q.OrderColumns()
 	if err != nil {
 		return nil, err
@@ -152,9 +152,11 @@ func orderResult(q *plan.Query, res *Table) (*Table, error) {
 	// Group keys are unique, so they settle ties in one order whichever
 	// worker met a group first.
 	for i := range q.GroupBy {
-		cols = append(cols, columnOrder{vec: res.Vecs[i]})
+		if !slices.Contains(idx, i) {
+			cols = append(cols, columnOrder{vec: res.Vecs[i]})
+		}
 	}
-	perm := firstRows(res.Len(), keep, rowComparator(cols))[from:]
+	perm := firstRows(res.Len(), keep, rowComparator(cols), parallelism)[from:]
 	out := &Table{Columns: res.Columns, Vecs: make([]*vector.Vector, len(res.Vecs))}
 	for i, v := range res.Vecs {
 		out.Vecs[i] = v.Permute(perm)
