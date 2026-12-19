@@ -432,6 +432,34 @@ func TestCreate_UnderAnExecuteOnlyParent(t *testing.T) {
 	}
 }
 
+// Inside the datastore a directory that cannot be opened for its sync is
+// a failure: counting it as unsupported let a commit retire the log before
+// the segment's directory entry was ordered ahead of the manifest.
+func TestCommit_UnreadableSegmentsDirectoryFailsTheFlush(t *testing.T) {
+	t.Parallel()
+	skipWithoutPermissions(t)
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	logPath := wal.Path(filepath.Join(dir, walDir), db.log.Seq())
+	segs := filepath.Join(dir, segmentsDir)
+	chmod(t, segs, 0o311)
+	err = db.Flush()
+	chmod(t, segs, 0o755)
+	if err == nil {
+		t.Fatal("flush succeeded although the segments directory could not be synced")
+	}
+	if !allExist(logPath) {
+		t.Fatal("the failed flush removed the log holding its rows")
+	}
+}
+
 func TestInsertBatch_RejectsBatchFromAnotherLayout(t *testing.T) {
 	t.Parallel()
 	ab := &Schema{Columns: []Column{{Name: "a", Type: Int64}, {Name: "b", Type: Int64}}}
