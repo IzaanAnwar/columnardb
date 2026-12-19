@@ -28,8 +28,10 @@ usage:
 
 import creates the datastore when it does not exist, inferring column types
 from the whole input, so a value late in a file cannot break the guess.
-Use "-" as the file to read standard input. create and import make any
-missing directories above <dir>.
+Use "-" as the file to read standard input; it streams into a datastore
+that exists, and is spooled to a temporary file only when a new one needs
+its types inferred. create and import make any missing directories above
+<dir>.
 `
 
 // A command declares its flags on fs and returns the function that runs
