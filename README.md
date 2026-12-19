@@ -315,9 +315,10 @@ after its deadline; such a commit falls after the reader's window, so the
 table does not count it. The harness no longer starts one.
 
 The syncs of columnardb's 1-row commits, timed in a repeat of the
-unthrottled 1-row run by a writer built with
-`bench/patches/synctimes.patch`. The patch logs the start, duration and
-error of every sync; the engine code in the tree is unchanged.
+unthrottled 1-row run by a writer built with `-tags synctimes`, which
+logs the start, duration, error and kind (full flush or barrier) of every
+sync; the engine code is unchanged. The table below predates one full flush
+per commit and labels every sync as a full one.
 
 | step | syncs | syncs per commit, window ratio | median (ms) | mean (ms) | max (ms) | errors returned |
 |---|---|---|---|---|---|---|
@@ -337,9 +338,8 @@ mean latency times its window ratio, summed.
 ### Load cost
 
 `bench/loadcost.sh` times loads of the same CSV in 6 interleaved rounds:
-columnardb as built, columnardb built with `bench/patches/nosync.patch`
-(no segment, manifest or directory syncs; it also skips opening and
-closing the directory to sync it), and DuckDB at both fsync
+columnardb as built, columnardb built with `-tags nosync` (every sync
+returns at once), and DuckDB at both fsync
 modes. DuckDB is timed inside the harness process, as in the main run.
 
 | load | best (s) | median (s) | CPU median (s) |

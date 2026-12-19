@@ -472,7 +472,7 @@ class SQLite:
         return insert_rate(n, secs, f"WAL, synchronous = {synchronous}, fullfsync = {fullfsync}")
 
 
-COLUMNARDB_LOAD_DURABILITY = "segments, manifest and directory synced with F_FULLFSYNC (Go File.Sync)"
+COLUMNARDB_LOAD_DURABILITY = "segments and directories ordered with F_BARRIERFSYNC, one F_FULLFSYNC per commit"
 
 
 def inserts_columnardb(args, n, level):
@@ -550,7 +550,7 @@ CONCURRENT_SECS = 4
 # commit the same rows in the reader's window.
 CONCURRENT_RATE = 20
 CONCURRENT_DURABILITY = {
-    "columnardb": "InsertBatch then Flush: a segment synced with F_FULLFSYNC, the only commit other processes see",
+    "columnardb": "InsertBatch then Flush: a segment ordered with F_BARRIERFSYNC and one F_FULLFSYNC, the only commit other processes see",
     "duckdb": "fsync_mode = FULL (F_FULLFSYNC)",
     "chdb": "fsync_after_insert = 1, fsync_part_directory = 1 (no F_FULLFSYNC setting)",
     "sqlite": "WAL, synchronous = FULL, fullfsync = ON (F_FULLFSYNC)",
@@ -704,11 +704,19 @@ def concurrent(args, work, cdb_dir, rate):
     return out
 
 
-def sync_site(store, path):
-    if path.startswith("wal log"):
+def sync_site(store, path, kind):
+    return f"{site_name(store, path)} ({kind})"
+
+
+def site_name(store, path):
+    if path.endswith(".wal"):
         return "WAL file"
-    if path.endswith(".seg"):
+    if path.endswith((".seg", ".seg.tmp")):
         return "segment file"
+    if os.path.basename(path) == "..":
+        return "parent directory (create)"
+    if os.path.basename(path).startswith(".manifest.json.tmp"):
+        return "manifest file"
     sites = {
         os.path.join(store, "segments"): "segments directory",
         os.path.join(store, "wal"): "WAL directory",
@@ -725,9 +733,9 @@ def sync_summary(log, store, window, commits):
     a commit's syncs can start before the window it completes in."""
     by_site = {}
     for line in open(log):
-        start_ns, path, ns, err = line.rstrip("\n").split("\t")
+        start_ns, path, ns, err, kind = line.rstrip("\n").split("\t")
         if window[0] <= int(start_ns) / 1e9 <= window[1]:
-            by_site.setdefault(sync_site(store, path), []).append((int(ns) / 1e6, err))
+            by_site.setdefault(sync_site(store, path, kind), []).append((int(ns) / 1e6, err))
     out = {}
     for site, syncs in by_site.items():
         ms = [m for m, _ in syncs]
@@ -739,7 +747,7 @@ def sync_summary(log, store, window, commits):
 
 def commit_syncs(args, work, cdb_dir):
     """Repeats columnardb's unthrottled 1-row concurrent run with a writer
-    built from bench/patches/synctimes.patch, which logs every sync it
+    built with -tags synctimes, which logs every sync it
     issues, and times each sync of a commit by the step it belongs to."""
     log = os.path.join(work, "synctimes.log")
     remove(log)
@@ -773,7 +781,7 @@ def main():
     p.add_argument("--out", required=True)
     p.add_argument("--fsyncprobe", help="the bench/fsyncprobe binary; measured when given")
     p.add_argument("--revision", default="unknown", help="the columnardb revision that was built")
-    p.add_argument("--cdbbench-synctimes", help="cdbbench built with bench/patches/synctimes.patch; times each commit's syncs when given")
+    p.add_argument("--cdbbench-synctimes", help="cdbbench built with -tags synctimes; times each commit's syncs when given")
     args = p.parse_args()
     os.makedirs(args.work, exist_ok=True)
     engines = args.engines.split(",")

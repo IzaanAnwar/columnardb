@@ -25,6 +25,11 @@ jobs:
       - name: Vet
         run: go vet ./...
 
+      - name: Vet the benchmark's measuring builds
+        run: |
+          go vet -tags nosync ./...
+          go vet -tags synctimes ./...
+
       - name: Format
         if: runner.os != 'Windows'
         run: test -z "$(gofmt -l .)"
