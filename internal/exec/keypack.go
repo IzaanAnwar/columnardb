@@ -42,12 +42,9 @@ func newStep(n uint64) step {
 
 func (s step) div(x uint64) uint64 { return x >> s.shift * s.inv }
 
-// add appends a column and reports whether the layout still fits maxBits.
-func (l *keyLayout) add(width uint, base int64, maxBits uint) bool {
-	return l.addStepped(width, base, 1, maxBits)
-}
-
-func (l *keyLayout) addStepped(width uint, base int64, n uint64, maxBits uint) bool {
+// add appends a column, whose values step by n, and reports whether the
+// layout still fits maxBits.
+func (l *keyLayout) add(width uint, base int64, n uint64, maxBits uint) bool {
 	l.shifts = append(l.shifts, l.totalBits)
 	l.widths = append(l.widths, width)
 	l.bases = append(l.bases, base)
@@ -82,7 +79,7 @@ func newKeyPacker(seg *format.Segment, keys []keyColumn, maxBits uint) *keyPacke
 		} else {
 			width, base, ok = packedWidth(seg, seg.ColumnIndex(k.col.Name), k.col.Type)
 		}
-		if !ok || !l.addStepped(width, base, n, maxBits) {
+		if !ok || !l.add(width, base, n, maxBits) {
 			return nil
 		}
 	}
@@ -147,7 +144,7 @@ func newGlobalLayout(segs []*format.Segment, keys []groupKey, maxBits uint) *key
 		} else {
 			width, base, ok = globalWidth(segs, k.Column)
 		}
-		if !ok || !l.addStepped(width, base, n, maxBits) {
+		if !ok || !l.add(width, base, n, maxBits) {
 			return nil
 		}
 	}
