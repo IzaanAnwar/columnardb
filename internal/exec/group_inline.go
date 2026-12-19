@@ -85,7 +85,10 @@ func (t *inlineTable[K]) find(words [][]uint64, masks, hashes []uint64, gids []u
 			gids[i] = id - 1
 			continue
 		}
-		if 2*(t.n+1) > len(t.slots) {
+		// A slot of 32 to 48 bytes makes a table that grows at half full
+		// cost more in memory and rehashing than the longer probes of
+		// one that grows at three quarters.
+		if 4*(t.n+1) > 3*len(t.slots) {
 			t.grow()
 			j = t.free(h)
 		}
