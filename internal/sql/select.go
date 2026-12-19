@@ -116,9 +116,23 @@ func (p *sqlParser) aggregate() (plan.Agg, error) {
 		return plan.Agg{}, err
 	}
 	var a plan.Agg
-	if fn == "COUNT" && p.acceptSymbol("*") {
+	switch {
+	case fn == "COUNT" && p.acceptSymbol("*"):
 		a = plan.Agg{Fn: plan.AggCountAll}
-	} else {
+	case p.isKeyword("DISTINCT"):
+		if fn != "COUNT" {
+			return plan.Agg{}, p.errorf("DISTINCT is supported only in COUNT")
+		}
+		p.i++
+		if t := p.peek(); t.kind == tokSymbol && t.text == "*" {
+			return plan.Agg{}, p.errorf("COUNT(DISTINCT *) is not supported; name a column")
+		}
+		col, err := p.ident()
+		if err != nil {
+			return plan.Agg{}, err
+		}
+		a = plan.Agg{Fn: plan.AggCountDistinct, Column: col}
+	default:
 		col, err := p.ident()
 		if err != nil {
 			return plan.Agg{}, err

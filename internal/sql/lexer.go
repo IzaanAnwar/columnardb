@@ -30,7 +30,7 @@ var sqlKeywords = map[string]bool{
 	"GROUP": true, "BY": true, "ORDER": true, "ASC": true, "DESC": true, "LIMIT": true,
 	"OFFSET": true, "AS": true, "IN": true, "BETWEEN": true, "IS": true, "NULL": true,
 	"LIKE": true, "TRUE": true, "FALSE": true, "COUNT": true, "SUM": true, "AVG": true,
-	"MIN": true, "MAX": true,
+	"MIN": true, "MAX": true, "DISTINCT": true,
 }
 
 func lexSQL(src string) ([]token, error) {

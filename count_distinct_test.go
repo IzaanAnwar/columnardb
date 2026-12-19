@@ -294,7 +294,15 @@ func TestCountDistinct_OrderByWithLimitAndOffset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, res := range []*Result{builder} {
+	viaSQL, err := db.SQL(ctx, "SELECT u, COUNT(DISTINCT x) AS n FROM t GROUP BY u ORDER BY n DESC LIMIT 7 OFFSET 5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	writtenOut, err := db.SQL(ctx, "SELECT u, count(distinct x) FROM t GROUP BY u ORDER BY count(DISTINCT x) DESC LIMIT 7 OFFSET 5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, res := range []*Result{builder, viaSQL, writtenOut} {
 		if res.Len() != 7 {
 			t.Fatalf("%d rows, want 7", res.Len())
 		}
@@ -304,6 +312,9 @@ func TestCountDistinct_OrderByWithLimitAndOffset(t *testing.T) {
 				t.Fatalf("row %d: %s, want %s %d", r, got, g.key, g.n)
 			}
 		}
+	}
+	if name := writtenOut.Columns[1].Name; name != "count(distinct x)" {
+		t.Fatalf("column name %q", name)
 	}
 }
 
@@ -336,5 +347,21 @@ func TestCountDistinct_UnknownColumn(t *testing.T) {
 	db, _ := loadDistinctDB(t, 1)
 	if _, err := db.Query().Aggregate(CountDistinct("nope")).Run(context.Background()); err == nil || !strings.Contains(err.Error(), "count(distinct nope)") {
 		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestSQL_CountDistinctErrors(t *testing.T) {
+	t.Parallel()
+	db, _ := loadOracleDB(t, rand.New(rand.NewPCG(1, 2)), 10)
+	for q, want := range map[string]string{
+		"SELECT COUNT(DISTINCT *) FROM t":                  "COUNT(DISTINCT *) is not supported",
+		"SELECT SUM(DISTINCT price) FROM t":                "DISTINCT is supported only in COUNT",
+		"SELECT COUNT(DISTINCT) FROM t":                    "expected a column name",
+		"SELECT city FROM t ORDER BY COUNT(DISTINCT city)": "not in the SELECT list",
+	} {
+		_, err := db.SQL(context.Background(), q)
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%q: err = %v, want %q", q, err, want)
+		}
 	}
 }

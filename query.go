@@ -94,8 +94,9 @@ func (q *Query) clone() *Query {
 // Filters support =, !=, <>, <, <=, >, >=, [NOT] BETWEEN, [NOT] IN,
 // IS [NOT] NULL, [NOT] LIKE with a pattern of the form 'abc', 'abc%' or
 // '%abc%', and AND, OR, NOT and parentheses. Aggregates are COUNT(*),
-// COUNT, SUM, AVG, MIN and MAX. There are no joins or expressions: this is
-// a front end for the query builder, not a general SQL engine.
+// COUNT, COUNT(DISTINCT col), SUM, AVG, MIN and MAX. There are no joins
+// or expressions: this is a front end for the query builder, not a
+// general SQL engine.
 func (db *DB) SQL(ctx context.Context, query string) (*Result, error) {
 	spec, err := sql.Parse(query)
 	if err != nil {
