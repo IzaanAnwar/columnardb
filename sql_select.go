@@ -47,10 +47,13 @@ func (it selectItem) source(aggs []Agg) any {
 	return aggs[it.agg].unaliased()
 }
 
-// sqlOrder is one ORDER BY target, by name.
+// sqlOrder is one ORDER BY target: a name, or with isAgg an aggregate
+// written out, which binds by what it computes rather than by name.
 type sqlOrder struct {
-	name string
-	desc bool
+	name  string
+	agg   Agg
+	isAgg bool
+	desc  bool
 }
 
 // orderColumn resolves an ORDER BY name to a result position: first
@@ -58,6 +61,14 @@ type sqlOrder struct {
 // of that name compute different values, then among the group columns.
 // cols holds each item's result position.
 func orderColumn(o sqlOrder, items []selectItem, cols []int, aggs []Agg, groupBy []string) (int, error) {
+	if o.isAgg {
+		for j, it := range items {
+			if it.agg >= 0 && it.source(aggs) == o.agg {
+				return cols[j], nil
+			}
+		}
+		return -1, errAggNotSelected(o)
+	}
 	found := -1
 	for j, it := range items {
 		switch {
@@ -75,6 +86,10 @@ func orderColumn(o sqlOrder, items []selectItem, cols []int, aggs []Agg, groupBy
 		return i, nil
 	}
 	return -1, fmt.Errorf("%w: order by %q is not a group column or aggregate", ErrUnknownColumn, o.name)
+}
+
+func errAggNotSelected(o sqlOrder) error {
+	return fmt.Errorf("order by %s: the aggregate is not in the SELECT list", o.name)
 }
 
 var sqlAggs = map[string]func(string) Agg{"SUM": Sum, "AVG": Avg, "MIN": Min, "MAX": Max, "COUNT": Count}
@@ -144,6 +159,9 @@ func (p *sqlParser) selectStatement(q *Query) (*Query, sqlProjection, error) {
 		for i, o := range orders {
 			by[i] = Order{Column: o.name, IsDesc: o.desc}
 			if proj.cols == nil {
+				if o.isAgg {
+					return nil, proj, errAggNotSelected(o)
+				}
 				continue
 			}
 			c, err := orderColumn(o, items, proj.cols, aggs, groupBy)
@@ -240,11 +258,10 @@ func (p *sqlParser) tail(q *Query) (*Query, []sqlOrder, error) {
 			return nil, nil, err
 		}
 		for {
-			col, err := p.orderTarget()
+			o, err := p.orderTarget()
 			if err != nil {
 				return nil, nil, err
 			}
-			o := sqlOrder{name: col}
 			if p.acceptKeyword("DESC") {
 				o.desc = true
 			} else {
@@ -275,12 +292,14 @@ func (p *sqlParser) tail(q *Query) (*Query, []sqlOrder, error) {
 
 // orderTarget accepts a column, an alias, or an aggregate written out in
 // full, such as ORDER BY count(*) DESC.
-func (p *sqlParser) orderTarget() (string, error) {
+func (p *sqlParser) orderTarget() (sqlOrder, error) {
 	if p.isKeyword("COUNT", "SUM", "AVG", "MIN", "MAX") {
 		a, err := p.aggregate()
-		return a.Name(), err
+		a = a.unaliased()
+		return sqlOrder{name: a.Name(), agg: a, isAgg: true}, err
 	}
-	return p.ident()
+	name, err := p.ident()
+	return sqlOrder{name: name}, err
 }
 
 func (p *sqlParser) count() (int, error) {
