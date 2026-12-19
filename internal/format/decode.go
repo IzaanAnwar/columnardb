@@ -1,6 +1,7 @@
 package format
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
@@ -11,6 +12,9 @@ import (
 // AppendBlock appends the rows of block blk selected by sel (nil selects
 // every row) from column col to dst.
 func (s *Segment) AppendBlock(dst *vector.Vector, col, blk int, sel bitset.Bits) error {
+	if c := &s.Footer.Columns[col]; c.Type != dst.Type {
+		return fmt.Errorf("%w: column %q holds %s, not %s", ErrCorrupt, c.Name, c.Type, dst.Type)
+	}
 	cv, err := s.Chunk(col, blk)
 	if err != nil {
 		return err

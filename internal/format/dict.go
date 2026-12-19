@@ -123,10 +123,6 @@ func (s *Segment) Dict(col int) (*Dict, error) {
 			return
 		}
 		d := &Dict{offs: View[uint32](offs), data: data}
-		if c.DictLen > 0 && len(d.offs) != int(c.DictLen)+1 {
-			s.dictErrs[col] = fmt.Errorf("%w: column %q dictionary has %d offsets, want %d", ErrCorrupt, c.Name, len(d.offs), c.DictLen+1)
-			return
-		}
 		if err := validateOffsets(d.offs, len(data)); err != nil {
 			s.dictErrs[col] = fmt.Errorf("column %q dictionary: %w", c.Name, err)
 			return
@@ -142,13 +138,23 @@ func (s *Segment) Dict(col int) (*Dict, error) {
 	return s.dicts[col], nil
 }
 
+// validateOffsets requires string offsets to run from zero to exactly the
+// end of the data without going back, as the writer lays them out. Open has
+// sized the offsets to the entries, and no entries means no offsets.
 func validateOffsets(offs []uint32, dataLen int) error {
-	prev := uint32(0)
-	for _, o := range offs {
-		if o < prev || int(o) > dataLen {
-			return fmt.Errorf("%w: string offsets out of order or out of range", ErrCorrupt)
+	if len(offs) == 0 {
+		if dataLen != 0 {
+			return fmt.Errorf("%w: %d bytes of strings without offsets", ErrCorrupt, dataLen)
 		}
-		prev = o
+		return nil
+	}
+	if offs[0] != 0 || uint64(offs[len(offs)-1]) != uint64(dataLen) {
+		return fmt.Errorf("%w: string offsets run from %d to %d over %d bytes", ErrCorrupt, offs[0], offs[len(offs)-1], dataLen)
+	}
+	for i := 1; i < len(offs); i++ {
+		if offs[i] < offs[i-1] {
+			return fmt.Errorf("%w: string offsets out of order", ErrCorrupt)
+		}
 	}
 	return nil
 }

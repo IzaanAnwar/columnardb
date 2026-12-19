@@ -3,6 +3,7 @@ package format
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
@@ -161,17 +162,26 @@ func (d *dec) count(minBytesEach int) int {
 	return int(n)
 }
 
+// The fewest bytes a column or chunk record takes in the footer: counts are
+// bounded by them, so a footer cannot ask for more records than it holds.
+// A sort key names a column, so each one also stands for a column record.
+const (
+	minColumnBytes  = 38
+	minChunkBytes   = 40
+	minSortKeyBytes = 1 + minColumnBytes
+)
+
 func decodeFooter(b []byte) (*Footer, error) {
 	d := &dec{b: b}
 	f := &Footer{}
 	f.Version = uint32(d.uv())
 	f.Rows = d.uv()
 	f.BlockRows = uint32(d.uv())
-	ns := d.count(1)
+	ns := d.count(minSortKeyBytes)
 	for i := 0; i < ns; i++ {
 		f.SortedBy = append(f.SortedBy, d.str())
 	}
-	nc := d.count(4)
+	nc := d.count(minColumnBytes)
 	f.Columns = make([]Column, nc)
 	for i := 0; i < nc && d.err == nil; i++ {
 		c := &f.Columns[i]
@@ -188,7 +198,7 @@ func decodeFooter(b []byte) (*Footer, error) {
 		c.DictLen = uint32(d.uv())
 		c.DictOffs = d.region()
 		c.DictData = d.region()
-		nk := d.count(20)
+		nk := d.count(minChunkBytes)
 		c.Chunks = make([]Chunk, nk)
 		for j := 0; j < nk && d.err == nil; j++ {
 			k := &c.Chunks[j]
@@ -211,8 +221,11 @@ func decodeFooter(b []byte) (*Footer, error) {
 	if f.Version != FormatVersion {
 		return nil, fmt.Errorf("unsupported segment format version %d", f.Version)
 	}
-	if f.BlockRows == 0 || f.BlockRows%64 != 0 {
-		return nil, fmt.Errorf("%w: block size %d is not a positive multiple of 64", ErrCorrupt, f.BlockRows)
+	if f.BlockRows == 0 || f.BlockRows%64 != 0 || f.BlockRows > MaxBlockRows {
+		return nil, fmt.Errorf("%w: block size %d is not a multiple of 64 from 64 to %d", ErrCorrupt, f.BlockRows, MaxBlockRows)
+	}
+	if f.Rows > math.MaxInt || (f.Rows > 0 && len(f.Columns) == 0) {
+		return nil, fmt.Errorf("%w: %d rows in %d columns", ErrCorrupt, f.Rows, len(f.Columns))
 	}
 	nb := f.NumBlocks()
 	for i := range f.Columns {

@@ -236,22 +236,22 @@ func TestCheckChunkShape_DecimalBaseMustMatchStats(t *testing.T) {
 	t.Parallel()
 	k := Chunk{Enc: EncDecimal, Width: 1, Exp: 2, Base: 125, Rows: 2, Data: Region{Len: 2},
 		HasStats: true, Min: math.Float64bits(1.25), Max: math.Float64bits(1.26)}
-	if err := checkChunkShape(schema.TypeFloat64, &k); err != nil {
+	if err := checkChunkShape(&Column{Type: schema.TypeFloat64}, &k); err != nil {
 		t.Fatalf("intact chunk rejected: %v", err)
 	}
 	k.Base = 126
-	if err := checkChunkShape(schema.TypeFloat64, &k); err == nil {
+	if err := checkChunkShape(&Column{Type: schema.TypeFloat64}, &k); err == nil {
 		t.Fatal("a base that shifts every value by one step was accepted")
 	}
 	// Near 2^53 two adjacent integers decode to the same float, so only the
 	// writer's own choice of base may pass.
 	big := Chunk{Enc: EncDecimal, Width: 1, Exp: 1, Base: 9007199254739992, Rows: 2, Data: Region{Len: 2},
 		HasStats: true, Min: math.Float64bits(900719925473999.2), Max: math.Float64bits(900719925473999.4)}
-	if err := checkChunkShape(schema.TypeFloat64, &big); err != nil {
+	if err := checkChunkShape(&Column{Type: schema.TypeFloat64}, &big); err != nil {
 		t.Fatalf("intact chunk near 2^53 rejected: %v", err)
 	}
 	big.Base++
-	if err := checkChunkShape(schema.TypeFloat64, &big); err == nil {
+	if err := checkChunkShape(&Column{Type: schema.TypeFloat64}, &big); err == nil {
 		t.Fatal("a base one above the writer's, decoding to the same minimum, was accepted")
 	}
 }
@@ -286,7 +286,7 @@ func TestCheckChunkShape_Decimal(t *testing.T) {
 			t.Parallel()
 			k := good
 			tt.edit(&k)
-			if err := checkChunkShape(tt.typ, &k); (err != nil) != tt.wantErr {
+			if err := checkChunkShape(&Column{Type: tt.typ}, &k); (err != nil) != tt.wantErr {
 				t.Fatalf("got error %v, want error %v", err, tt.wantErr)
 			}
 		})

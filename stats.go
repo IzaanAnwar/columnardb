@@ -134,10 +134,8 @@ func (db *DB) Verify(ctx context.Context) error {
 		if err := p.seg.Verify(); err != nil {
 			return fmt.Errorf("columnardb: segment %d of the snapshot: %w", i, err)
 		}
-		for _, c := range snap.schema.Columns {
-			if idx := p.seg.ColumnIndex(c.Name); idx >= 0 && p.seg.Footer.Columns[idx].Type != c.Type {
-				return fmt.Errorf("columnardb: segment %d stores %q as %s, schema says %s: %w", i, c.Name, p.seg.Footer.Columns[idx].Type, c.Type, ErrCorrupt)
-			}
+		if err := checkSegmentTypes(p.seg, snap.schema); err != nil {
+			return fmt.Errorf("columnardb: segment %d of the snapshot: %w", i, err)
 		}
 	}
 	return nil
