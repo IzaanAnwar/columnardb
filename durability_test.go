@@ -101,6 +101,27 @@ func TestCommit_SyncOrder(t *testing.T) {
 	}
 }
 
+// A directory Create makes survives a power loss only once its parent is
+// synced; until then, so does nothing inserted into it.
+func TestCreate_SyncsTheParentOfEachDirectoryItMakes(t *testing.T) {
+	base := t.TempDir()
+	got := recordSyncs(t, base, func() error {
+		db, err := Create(filepath.Join(base, "a", "db"), tinySchema)
+		if err != nil {
+			return err
+		}
+		return db.Close()
+	})
+	for _, want := range []string{"full .", "full a", "full a/db"} {
+		if !slices.Contains(got, want) {
+			t.Errorf("Create issued %q, want it to include %q", got, want)
+		}
+	}
+	if i, j := slices.Index(got, "full a"), slices.Index(got, "barrier a/db/wal"); i < 0 || j >= 0 && j < i {
+		t.Errorf("Create issued %q, want the datastore's parent synced before the log is created", got)
+	}
+}
+
 // Every commit needs one full sync, when the manifest's rename is made
 // durable; the syncs before it only order writes.
 func TestCommit_OneFullSyncPerCommit(t *testing.T) {

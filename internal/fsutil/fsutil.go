@@ -29,6 +29,31 @@ var (
 // nothing safe to remove on the strength of those entries.
 func SyncDir(dir string) (synced bool, err error) { return syncDir(dir, Full) }
 
+// MkdirAll is os.MkdirAll that syncs the parent of each directory it
+// creates, so the new directories survive a crash.
+func MkdirAll(dir string, perm os.FileMode) error {
+	if info, err := os.Stat(dir); err == nil {
+		if !info.IsDir() {
+			return fmt.Errorf("mkdir %s: not a directory", dir)
+		}
+		return nil
+	}
+	parent := filepath.Dir(dir)
+	if parent != dir {
+		if err := MkdirAll(parent, perm); err != nil {
+			return err
+		}
+	}
+	if err := os.Mkdir(dir, perm); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return nil
+		}
+		return err
+	}
+	_, err := SyncDir(parent)
+	return err
+}
+
 // OrderDir puts a barrier after the entries created, renamed or removed in
 // a directory: they reach the disk before any later write, and are durable
 // once a later SyncDir or Full on the same device returns.

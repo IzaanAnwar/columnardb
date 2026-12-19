@@ -92,7 +92,7 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
 	for _, d := range []string{dir, filepath.Join(dir, segmentsDir), filepath.Join(dir, walDir)} {
-		if err := os.MkdirAll(d, 0o755); err != nil {
+		if err := fsutil.MkdirAll(d, 0o755); err != nil {
 			return nil, fmt.Errorf("columnardb: create %s: %w", d, err)
 		}
 	}
