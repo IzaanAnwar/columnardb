@@ -263,6 +263,24 @@ func TestImport_IntoExistingAndFromStdin(t *testing.T) {
 	}
 }
 
+// Importing standard input into a datastore that exists needs no type
+// inference, so the input streams straight into the load: nothing is
+// written to the temporary directory, which here does not exist.
+func TestImport_StdinIntoExistingStreams(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "db")
+	mustRun(t, "import", dir, writeFile(t, filepath.Dir(dir), "a.csv", "id,v\n1,1.5\n"))
+	missing := filepath.Join(t.TempDir(), "missing")
+	for _, env := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(env, missing)
+	}
+	if _, err := runCLI(t, "id,v\n2,2.5\n3,\n", "import", dir, "-", "-format", "csv"); err != nil {
+		t.Fatal(err)
+	}
+	if got, want := mustRun(t, "query", dir, "SELECT id, v FROM t", "-o", "csv"), "id,v\n1,1.5\n2,2.5\n3,\n"; got != want {
+		t.Fatalf("got\n%s\nwant\n%s", got, want)
+	}
+}
+
 // newStore imports a small fixed table and returns its directory.
 func newStore(t *testing.T) string {
 	t.Helper()
