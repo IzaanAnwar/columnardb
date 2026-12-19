@@ -26,7 +26,7 @@ func (db *DB) flushLocked() error {
 	if err := db.flushRows(); err != nil {
 		return err
 	}
-	db.flushAt = 0
+	db.flushAt, db.flushErr = 0, nil
 	return nil
 }
 

@@ -24,6 +24,8 @@ const (
 	segmentsDir = manifest.SegmentsDir
 	walDir      = "wal"
 	lockFile    = "LOCK"
+
+	maxBufferedSegments = 4
 )
 
 // DB is an open datastore. It is safe for concurrent use.
@@ -48,8 +50,10 @@ type DB struct {
 	// only a reopen, which reads what did, can continue from there.
 	broken error
 	// flushAt is the buffered row count at which a failed automatic flush
-	// is retried.
-	flushAt int
+	// is retried, and flushErr why it failed. Until a flush succeeds,
+	// inserts stop at maxBufferedSegments segments' rows.
+	flushAt  int
+	flushErr error
 
 	// nextSegID hands out segment ids to flushes and compactions, which
 	// may run at the same time.

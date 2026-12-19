@@ -241,6 +241,40 @@ func TestInsert_FailedAutoFlushDoesNotInviteDuplicates(t *testing.T) {
 	}
 }
 
+// While automatic flushes keep failing, inserts stop once the buffer
+// holds four segments' rows, rather than growing it without bound.
+func TestInsert_PersistentFlushFailureStopsInserts(t *testing.T) {
+	t.Parallel()
+	skipWithoutPermissions(t)
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithSegmentRows(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	segs := filepath.Join(dir, segmentsDir)
+	chmod(t, segs, 0o500)
+	for i := 0; i < 4; i++ {
+		if err := db.InsertRow(int64(i), "accepted"); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	err = db.InsertRow(int64(4), "refused")
+	chmod(t, segs, 0o755)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("insert past four segments' rows: %v, want the flush's error", err)
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(4), "after the flush"); err != nil {
+		t.Fatalf("insert after a successful flush: %v", err)
+	}
+	if n := countRows(t, db); n != 5 {
+		t.Fatalf("rows = %d, want 5", n)
+	}
+}
+
 func TestInsertBatch_RejectsBatchFromAnotherLayout(t *testing.T) {
 	t.Parallel()
 	ab := &Schema{Columns: []Column{{Name: "a", Type: Int64}, {Name: "b", Type: Int64}}}

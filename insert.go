@@ -32,7 +32,9 @@ func (db *DB) InsertRow(values ...any) error {
 }
 
 // InsertBatch appends every row of b atomically: all of them or none. The
-// batch can be reset and reused afterwards.
+// batch can be reset and reused afterwards. While automatic flushes fail,
+// it refuses rows once four segments' worth are buffered, until a flush
+// succeeds.
 func (db *DB) InsertBatch(b *Batch) error {
 	if err := b.validate(); err != nil {
 		return fmt.Errorf("columnardb: %w", err)
@@ -51,6 +53,9 @@ func (db *DB) InsertBatch(b *Batch) error {
 	if !sameColumns(b.schema, db.man.Schema) {
 		return errors.New("columnardb: batch was built for another datastore's columns")
 	}
+	if db.flushErr != nil && db.mem.rows >= maxBufferedSegments*db.opts.segmentRows {
+		return fmt.Errorf("columnardb: %d rows await a flush that failed: %w", db.mem.rows, db.flushErr)
+	}
 	if db.opts.durability != DurabilityFlush {
 		payload := wal.AppendBatch(nil, b.vecs)
 		if err := db.log.Append(payload, db.opts.durability == DurabilitySync); err != nil {
@@ -61,9 +66,11 @@ func (db *DB) InsertBatch(b *Batch) error {
 	if db.mem.rows >= max(db.opts.segmentRows, db.flushAt) {
 		// The rows are inserted whatever happens here: an error would invite
 		// a retry that inserts them twice. Flush and Close retry a failed
-		// flush and report it; inserts retry after another segment's rows.
+		// flush and report it; inserts retry after another segment's rows,
+		// and stop once the buffer holds too many.
 		if err := db.flushLocked(); err != nil {
 			db.flushAt = db.mem.rows + db.opts.segmentRows
+			db.flushErr = err
 		}
 	}
 	return nil
