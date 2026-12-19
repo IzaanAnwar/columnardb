@@ -354,3 +354,50 @@ func TestCompact_CloseDuringCompactionLeavesTheNextWriterAlone(t *testing.T) {
 		t.Fatalf("verify: %v", err)
 	}
 }
+
+// A Close that finds another under way waits for it: until then the
+// writer lock is still held.
+func TestClose_ConcurrentCloseWaitsForTheFirst(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithSegmentRows(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := db.InsertRow(int64(i), "small"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := &pausingContext{Context: context.Background(), reached: make(chan struct{}), release: make(chan struct{})}
+	compacted := make(chan struct{})
+	go func() {
+		defer close(compacted)
+		_, _ = db.Compact(ctx)
+	}()
+	<-ctx.reached
+	first := make(chan error, 1)
+	go func() { first <- db.Close() }()
+	for !db.isClosing.Load() {
+		runtime.Gosched()
+	}
+	// Should the second Close not wait, it returns well before this.
+	time.AfterFunc(50*time.Millisecond, func() { close(ctx.release) })
+	if err := db.Close(); err != nil {
+		t.Fatalf("second close: %v", err)
+	}
+	next, err := Open(dir)
+	if err != nil {
+		t.Fatalf("open after the second close returned: %v", err)
+	}
+	if err := next.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-first; err != nil {
+		t.Fatalf("first close: %v", err)
+	}
+	<-compacted
+}

@@ -36,6 +36,9 @@ type DB struct {
 	// a snapshot, so scans never block writers.
 	mu       sync.Mutex
 	isClosed bool
+	// closed is closed, with closeErr set, once Close has finished.
+	closed   chan struct{}
+	closeErr error
 	man      *manifest.Manifest
 	manInfo  os.FileInfo
 	segs     []*liveSegment
@@ -187,12 +190,19 @@ func (db *DB) Dir() string { return db.dir }
 // Close flushes buffered rows, releases the writer lock and closes every
 // segment. Queries still running keep their snapshot until they finish. A
 // writer broken by a failed commit flushes nothing and returns that error.
+// A Close that finds another under way waits for it and returns its result.
 func (db *DB) Close() error {
 	db.mu.Lock()
-	defer db.mu.Unlock()
 	if db.isClosed {
-		return nil
+		closed := db.closed
+		db.mu.Unlock()
+		if closed == nil {
+			return nil
+		}
+		<-closed
+		return db.closeErr
 	}
+	defer db.mu.Unlock()
 	var errs []error
 	if !db.opts.isReadOnly {
 		if db.broken == nil {
@@ -205,6 +215,7 @@ func (db *DB) Close() error {
 		}
 	}
 	db.isClosed = true
+	db.closed = make(chan struct{})
 	db.isClosing.Store(true)
 	db.mu.Unlock()
 	db.compactions.Wait()
@@ -213,7 +224,9 @@ func (db *DB) Close() error {
 	if db.lock != nil {
 		errs = append(errs, db.lock.Unlock())
 	}
-	return errors.Join(errs...)
+	db.closeErr = errors.Join(errs...)
+	close(db.closed)
+	return db.closeErr
 }
 
 func (db *DB) checkWritable() error {
