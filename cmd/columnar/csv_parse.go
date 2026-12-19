@@ -14,7 +14,7 @@ var (
 
 // csvParser splits RFC 4180 records held in a string. Fields are substrings
 // of the input, so a record costs no allocation unless a quoted field
-// holds an escaped quote or a CRLF line break. Lenient mode, used for TSV,
+// holds an escaped quote. Lenient mode, used for TSV,
 // takes stray quotes literally as encoding/csv's LazyQuotes does.
 type csvParser struct {
 	comma   byte
@@ -164,14 +164,11 @@ func (p *csvParser) quotedField(s string, pos int) (string, int, error) {
 	}
 }
 
-// unescape undoes doubled quotes and turns CRLF into LF inside a quoted
-// field, as encoding/csv does.
+// unescape undoes doubled quotes. A CRLF inside the quotes is part of the
+// value and stays, where encoding/csv would rewrite it to LF.
 func (p *csvParser) unescape(f string, escaped bool) string {
 	if escaped {
 		f = strings.ReplaceAll(f, `""`, `"`)
-	}
-	if strings.Contains(f, "\r\n") {
-		f = strings.ReplaceAll(f, "\r\n", "\n")
 	}
 	return f
 }
