@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -495,8 +496,16 @@ func TestCreate_RefusesARootHoldingOtherFiles(t *testing.T) {
 		db.Close()
 		t.Fatal("Create took over a directory holding notes.txt")
 	}
-	if allExist(filepath.Join(dir, manifest.FileName)) {
-		t.Fatal("the refused Create wrote a manifest")
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{"notes.txt"}) {
+		t.Fatalf("the refused Create left %q, want only notes.txt", names)
 	}
 
 	retry := t.TempDir()

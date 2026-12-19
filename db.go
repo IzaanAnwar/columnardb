@@ -114,9 +114,18 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 	// One path for every step: the root made, synced, written and opened
 	// is then the same directory.
 	dir = filepath.Clean(dir)
-	if err := os.Mkdir(dir, 0o755); errors.Is(err, os.ErrNotExist) {
+	switch err := os.Mkdir(dir, 0o755); {
+	case errors.Is(err, os.ErrNotExist):
 		return nil, fmt.Errorf("%w: parent directory %s does not exist; create it first", ErrNotFound, filepath.Dir(dir))
-	} else if err != nil && !errors.Is(err, os.ErrExist) {
+	case errors.Is(err, os.ErrExist):
+		// Refuse a directory that is not ours before adding anything to it;
+		// one holding a manifest is refused below as ErrExists.
+		if _, err := os.Stat(filepath.Join(dir, manifest.FileName)); err != nil {
+			if err := checkLeftovers(dir); err != nil {
+				return nil, err
+			}
+		}
+	case err != nil:
 		return nil, fmt.Errorf("columnardb: create %s: %w", dir, err)
 	}
 	for _, d := range []string{segmentsDir, walDir} {
@@ -139,6 +148,7 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 		}
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
+	// Again under the lock: another Create may have been under way.
 	if err := checkLeftovers(dir); err != nil {
 		_ = lock.Unlock()
 		return nil, err
@@ -163,7 +173,11 @@ func checkLeftovers(dir string) error {
 	for _, e := range entries {
 		switch name := e.Name(); {
 		case name == segmentsDir || name == walDir:
-			if inner, err := os.ReadDir(filepath.Join(dir, name)); err != nil || len(inner) > 0 {
+			inner, err := os.ReadDir(filepath.Join(dir, name))
+			if err != nil {
+				return fmt.Errorf("columnardb: %w", err)
+			}
+			if len(inner) > 0 {
 				return fmt.Errorf("columnardb: %s holds files but no datastore; refusing to take it over", filepath.Join(dir, name))
 			}
 		case name == lockFile || name == lockFile+".held" || strings.HasPrefix(name, "."+manifest.FileName+".tmp-"):
