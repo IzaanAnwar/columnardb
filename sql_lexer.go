@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type tokenKind uint8
@@ -51,7 +52,11 @@ func lexSQL(src string) ([]token, error) {
 			if end < 0 {
 				return nil, fmt.Errorf("unterminated quoted identifier at %d", i)
 			}
-			toks = append(toks, token{tokIdent, src[i+1 : i+1+end], i})
+			name := src[i+1 : i+1+end]
+			if !utf8.ValidString(name) {
+				return nil, errInvalidIdent(name, i)
+			}
+			toks = append(toks, token{tokIdent, name, i})
 			i += end + 2
 		case unicode.IsDigit(c) || (c == '-' || c == '.') && i+1 < len(src) && unicode.IsDigit(rune(src[i+1])):
 			j := i + 1
@@ -68,6 +73,8 @@ func lexSQL(src string) ([]token, error) {
 			word := src[i:j]
 			if up := strings.ToUpper(word); sqlKeywords[up] {
 				toks = append(toks, token{tokKeyword, up, i})
+			} else if !utf8.ValidString(word) {
+				return nil, errInvalidIdent(word, i)
 			} else {
 				toks = append(toks, token{tokIdent, word, i})
 			}
@@ -85,6 +92,12 @@ func lexSQL(src string) ([]token, error) {
 		}
 	}
 	return append(toks, token{kind: tokEOF, pos: len(src)}), nil
+}
+
+// errInvalidIdent rejects an identifier that is not valid UTF-8: as a
+// column name or alias it would reach output that must be text.
+func errInvalidIdent(name string, pos int) error {
+	return fmt.Errorf("identifier %q at %d is not valid UTF-8", name, pos)
 }
 
 // lexString reads a single-quoted string where ” is an escaped quote.

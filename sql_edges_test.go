@@ -32,6 +32,28 @@ func TestSQL_TruncatedStatementsError(t *testing.T) {
 	}
 }
 
+func TestSQL_IdentifiersMustBeValidUTF8(t *testing.T) {
+	t.Parallel()
+	db := edgeDB(t, []any{1.0, int64(7)})
+	for _, q := range []string{
+		"SELECT COUNT(*) AS \"\xfe\", SUM(i) AS \"\xff\" FROM t",
+		"SELECT COUNT(*) AS \xfe FROM t",
+		"SELECT \"i\xff\" FROM t",
+	} {
+		t.Run(q, func(t *testing.T) {
+			t.Parallel()
+			_, err := db.SQL(context.Background(), q)
+			if err == nil || !strings.Contains(err.Error(), "is not valid UTF-8") {
+				t.Fatalf("err = %v, want an invalid UTF-8 error", err)
+			}
+		})
+	}
+	res, err := db.SQL(context.Background(), `SELECT COUNT(*) AS "ünïcode" FROM t`)
+	if err != nil || res.Columns[0].Name != "ünïcode" {
+		t.Fatalf("valid UTF-8 alias: %v, %v", res, err)
+	}
+}
+
 // TestSQL_DuplicateOutputNames checks that outputs sharing a name each keep
 // their own value, and that only a reference to such a name that could
 // mean different values is an error.
