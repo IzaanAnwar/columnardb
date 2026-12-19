@@ -156,10 +156,19 @@ type Float2 struct {
 
 const scaleStep = 64
 
+// twoSum returns s = a+b rounded and its rounding error e. Of its steps
+// only s-a can overflow while s is finite, leaving e a NaN; the error is
+// then taken with the larger operand first, where s-a is exact.
 func twoSum(a, b float64) (s, e float64) {
 	s = a + b
 	bb := s - a
 	e = (a - (s - bb)) + (b - bb)
+	if e != e && s-s == 0 {
+		if math.Abs(a) < math.Abs(b) {
+			a, b = b, a
+		}
+		e = b - (s - a)
+	}
 	return s, e
 }
 
@@ -273,8 +282,9 @@ func SumFloatSelected(d []float64, sel []uint64) (sum Float2, count uint64) {
 
 // sumFloats keeps four independent compensated sums in registers, since
 // each compensated add is a chain of dependent operations. Overflow and
-// infinities are sticky in the running sums, so one check at the end
-// decides whether to redo the slice on the rescaling path.
+// infinities are sticky in the running sums, as is the NaN error of an
+// overflowing step of twoSum, so one check at the end decides whether to
+// redo the slice on the checked path.
 func sumFloats(d []float64) Float2 {
 	var h0, h1, h2, h3, l0, l1, l2, l3 float64
 	i := 0
@@ -294,7 +304,7 @@ func sumFloats(d []float64) Float2 {
 		l0 += (h0 - (s0 - b0)) + (d[i] - b0)
 		h0 = s0
 	}
-	if h0-h0 != 0 || h1-h1 != 0 || h2-h2 != 0 || h3-h3 != 0 {
+	if (h0-h0)+(h1-h1)+(h2-h2)+(h3-h3)+(l0-l0)+(l1-l1)+(l2-l2)+(l3-l3) != 0 {
 		var f Float2
 		for _, x := range d {
 			f.Add(x)
