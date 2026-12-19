@@ -29,7 +29,7 @@ var (
 // in it survive a crash. It reports whether the directory was synced: a
 // Unix file system that cannot sync directories is no error, but leaves
 // nothing safe to remove on the strength of those entries. A directory it
-// may not open is an error: see SyncAncestors for those a datastore is
+// may not open is an error: see SyncParent for the one a datastore is
 // created in.
 func SyncDir(dir string) (synced bool, err error) { return syncDir(dir, Full) }
 
@@ -38,10 +38,9 @@ func SyncDir(dir string) (synced bool, err error) { return syncDir(dir, Full) }
 // in, which the datastore does not own: one it may not open for reading,
 // such as an execute-only directory, cannot be synced and is skipped, like
 // one whose file system cannot sync directories. Any other error is
-// returned. The kernel resolves dir/.., so the parent synced is the one
-// that holds dir's entry whatever links dir was reached through.
+// returned.
 func SyncParent(dir string) error {
-	f, err := os.Open(dir + string(filepath.Separator) + "..")
+	f, err := os.Open(parentDir(dir))
 	if errors.Is(err, os.ErrPermission) {
 		return nil
 	}

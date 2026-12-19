@@ -36,3 +36,32 @@ func TestOpen_LongPath(t *testing.T) {
 		t.Fatalf("rows = %d, want 1", n)
 	}
 }
+
+// Windows does not resolve .. in an extended path, so Create finds the
+// parent it syncs lexically there.
+func TestCreate_ExtendedPath(t *testing.T) {
+	t.Parallel()
+	base, err := filepath.Abs(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := `\\?\` + filepath.Join(base, "db")
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatalf("create at %s: %v", dir, err)
+	}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatalf("open at %s: %v", dir, err)
+	}
+	defer db.Close()
+	if n := countRows(t, db); n != 1 {
+		t.Fatalf("rows = %d, want 1", n)
+	}
+}
