@@ -25,9 +25,14 @@ func (e *enc) boolean(v bool) {
 	}
 }
 
-func encodeFooter(f *Footer) []byte {
+// encodeFooter writes f in the current footer layout.
+func encodeFooter(f *Footer) []byte { return encodeFooterVersion(f, FormatVersion) }
+
+// encodeFooterVersion writes f in the layout of footer version v. Only tests
+// write version 1, to build the files older releases wrote.
+func encodeFooterVersion(f *Footer, v uint32) []byte {
 	e := &enc{}
-	e.uv(uint64(f.Version))
+	e.uv(uint64(v))
 	e.uv(f.Rows)
 	e.uv(uint64(f.BlockRows))
 	e.uv(uint64(len(f.SortedBy)))
@@ -47,6 +52,9 @@ func encodeFooter(f *Footer) []byte {
 		e.str(c.MinStr)
 		e.str(c.MaxStr)
 		e.u8(c.StrKind)
+		if v >= 2 {
+			e.uv(0) // no string kind has column parameters yet
+		}
 		e.uv(uint64(c.DictLen))
 		e.region(c.DictOffs)
 		e.region(c.DictData)
@@ -54,7 +62,11 @@ func encodeFooter(f *Footer) []byte {
 		for j := range c.Chunks {
 			k := &c.Chunks[j]
 			e.u8(k.Enc)
-			e.u8(packWidth(k))
+			if v >= 2 {
+				e.chunkParams(k)
+			} else {
+				e.u8(packWidthV1(k))
+			}
 			e.sv(k.Base)
 			e.uv(uint64(k.Rows))
 			e.uv(uint64(k.Nulls))
@@ -67,6 +79,21 @@ func encodeFooter(f *Footer) []byte {
 		}
 	}
 	return e.b
+}
+
+// chunkParams writes the parameters k's encoding needs, after their length.
+func (e *enc) chunkParams(k *Chunk) {
+	switch k.Enc {
+	case EncFOR:
+		e.uv(1)
+		e.u8(k.Width)
+	case EncDecimal:
+		e.uv(2)
+		e.u8(k.Width)
+		e.u8(k.Exp)
+	default:
+		e.uv(0)
+	}
 }
 
 type dec struct {
@@ -136,16 +163,19 @@ func (d *dec) u8() uint8 {
 	return x
 }
 
-func (d *dec) str() string {
+// bytes reads a length and that many bytes.
+func (d *dec) bytes() []byte {
 	n := d.uv()
 	if d.err != nil || uint64(len(d.b)) < n {
 		d.fail()
-		return ""
+		return nil
 	}
-	s := string(d.b[:n])
+	b := d.b[:n:n]
 	d.b = d.b[n:]
-	return s
+	return b
 }
+
+func (d *dec) str() string { return string(d.bytes()) }
 
 func (d *dec) region() Region { return Region{Off: d.uv(), Len: d.uv(), CRC: d.u32()} }
 
@@ -165,23 +195,38 @@ func (d *dec) count(minBytesEach int) int {
 // The fewest bytes a column or chunk record takes in the footer: counts are
 // bounded by them, so a footer cannot ask for more records than it holds.
 // A sort key names a column, so each one also stands for a column record.
+// A version 2 column adds the length of its parameters; a version 2 chunk
+// has the length of its parameters where version 1 has a width byte.
 const (
-	minColumnBytes  = 38
-	minChunkBytes   = 40
-	minSortKeyBytes = 1 + minColumnBytes
+	minColumnBytesV1 = 38
+	minColumnBytes   = minColumnBytesV1 + 1
+	minChunkBytes    = 40
 )
 
 func decodeFooter(b []byte) (*Footer, error) {
 	d := &dec{b: b}
 	f := &Footer{}
-	f.Version = uint32(d.uv())
+	switch v := d.uv(); {
+	case d.err != nil:
+		return nil, d.err
+	case v == 0:
+		return nil, fmt.Errorf("%w: footer version 0", ErrCorrupt)
+	case v > FormatVersion:
+		return nil, fmt.Errorf("%w: segment footer version %d", ErrUnsupportedFormat, v)
+	default:
+		f.Version = uint32(v)
+	}
+	minColumn := minColumnBytes
+	if f.Version == 1 {
+		minColumn = minColumnBytesV1
+	}
 	f.Rows = d.uv()
 	f.BlockRows = uint32(d.uv())
-	ns := d.count(minSortKeyBytes)
+	ns := d.count(1 + minColumn)
 	for i := 0; i < ns; i++ {
 		f.SortedBy = append(f.SortedBy, d.str())
 	}
-	nc := d.count(minColumnBytes)
+	nc := d.count(minColumn)
 	f.Columns = make([]Column, nc)
 	for i := 0; i < nc && d.err == nil; i++ {
 		c := &f.Columns[i]
@@ -195,6 +240,9 @@ func decodeFooter(b []byte) (*Footer, error) {
 		c.MinStr = d.str()
 		c.MaxStr = d.str()
 		c.StrKind = d.u8()
+		if f.Version >= 2 {
+			d.columnParams(c)
+		}
 		c.DictLen = uint32(d.uv())
 		c.DictOffs = d.region()
 		c.DictData = d.region()
@@ -203,7 +251,11 @@ func decodeFooter(b []byte) (*Footer, error) {
 		for j := 0; j < nk && d.err == nil; j++ {
 			k := &c.Chunks[j]
 			k.Enc = d.u8()
-			unpackWidth(k, d.u8())
+			if f.Version >= 2 {
+				d.chunkParams(k)
+			} else {
+				unpackWidthV1(k, d.u8())
+			}
 			k.Base = d.sv()
 			k.Rows = uint32(d.uv())
 			k.Nulls = uint32(d.uv())
@@ -217,9 +269,6 @@ func decodeFooter(b []byte) (*Footer, error) {
 	}
 	if d.err != nil {
 		return nil, d.err
-	}
-	if f.Version != FormatVersion {
-		return nil, fmt.Errorf("unsupported segment format version %d", f.Version)
 	}
 	if f.BlockRows == 0 || f.BlockRows%64 != 0 || f.BlockRows > MaxBlockRows {
 		return nil, fmt.Errorf("%w: block size %d is not a multiple of 64 from 64 to %d", ErrCorrupt, f.BlockRows, MaxBlockRows)
@@ -241,17 +290,61 @@ func decodeFooter(b []byte) (*Footer, error) {
 	return f, nil
 }
 
-// packWidth stores a decimal chunk's exponent in the high nibble of its
-// width byte, so the footer layout stays the same for every encoding and
-// older readers fail on the unknown encoding rather than misparse.
-func packWidth(k *Chunk) uint8 {
+// columnParams reads a column's parameters. No string kind has any yet: a
+// later kind that needs some (a front-coded or compressed dictionary) takes
+// a new kind, which this release reports as unsupported.
+func (d *dec) columnParams(c *Column) {
+	p := d.bytes()
+	switch {
+	case d.err != nil:
+	case c.StrKind > StrPlain:
+		d.err = fmt.Errorf("%w: column %q has string kind %d", ErrUnsupportedFormat, c.Name, c.StrKind)
+	case len(p) != 0:
+		d.err = fmt.Errorf("%w: column %q has %d parameter bytes", ErrCorrupt, c.Name, len(p))
+	}
+}
+
+// chunkParams reads a chunk's encoding parameters. Their length comes first,
+// so every chunk parses the same way whatever its encoding. A later
+// encoding takes a new id, which this release reports as unsupported, and
+// every known encoding must carry exactly its own parameters.
+func (d *dec) chunkParams(k *Chunk) {
+	p := d.bytes()
+	if d.err != nil {
+		return
+	}
+	switch k.Enc {
+	case EncConst, EncPlain, EncBitmap:
+		if len(p) == 0 {
+			return
+		}
+	case EncFOR:
+		if len(p) == 1 {
+			k.Width = p[0]
+			return
+		}
+	case EncDecimal:
+		if len(p) == 2 && p[1] <= MaxDecimalExp {
+			k.Width, k.Exp = p[0], p[1]
+			return
+		}
+	default:
+		d.err = fmt.Errorf("%w: chunk encoding %d", ErrUnsupportedFormat, k.Enc)
+		return
+	}
+	d.err = fmt.Errorf("%w: encoding %d with parameters %x", ErrCorrupt, k.Enc, p)
+}
+
+// packWidthV1 stores a decimal chunk's exponent in the high nibble of its
+// width byte, as version 1 footers do.
+func packWidthV1(k *Chunk) uint8 {
 	if k.Enc == EncDecimal {
 		return k.Width | k.Exp<<4
 	}
 	return k.Width
 }
 
-func unpackWidth(k *Chunk, b uint8) {
+func unpackWidthV1(k *Chunk, b uint8) {
 	k.Width = b
 	if k.Enc == EncDecimal {
 		k.Width, k.Exp = b&0x0f, b>>4

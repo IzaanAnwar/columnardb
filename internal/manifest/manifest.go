@@ -21,8 +21,14 @@ import (
 // FileName is the manifest's name inside the datastore directory.
 const FileName = "manifest.json"
 
-// CurrentFormat is the datastore format version.
-const CurrentFormat = 1
+// CurrentFormat is the datastore format version Save writes. Format 2
+// datastores may hold segments with version 2 footers, which releases that
+// read only format 1 cannot open; format 1 datastores are still read, and
+// become format 2 at their next commit.
+const CurrentFormat = 2
+
+// oldestFormat is the oldest datastore format Load reads.
+const oldestFormat = 1
 
 // SegmentsDir holds segment and deletion vector files.
 const SegmentsDir = "segments"
@@ -62,7 +68,7 @@ var ErrNotExist = errors.New("no datastore here")
 
 // ErrUnsupportedFormat means the manifest is in a format this release does
 // not know, such as one a newer release wrote.
-var ErrUnsupportedFormat = errors.New("unsupported datastore format")
+var ErrUnsupportedFormat = format.ErrUnsupportedFormat
 
 // Load reads the manifest in dir.
 func Load(dir string) (*Manifest, os.FileInfo, error) {
@@ -96,7 +102,7 @@ func Load(dir string) (*Manifest, os.FileInfo, error) {
 	if header.Format == 0 {
 		return nil, nil, fmt.Errorf("%w: manifest has no format version", format.ErrCorrupt)
 	}
-	if header.Format != CurrentFormat {
+	if header.Format < oldestFormat || header.Format > CurrentFormat {
 		return nil, nil, fmt.Errorf("%w %d", ErrUnsupportedFormat, header.Format)
 	}
 	var m Manifest
@@ -156,7 +162,9 @@ func isDeletesFile(name string, id uint64) bool {
 // Save atomically replaces the manifest in dir. It reports whether dir was
 // synced, as fsutil.SyncDir does.
 func Save(dir string, m *Manifest) (synced bool, err error) {
-	data, err := json.MarshalIndent(m, "", "  ")
+	current := *m
+	current.Format = CurrentFormat
+	data, err := json.MarshalIndent(&current, "", "  ")
 	if err != nil {
 		return false, fmt.Errorf("encode manifest: %w", err)
 	}

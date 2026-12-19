@@ -79,7 +79,8 @@ func TestLoad_ReadsTheFormatFirst(t *testing.T) {
 		{name: "null", data: "null", corrupt: true},
 		{name: "missing format", data: `{"generation":1}`, corrupt: true},
 		{name: "format zero", data: `{"format":0}`, corrupt: true},
-		{name: "future layout", data: `{"format":2,"schema":"future layout"}`, unsupported: true},
+		{name: "future layout", data: `{"format":3,"schema":"future layout"}`, unsupported: true},
+		{name: "negative format", data: `{"format":-1}`, unsupported: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -99,5 +100,31 @@ func TestLoad_ReadsTheFormatFirst(t *testing.T) {
 				t.Errorf("Load = %v; unsupported format %v, want %v", err, !tt.unsupported, tt.unsupported)
 			}
 		})
+	}
+}
+
+// A format 1 datastore loads, and its next commit makes it format 2: from
+// then on it may hold footers releases reading format 1 cannot.
+func TestSave_UpgradesFormatOne(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	old := `{"format":1,"generation":1,"schema":{"version":1,"columns":[{"name":"id","type":"int64"}]},"next_segment_id":1,"segments":[]}`
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(old), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := Load(dir)
+	if err != nil {
+		t.Fatalf("Load of a format 1 manifest: %v", err)
+	}
+	if _, err := Save(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved struct{ Format int }
+	if err := json.Unmarshal(data, &saved); err != nil || saved.Format != CurrentFormat {
+		t.Fatalf("saved format %d (%v), want %d", saved.Format, err, CurrentFormat)
 	}
 }

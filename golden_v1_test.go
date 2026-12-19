@@ -8,6 +8,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -201,4 +202,81 @@ func TestGoldenV1_Write(t *testing.T) {
 	if err := os.WriteFile(goldenAnswers, []byte(answers), 0o644); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// The golden datastore answers as the release that wrote it did: as it is,
+// after compaction rewrites every segment with current footers, and after a
+// reopen.
+func TestGoldenV1_AnswersAcrossTheUpgrade(t *testing.T) {
+	t.Parallel()
+	raw, err := os.ReadFile(goldenAnswers)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS(goldenDir)); err != nil {
+		t.Fatal(err)
+	}
+	if vs := footerVersions(t, dir); len(vs) != 3 || vs[0] != 1 || vs[1] != 1 || vs[2] != 1 {
+		t.Fatalf("golden footer versions %v, want three version 1 segments", vs)
+	}
+	db, err := columnardb.Open(dir, goldenOptions()...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	check := func(stage string) {
+		t.Helper()
+		if got := goldenAnswersOf(t, db); got != want {
+			t.Fatalf("%s: answers differ from the golden ones:\n%s", stage, got)
+		}
+	}
+	check("version 1 segments")
+
+	// The first segment is full and has no deleted rows: only its footer
+	// version makes compaction rewrite it.
+	if _, err := db.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	vs := footerVersions(t, dir)
+	for _, v := range vs {
+		if v != format.FormatVersion {
+			t.Fatalf("footer versions %v after compaction, want all %d", vs, format.FormatVersion)
+		}
+	}
+	check("compacted")
+	before := segmentFiles(t, dir)
+	if _, err := db.Compact(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if after := segmentFiles(t, dir); !slices.Equal(before, after) {
+		t.Fatalf("a second compaction rewrote %v as %v", before, after)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	db, err = columnardb.Open(dir, append(goldenOptions(), columnardb.ReadOnly())...)
+	if err != nil {
+		t.Fatal(err)
+	}
+	check("reopened")
+	m, _, err := manifest.Load(dir)
+	if err != nil || m.Format != manifest.CurrentFormat {
+		t.Fatalf("manifest format after compaction: %v, %v", m, err)
+	}
+}
+
+func segmentFiles(t *testing.T, dir string) []string {
+	t.Helper()
+	m, _, err := manifest.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var files []string
+	for _, s := range m.Segments {
+		files = append(files, s.File)
+	}
+	return files
 }
