@@ -36,12 +36,20 @@ var (
 const (
 	headerSize  = 8
 	trailerSize = 16
-	// FormatVersion is written in every footer.
-	FormatVersion = 1
+	// FormatVersion is the footer version the writer writes. Readers also
+	// accept version 1, whose chunks pack a decimal exponent into the width
+	// byte and carry no encoding parameters.
+	FormatVersion = 2
 )
 
-// ErrCorrupt marks data that fails a structural or checksum check.
-var ErrCorrupt = errors.New("corrupt segment")
+var (
+	// ErrCorrupt marks data that fails a structural or checksum check.
+	ErrCorrupt = errors.New("corrupt segment")
+	// ErrUnsupportedFormat marks a well-formed file in a format this release
+	// does not know, such as a footer version or an encoding a newer release
+	// wrote.
+	ErrUnsupportedFormat = errors.New("unsupported datastore format")
+)
 
 // Chunk encodings.
 const (
@@ -58,8 +66,7 @@ const (
 	EncBitmap uint8 = 3
 	// EncDecimal: float64 values that are all decimals with at most Exp
 	// fractional digits. Value = float64(Base + offset) / 10^Exp, with
-	// offsets stored as in EncFOR. The footer packs Exp into the high
-	// nibble of the width byte.
+	// offsets stored as in EncFOR.
 	EncDecimal uint8 = 4
 )
 

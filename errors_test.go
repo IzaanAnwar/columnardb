@@ -23,7 +23,7 @@ func TestOpen_UnsupportedFormatIsReported(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"format":2}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"format":3}`), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err = columnardb.Open(dir)
