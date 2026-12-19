@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"slices"
 	"sync"
+	"sync/atomic"
 
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
@@ -167,18 +168,47 @@ func mergeGroups(workers []*groupWorker) []*groupPartition {
 	return out
 }
 
+// forEach calls fn(i) for each i in [0, n), on n goroutines when
+// parallel; see forItems.
 func forEach(n int, parallel bool, fn func(i int)) {
-	if !parallel {
+	workers := 1
+	if parallel {
+		workers = n
+	}
+	forItems(n, workers, fn)
+}
+
+// forItems calls fn(i) for each i in [0, n) on up to workers goroutines,
+// the caller's among them, and returns once every call has returned.
+// Items go to whichever goroutines are running, and the wait is for the
+// items, not the goroutines: on a busy machine a goroutine can take a
+// millisecond to start, and one that starts after the items are gone
+// exits without being waited for.
+func forItems(n, workers int, fn func(i int)) {
+	if workers = min(workers, n); workers <= 1 {
 		for i := range n {
 			fn(i)
 		}
 		return
 	}
-	var wg sync.WaitGroup
-	for i := range n {
-		wg.Go(func() { fn(i) })
+	var next atomic.Int64
+	var done sync.WaitGroup
+	done.Add(n)
+	work := func() {
+		for {
+			i := int(next.Add(1) - 1)
+			if i >= n {
+				return
+			}
+			fn(i)
+			done.Done()
+		}
 	}
-	wg.Wait()
+	for range workers - 1 {
+		go work()
+	}
+	work()
+	done.Wait()
 }
 
 // keyHash hashes key so that equal keys from different workers hash

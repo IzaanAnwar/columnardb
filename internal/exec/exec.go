@@ -123,13 +123,17 @@ func MatchRows(ctx context.Context, src Source, filter plan.Expr, parallelism in
 	return out, nil
 }
 
-// blockTask is one block of one part: the unit of parallel work.
+// blockTask is one block of one part, or a span of its rows: the unit of
+// parallel work.
 type blockTask struct {
 	index int
 	part  *format.Part
 	plan  *segPlan
 	blk   int
 	rows  int
+	// from and to bound the rows of the block the task visits: all of
+	// them unless splitBlocks cut the block.
+	from, to int
 }
 
 // blockSel is the selected rows of a task. bits is nil when every row is
@@ -162,10 +166,58 @@ func newScan(src Source, root *node, parallelism int) (*scan, error) {
 		}
 		f := p.Seg.Footer
 		for b := 0; b < f.NumBlocks(); b++ {
-			sc.tasks = append(sc.tasks, blockTask{index: len(sc.tasks), part: p, plan: plan, blk: b, rows: f.BlockLen(b)})
+			n := f.BlockLen(b)
+			sc.tasks = append(sc.tasks, blockTask{index: len(sc.tasks), part: p, plan: plan, blk: b, rows: n, to: n})
 		}
 	}
 	return sc, nil
+}
+
+// tasksPerWorker is how many tasks per worker a scan needs for the
+// workers to finish close together: a worker that starts late, or runs
+// on a slower core, then leaves at most a small task for the others.
+const tasksPerWorker = 4
+
+// minSpanRows is the fewest rows splitBlocks gives a task.
+const minSpanRows = 16 << 10
+
+// splitBlocks cuts blocks into spans of rows when the scan has too few
+// tasks to keep its workers busy to the end: db1's 16 blocks of 64K rows
+// on 10 workers leave most of them idle for the last block's time. Only
+// a block whose statistics alone select every row, none of them deleted,
+// is cut, so that its spans need no filter, which is evaluated per block.
+// The visitor must read only rows [from, to) of a task without a bitmap.
+func (sc *scan) splitBlocks() {
+	want := tasksPerWorker * sc.parallelism
+	if len(sc.tasks) == 0 || len(sc.tasks) >= want {
+		return
+	}
+	pieces := (want + len(sc.tasks) - 1) / len(sc.tasks)
+	tasks := make([]blockTask, 0, pieces*len(sc.tasks))
+	for _, t := range sc.tasks {
+		k := min(pieces, (t.to-t.from)/minSpanRows)
+		if k < 2 || !sc.selectsAll(&t) {
+			t.index = len(tasks)
+			tasks = append(tasks, t)
+			continue
+		}
+		from, n := t.from, t.to-t.from
+		for i := range k {
+			t.index, t.from, t.to = len(tasks), from+n*i/k, from+n*(i+1)/k
+			tasks = append(tasks, t)
+		}
+	}
+	sc.tasks = tasks
+}
+
+// selectsAll reports whether the filter selects every row of t's block
+// by the block's statistics and none of them is deleted.
+func (sc *scan) selectsAll(t *blockTask) bool {
+	if del := t.part.Deleted; del != nil && del.Slice(t.blk*int(t.part.Seg.Footer.BlockRows), t.rows).Any() {
+		return false
+	}
+	ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows}
+	return ev.prune(sc.root) == selAll
 }
 
 // run evaluates the filter on every block and calls visit with the
@@ -237,7 +289,7 @@ func (sc *scan) runTask(t *blockTask, worker int, scr *scratch, visit func(int, 
 			bits.AndNot(deleted)
 		}
 	}
-	s := &blockSel{blockTask: t, bits: bits, count: t.rows}
+	s := &blockSel{blockTask: t, bits: bits, count: t.to - t.from}
 	defer scr.put(bits)
 	if bits != nil {
 		s.count = bits.Count()
