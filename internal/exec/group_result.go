@@ -295,7 +295,7 @@ func keyComparator(workers []*groupWorker, gp *groupPartition, c int, dir direct
 		case schema.TypeInt64, schema.TypeTimestamp:
 			return dir.orient(cmp.Compare(int64(x), int64(y)))
 		case schema.TypeFloat64:
-			return dir.orient(cmp.Compare(math.Float64frombits(x), math.Float64frombits(y)))
+			return dir.orient(compareFloats(math.Float64frombits(x), math.Float64frombits(y)))
 		case schema.TypeString:
 			return dir.orient(bytes.Compare(wa.strs.bytes(uint32(x)), wb.strs.bytes(uint32(y))))
 		}

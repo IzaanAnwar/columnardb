@@ -2,6 +2,7 @@ package exec
 
 import (
 	"cmp"
+	"math"
 	"math/rand/v2"
 	"testing"
 
@@ -10,7 +11,8 @@ import (
 )
 
 // TestRowComparator checks the typed comparisons against vector.Compare
-// for every type and direction, with nulls where the direction puts them.
+// for every type and direction, with NaN above every number and nulls
+// where the direction puts them.
 func TestRowComparator(t *testing.T) {
 	rng := rand.New(rand.NewPCG(3, 4))
 	types := []schema.ColumnType{schema.TypeInt64, schema.TypeTimestamp, schema.TypeFloat64, schema.TypeBool, schema.TypeString}
@@ -26,6 +28,10 @@ func TestRowComparator(t *testing.T) {
 				x := rng.IntN(7) - 3
 				switch typ {
 				case schema.TypeFloat64:
+					if x == 3 {
+						v.AppendFloat(math.NaN())
+						continue
+					}
 					v.AppendFloat(float64(x) / 2)
 				case schema.TypeBool:
 					v.AppendBool(x > 0)
@@ -61,6 +67,11 @@ func wantOrder(v *vector.Vector, dir direction, a, b int) int {
 		return 1
 	}
 	c := vector.Compare(v, a, b)
+	if v.Type == schema.TypeFloat64 {
+		if x, y := math.IsNaN(v.Floats[a]), math.IsNaN(v.Floats[b]); x || y {
+			c = cmp.Compare(btoi(x), btoi(y))
+		}
+	}
 	if dir.desc {
 		c = -c
 	}

@@ -2,6 +2,7 @@ package exec
 
 import (
 	"cmp"
+	"math"
 	"strings"
 
 	"github.com/IzaanAnwar/columnardb/internal/plan"
@@ -11,9 +12,9 @@ import (
 
 // direction is how one column of a sort orders: ascending unless desc,
 // and nulls after every value unless nullsFirst, in either direction. It
-// is the one definition of null order that the final sort and a
-// group-by's choice of each partition's top groups both follow, so that
-// the two agree on which rows a LIMIT keeps.
+// and compareFloats are the one definition of order that the final sort
+// and a group-by's choice of each partition's top groups both follow, so
+// that the two agree on which rows a LIMIT keeps.
 type direction struct {
 	desc, nullsFirst bool
 }
@@ -40,6 +41,20 @@ func (d direction) orient(c int) int {
 		return -c
 	}
 	return c
+}
+
+// compareFloats orders floats as SQL does: NaN equals NaN and is above
+// every other number, where cmp.Compare puts it below.
+func compareFloats(x, y float64) int {
+	switch {
+	case x < y:
+		return -1
+	case x > y:
+		return 1
+	case x == y:
+		return 0
+	}
+	return btoi(math.IsNaN(x)) - btoi(math.IsNaN(y))
 }
 
 // columnOrder is one column of a sort.
@@ -114,7 +129,12 @@ func columnComparator(c columnOrder) func(a, b int) int {
 	case schema.TypeInt64, schema.TypeTimestamp:
 		f = sliceComparator(v.Ints, desc)
 	case schema.TypeFloat64:
-		f = sliceComparator(v.Floats, desc)
+		s := v.Floats
+		if desc {
+			f = func(a, b int) int { return compareFloats(s[b], s[a]) }
+		} else {
+			f = func(a, b int) int { return compareFloats(s[a], s[b]) }
+		}
 	case schema.TypeString:
 		s := v.Strs
 		if desc {

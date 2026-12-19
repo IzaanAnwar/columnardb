@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"math"
 	"math/rand/v2"
 	"testing"
 )
@@ -27,9 +28,9 @@ func newOrderNullsDB(t *testing.T, opts ...Option) *DB {
 	return db
 }
 
-// TestSQL_OrderPutsNullsLast pins DuckDB's order: nulls after every value
-// in either direction unless NULLS FIRST.
-func TestSQL_OrderPutsNullsLast(t *testing.T) {
+// TestSQL_OrderPutsNullsAndNaNLast pins DuckDB's order: nulls after every
+// value in either direction unless NULLS FIRST, and NaN above every number.
+func TestSQL_OrderPutsNullsAndNaNLast(t *testing.T) {
 	t.Parallel()
 	db := newOrderNullsDB(t)
 	if err := db.Insert(
@@ -51,6 +52,11 @@ func TestSQL_OrderPutsNullsLast(t *testing.T) {
 		{"SELECT id FROM t ORDER BY s, id", "[[3] [5] [1] [4] [2]]"},
 		{"SELECT id FROM t ORDER BY b DESC, id", "[[1] [4] [3] [2] [5]]"},
 		{"SELECT id FROM t ORDER BY f NULLS FIRST, id", "[[2] [4] [3] [5] [1]]"},
+		{"SELECT n / 0 AS q, COUNT(*) FROM t GROUP BY q ORDER BY q", "[[-Inf 1] [+Inf 1] [NaN 1] [<nil> 2]]"},
+		{"SELECT n / 0 AS q, COUNT(*) FROM t GROUP BY q ORDER BY q DESC", "[[NaN 1] [+Inf 1] [-Inf 1] [<nil> 2]]"},
+		{"SELECT n / 0 AS q, COUNT(*) FROM t GROUP BY q ORDER BY q NULLS FIRST", "[[<nil> 2] [-Inf 1] [+Inf 1] [NaN 1]]"},
+		{"SELECT n / 0 AS q, COUNT(*) FROM t GROUP BY q ORDER BY q DESC NULLS FIRST LIMIT 2", "[[<nil> 2] [NaN 1]]"},
+		{"SELECT id, MIN(n) / 0 AS q FROM t GROUP BY id ORDER BY q, id", "[[4 -Inf] [1 +Inf] [3 NaN] [2 <nil>] [5 <nil>]]"},
 		{"SELECT n, COUNT(*) AS c FROM t GROUP BY n ORDER BY c DESC LIMIT 1", "[[<nil> 2]]"},
 		{"SELECT n, COUNT(*) AS c FROM t GROUP BY n ORDER BY c, n LIMIT 2", "[[-3 1] [0 1]]"},
 	} {
@@ -102,12 +108,12 @@ func TestOrderBy_NullsFirst(t *testing.T) {
 	}
 }
 
-// TestSQL_LimitMatchesFullOrderWithNulls checks, over data a third null,
-// that ORDER BY ... LIMIT returns the rows of the full order, cut, and
-// that the full order places nulls as DuckDB does. A group-by
+// TestSQL_LimitMatchesFullOrderWithNullsAndNaN checks, over data a third
+// null, that ORDER BY ... LIMIT returns the rows of the full order, cut,
+// and that the full order places nulls and NaN as DuckDB does. A group-by
 // keeps each partition's first groups by its own comparison of group keys
 // and aggregates, which must agree with the final sort's.
-func TestSQL_LimitMatchesFullOrderWithNulls(t *testing.T) {
+func TestSQL_LimitMatchesFullOrderWithNullsAndNaN(t *testing.T) {
 	t.Parallel()
 	type order struct {
 		col              int
@@ -132,6 +138,12 @@ func TestSQL_LimitMatchesFullOrderWithNulls(t *testing.T) {
 		{"SELECT uid, MAX(f) AS m FROM t GROUP BY uid ORDER BY m DESC", order{col: 1, desc: true}},
 		{"SELECT uid, MIN(s) AS m FROM t GROUP BY uid ORDER BY m DESC NULLS FIRST", order{col: 1, desc: true, nullsFirst: true}},
 		{"SELECT b, s, COUNT(*) FROM t GROUP BY b, s ORDER BY b NULLS FIRST, s DESC", order{nullsFirst: true}},
+		{"SELECT n / (uid % 4) AS q, COUNT(*) FROM t GROUP BY q ORDER BY q", order{}},
+		{"SELECT n / (uid % 4) AS q, COUNT(*) FROM t GROUP BY q ORDER BY q DESC", order{desc: true}},
+		{"SELECT n / (uid % 4) AS q, COUNT(*) FROM t GROUP BY q ORDER BY q NULLS FIRST", order{nullsFirst: true}},
+		{"SELECT n / (uid % 4) AS q, COUNT(*) FROM t GROUP BY q ORDER BY q DESC NULLS LAST", order{desc: true}},
+		{"SELECT n / (uid % 4) AS q, COUNT(*) AS c FROM t GROUP BY q ORDER BY c DESC", order{col: 1, desc: true}},
+		{"SELECT uid, MIN(n) / 0 AS q FROM t GROUP BY uid ORDER BY q DESC, uid", order{col: 1, desc: true}},
 	}
 	for _, par := range []int{1, 4, 8} {
 		db := orderNullsDB(t, par)
@@ -157,6 +169,7 @@ func TestSQL_LimitMatchesFullOrderWithNulls(t *testing.T) {
 				}
 				want := rows[min(cut.offset, len(rows)):]
 				want = want[:min(cut.limit, len(want))]
+				// Printed, as NaN equals nothing.
 				if g, w := fmt.Sprint(resultRows(got)), fmt.Sprint(want); g != w {
 					t.Errorf("parallelism %d: %s:\n got %s\nwant %s", par, query, g, w)
 				}
@@ -195,10 +208,15 @@ func orderNullsDB(t *testing.T, parallelism int) *DB {
 }
 
 // orderValues orders two result values as ORDER BY does by default:
-// nulls after every value.
+// nulls after every value, and NaN above every other number.
 func orderValues(a, b any) int {
 	if a == nil || b == nil {
 		return cmp.Compare(btoi(a == nil), btoi(b == nil))
+	}
+	x, isFloat := a.(float64)
+	y, isFloatToo := b.(float64)
+	if xNaN, yNaN := isFloat && math.IsNaN(x), isFloatToo && math.IsNaN(y); xNaN || yNaN {
+		return cmp.Compare(btoi(xNaN), btoi(yNaN))
 	}
 	return cmpAny(a, b)
 }
