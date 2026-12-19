@@ -42,6 +42,7 @@ func TestParse_Precedence(t *testing.T) {
 		{"a - -1", `("a" - -1)`},
 		{"a--1\n", `"a"`},
 		{"a -- comment\n+ 1", `("a" + 1)`},
+		{"a -- comment\r+ 1", `("a" + 1)`},
 		{"a - -- comment\n1", `("a" - 1)`},
 		{"a * -2.5", `("a" * -2.5)`},
 		{"-(3)", `-3`},

@@ -41,7 +41,7 @@ func lexSQL(src string) ([]token, error) {
 		case unicode.IsSpace(c):
 			i += size
 		case strings.HasPrefix(src[i:], "--"):
-			end := strings.IndexByte(src[i:], '\n')
+			end := strings.IndexAny(src[i:], "\r\n")
 			if end < 0 {
 				end = len(src) - i
 			}
