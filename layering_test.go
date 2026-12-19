@@ -27,12 +27,22 @@ func TestLayering(t *testing.T) {
 		if len(r.allow) > 0 {
 			allowed += " and " + strings.Join(r.allow, ", ")
 		}
-		out, err := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./"+r.pkg).Output()
+		// -test holds the package's tests to the same rule.
+		cmd := exec.Command("go", "list", "-deps", "-test", "-f", "{{if not .Standard}}{{.ImportPath}}{{end}}", "./"+r.pkg)
+		out, err := cmd.Output()
 		if err != nil {
-			t.Fatalf("go list %s: %v", r.pkg, err)
+			var stderr []byte
+			if ee, ok := err.(*exec.ExitError); ok {
+				stderr = ee.Stderr
+			}
+			t.Fatalf("go list %s: %v\n%s", r.pkg, err, stderr)
 		}
-		for dep := range strings.FieldsSeq(string(out)) {
-			dep = strings.TrimPrefix(dep, mod)
+		for line := range strings.Lines(string(out)) {
+			dep, _, _ := strings.Cut(strings.TrimSpace(line), " ")
+			dep = strings.TrimSuffix(strings.TrimPrefix(dep, mod), ".test")
+			if dep == "" {
+				continue
+			}
 			switch {
 			case dep == r.pkg:
 			case r.allow != nil && !slices.Contains(r.allow, dep):
