@@ -3,6 +3,7 @@ package plan
 import (
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Scalar is a value computed for each row or, after aggregation, for each
@@ -14,7 +15,8 @@ type Scalar interface {
 // ColRef is a column's value. After aggregation it names a group column.
 type ColRef struct{ Name string }
 
-// Const is a literal: int64, float64, string, bool, or nil for NULL.
+// Const is a literal: int64, float64, string, bool, time.Time, or nil for
+// NULL.
 type Const struct{ Value any }
 
 type ArithOp uint8
@@ -270,6 +272,8 @@ func constText(v any) string {
 		return s
 	case string:
 		return "'" + strings.ReplaceAll(x, "'", "''") + "'"
+	case time.Time:
+		return "TIMESTAMP '" + x.UTC().Format("2006-01-02 15:04:05.999999999") + "'"
 	}
 	return "?"
 }

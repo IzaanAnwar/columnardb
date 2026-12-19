@@ -40,7 +40,11 @@ Columnar is **not**:
   Arithmetic (`+ - * / %`) and the timestamp functions `EXTRACT(field
   FROM t)` and `DATE_TRUNC('unit', t)` work in `GROUP BY` keys, inside
   aggregates of one column and over group columns and aggregates, as in
-  `SUM(x) / COUNT(*)`; `WHERE` compares a column with constants. There are
+  `SUM(x) / COUNT(*)`; `WHERE` compares a column with constants, which
+  may be dates written `DATE '1998-12-01'` or `CAST('1998-12-01' AS
+  DATE)`, moved by `+` or `-` `INTERVAL '90' DAY` (or `WEEK`, `MONTH`,
+  `YEAR`); `+`, `-` and `*` on number constants fold exactly as
+  decimals, so `0.06 + 0.01` is `0.07`. There are
   no joins, subqueries, `SELECT DISTINCT`, other functions or `CASE`, and
   no `INSERT`, `UPDATE` or `DELETE` statements: rows are inserted and
   deleted through the Go API or the CLI. As in SQL, `GROUP BY` without `ORDER BY` returns groups in no
