@@ -148,8 +148,10 @@ func (l *chunkLoader) remap() {
 	}
 }
 
+// A quoted empty CSV field is an empty string, and no value in a column of
+// any other type: tools that quote every field write a missing number as "".
 func appendCell(t target, c cell) error {
-	if c.isNull {
+	if c.isNull || (c.kind == kindText && c.text == "" && t.typ != columnardb.String) {
 		if !t.nullable {
 			return errNotNullable
 		}

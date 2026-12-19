@@ -20,8 +20,9 @@ type csvParser struct {
 	comma   byte
 	lenient bool
 	fields  []string
-	line    int // line number of the parse position
-	start   int // line number the last record started on
+	quoted  []bool // quoted[i]: fields[i] was in quotes, so "" is a value
+	line    int    // line number of the parse position
+	start   int    // line number the last record started on
 }
 
 // record parses the record starting at s[pos:] into p.fields and returns
@@ -34,10 +35,12 @@ func (p *csvParser) record(s string, pos int) (next int, ok bool, err error) {
 	}
 	p.start = p.line
 	p.fields = p.fields[:0]
+	p.quoted = p.quoted[:0]
 	for {
 		var f string
-		if pos < len(s) && s[pos] == '"' {
-			f, pos, err = p.quoted(s, pos+1)
+		isQuoted := pos < len(s) && s[pos] == '"'
+		if isQuoted {
+			f, pos, err = p.quotedField(s, pos+1)
 		} else {
 			f, pos, err = p.unquoted(s, pos)
 		}
@@ -45,6 +48,7 @@ func (p *csvParser) record(s string, pos int) (next int, ok bool, err error) {
 			return 0, false, err
 		}
 		p.fields = append(p.fields, f)
+		p.quoted = append(p.quoted, isQuoted)
 		if pos == len(s) {
 			return pos, true, nil
 		}
@@ -125,9 +129,9 @@ func (p *csvParser) fieldEnd(s string, pos int) int {
 // below it, so the lowest mark is exact.
 func zeroBytes(w uint64) uint64 { return (w - lowBits) &^ w & highBits }
 
-// quoted returns the field whose content starts at s[pos:], after its
+// quotedField returns the field whose content starts at s[pos:], after its
 // opening quote, and the offset just past its closing quote.
-func (p *csvParser) quoted(s string, pos int) (string, int, error) {
+func (p *csvParser) quotedField(s string, pos int) (string, int, error) {
 	escaped := false
 	for i := pos; ; {
 		q := strings.IndexByte(s[i:], '"')
