@@ -33,40 +33,6 @@ var (
 // created in.
 func SyncDir(dir string) (synced bool, err error) { return syncDir(dir, Full) }
 
-// SyncAncestors syncs every directory above dir, up to the file system
-// root, so that the entries leading to dir survive a crash whichever of
-// them a caller created, now or in an earlier attempt that failed. It
-// follows symbolic links to the directories that hold the real entries. A
-// directory it may not open for reading, such as an execute-only parent,
-// cannot be synced and is skipped, like one whose file system cannot sync
-// directories; any other error is returned. It is meant for the
-// directories a datastore is created in, which it does not own.
-func SyncAncestors(dir string) error {
-	real, err := filepath.EvalSymlinks(dir)
-	if err != nil {
-		return fmt.Errorf("resolve %s: %w", dir, err)
-	}
-	if real, err = filepath.Abs(real); err != nil {
-		return fmt.Errorf("resolve %s: %w", dir, err)
-	}
-	for d := filepath.Dir(real); ; d = filepath.Dir(d) {
-		f, err := os.Open(d)
-		if err != nil && !errors.Is(err, os.ErrPermission) {
-			return fmt.Errorf("open dir for sync: %w", err)
-		}
-		if err == nil {
-			_, err = syncOpenDir(f, Full)
-			_ = f.Close()
-			if err != nil {
-				return err
-			}
-		}
-		if filepath.Dir(d) == d {
-			return nil
-		}
-	}
-}
-
 // OrderDir puts a barrier after the entries created, renamed or removed in
 // a directory: they reach the disk before any later write, and are durable
 // once a later SyncDir or Full on the same device returns.

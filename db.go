@@ -98,6 +98,9 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 	if err := schema.ValidateSchema(s); err != nil {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
+	// One path for every step: the root made, synced, written and opened
+	// is then the same directory.
+	dir = filepath.Clean(dir)
 	for _, d := range []string{dir, filepath.Join(dir, segmentsDir), filepath.Join(dir, walDir)} {
 		if err := os.MkdirAll(d, 0o755); err != nil {
 			return nil, fmt.Errorf("columnardb: create %s: %w", d, err)
