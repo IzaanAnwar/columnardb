@@ -48,6 +48,19 @@ func splitCSV(r io.Reader, comma byte, want int) ([][]string, error) {
 	}
 }
 
+// lfOnly rewrites CRLF to LF in every field, as encoding/csv does inside
+// quoted fields, so records can be compared with its for their structure.
+func lfOnly(recs [][]string) [][]string {
+	out := make([][]string, len(recs))
+	for i, r := range recs {
+		out[i] = make([]string, len(r))
+		for j, f := range r {
+			out[i][j] = strings.ReplaceAll(f, "\r\n", "\n")
+		}
+	}
+	return out
+}
+
 func readStdlib(input string, comma byte) ([][]string, error) {
 	r := csv.NewReader(strings.NewReader(input))
 	r.Comma = rune(comma)
@@ -97,7 +110,7 @@ func TestCSVParser_MatchesEncodingCSV(t *testing.T) {
 				if (err != nil) != (wantErr != nil) {
 					t.Fatalf("chunks of %d: error %v, encoding/csv error %v", chunkRows, err, wantErr)
 				}
-				if err == nil && !slices.EqualFunc(got, want, slices.Equal) {
+				if err == nil && !slices.EqualFunc(lfOnly(got), want, slices.Equal) {
 					t.Fatalf("chunks of %d: got %q, encoding/csv gives %q", chunkRows, got, want)
 				}
 			}
@@ -143,8 +156,11 @@ func TestCSVParser_RandomRoundTrip(t *testing.T) {
 			if err != nil {
 				t.Fatalf("comma %q, chunks of %d: %v", comma, chunkRows, err)
 			}
-			if !slices.EqualFunc(got, expected, slices.Equal) {
+			if !slices.EqualFunc(lfOnly(got), expected, slices.Equal) {
 				t.Fatalf("comma %q, chunks of %d: records differ from encoding/csv", comma, chunkRows)
+			}
+			if comma == ',' && !slices.EqualFunc(got, want, slices.Equal) {
+				t.Fatalf("chunks of %d: records differ from the ones written", chunkRows)
 			}
 		}
 	}
@@ -347,5 +363,23 @@ func TestImport_EmptyFieldsOutsideCSVKeepTheirMeaning(t *testing.T) {
 				t.Fatalf("got\n%s\nwant it to end %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// The bytes between a field's quotes are its value: a CRLF inside one is
+// kept, as RFC 4180 has it, not rewritten to LF as encoding/csv does.
+func TestImport_QuotedCRLFIsKept(t *testing.T) {
+	t.Parallel()
+	tmp := t.TempDir()
+	dir := filepath.Join(tmp, "db")
+	if _, err := runCLI(t, "", "import", dir, writeFile(t, tmp, "in.csv", "id,s\r\n1,\"a\r\nb\"\r\n2,\"c\nd\"\r\n")); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runCLI(t, "", "query", dir, "SELECT COUNT(*) FROM t WHERE s = 'a\r\nb' OR s = 'c\nd'", "-o", "csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.TrimSpace(out); !strings.HasSuffix(got, "\n2") {
+		t.Fatalf("got\n%s\nwant both rows found by their own line breaks", got)
 	}
 }
