@@ -133,10 +133,13 @@ func globalWidth(segs []*format.Segment, k schema.Column) (width uint, base int6
 	return intWidth(lo, hi)
 }
 
-// fill sets dst[i] to the packed key of row rows[i] of block blk; tmp is
-// scratch of at least len(rows) words.
-func (p *keyPacker) fill(blk int, rows []int32, dst, tmp []uint64) error {
+// fill sets dst[i] to the packed key of row rows[i] of block blk, less
+// the returned bias; tmp is scratch of at least len(rows) words.
+func (p *keyPacker) fill(blk int, rows []int32, dst, tmp []uint64) (bias uint64, err error) {
 	dst = dst[:len(rows)]
+	if bias, ok, err := p.fillSingle(blk, rows, dst); ok || err != nil {
+		return bias, err
+	}
 	clear(dst)
 	for i, col := range p.cols {
 		if col < 0 {
@@ -144,7 +147,7 @@ func (p *keyPacker) fill(blk int, rows []int32, dst, tmp []uint64) error {
 		}
 		cv, err := p.seg.Chunk(col, blk)
 		if err != nil {
-			return err
+			return 0, err
 		}
 		var delta uint64
 		if p.keys[i].Type == schema.TypeBool {
@@ -154,21 +157,44 @@ func (p *keyPacker) fill(blk int, rows []int32, dst, tmp []uint64) error {
 			gatherOffsets(cv, rows, tmp)
 			delta = uint64(cv.Base-p.bases[i]) + 1
 		}
-		shift := p.shifts[i]
-		valid := format.Words(cv.Valid)
-		if valid == nil {
-			for j := range dst {
-				dst[j] |= (tmp[j] + delta) << shift
-			}
-			continue
+		packColumn(dst, tmp[:len(dst)], rows, format.Words(cv.Valid), delta, p.shifts[i])
+	}
+	return 0, nil
+}
+
+// fillSingle serves a key of one integer or dictionary column without
+// nulls: its offsets are the packed keys less a constant bias, so they
+// need no pass beyond the gather.
+func (p *keyPacker) fillSingle(blk int, rows []int32, dst []uint64) (bias uint64, ok bool, err error) {
+	if len(p.cols) != 1 || p.cols[0] < 0 || p.keys[0].Type == schema.TypeBool {
+		return 0, false, nil
+	}
+	col := p.cols[0]
+	if p.seg.Footer.Columns[col].Chunks[blk].Nulls != 0 {
+		return 0, false, nil
+	}
+	cv, err := p.seg.Chunk(col, blk)
+	if err != nil {
+		return 0, false, err
+	}
+	gatherOffsets(cv, rows, dst)
+	return uint64(cv.Base-p.bases[0]) + 1, true, nil
+}
+
+// packColumn ORs one column's packed field, offset plus delta shifted
+// into place, into dst; a null row's field stays zero.
+func packColumn(dst, offs []uint64, rows []int32, valid []uint64, delta uint64, shift uint) {
+	if valid == nil {
+		for j, o := range offs {
+			dst[j] |= (o + delta) << shift
 		}
-		for j, r := range rows {
-			if isValid(valid, r) {
-				dst[j] |= (tmp[j] + delta) << shift
-			}
+		return
+	}
+	for j, r := range rows {
+		if isValid(valid, r) {
+			dst[j] |= (offs[j] + delta) << shift
 		}
 	}
-	return nil
 }
 
 // decode sets key to the key words and null mask words (see keyColumn) of

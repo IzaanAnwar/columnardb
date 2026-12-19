@@ -10,8 +10,9 @@ import (
 func (w *groupWorker) update(sl *stateSlot, blk int, rows []int32, gids []uint32) error {
 	a := sl.agg
 	st := w.states
+	small := w.groups <= smallGroups
 	if a.fn == aggCountAll {
-		st.addCounts(sl, gids)
+		w.addCounts(sl, gids, small)
 		return nil
 	}
 	col := w.seg.ColumnIndex(a.col.Name)
@@ -26,7 +27,7 @@ func (w *groupWorker) update(sl *stateSlot, blk int, rows []int32, gids []uint32
 	b.vrows, b.vgids = resize(b.vrows, len(rows)), resize(b.vgids, len(gids))
 	rows, gids = keepValid(format.Words(cv.Valid), rows, gids, b.vrows, b.vgids)
 	if a.fn == aggCount {
-		st.addCounts(sl, gids)
+		w.addCounts(sl, gids, small)
 		return nil
 	}
 	switch t := a.col.Type; t {
@@ -45,6 +46,11 @@ func (w *groupWorker) update(sl *stateSlot, blk int, rows []int32, gids []uint32
 			base = 0
 		} else {
 			gatherOffsets(cv, rows, b.tmp)
+		}
+		if small && sl.kind == stateIntSum && (cv.Enc == format.EncConst || cv.Width <= 4) {
+			b.small.add(gids, b.tmp)
+			st.foldIntSums(sl, &b.small, w.groups, int64(base))
+			return nil
 		}
 		for i, off := range b.tmp {
 			b.ints[i] = int64(base + off)
@@ -69,4 +75,13 @@ func (w *groupWorker) updateStrings(sl *stateSlot, col int, cv format.ChunkView,
 		w.states.addString(sl, gids[i], get(int(r)))
 	}
 	return nil
+}
+
+func (w *groupWorker) addCounts(sl *stateSlot, gids []uint32, small bool) {
+	if !small {
+		w.states.addCounts(sl, gids)
+		return
+	}
+	w.buf.small.count(gids)
+	w.states.foldCounts(sl, &w.buf.small, w.groups)
 }

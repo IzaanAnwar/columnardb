@@ -68,6 +68,7 @@ type groupBuffers struct {
 	ints                  []int64
 	floats                []float64
 	misses                []int
+	small                 smallTables
 }
 
 func newGroupWorker(keys []schema.Column, states *groupStates, plan *groupPlan) *groupWorker {
@@ -134,9 +135,9 @@ func (w *groupWorker) consume(s *blockSel) error {
 		}
 	}
 	b := w.buf
-	b.rows = selectedRows(s.bits, s.rows, b.rows)
-	for start := 0; start < len(b.rows); start += groupBatchRows {
-		rows := b.rows[start:min(start+groupBatchRows, len(b.rows))]
+	all := b.selected(s)
+	for start := 0; start < len(all); start += groupBatchRows {
+		rows := all[start:min(start+groupBatchRows, len(all))]
 		b.gids = resize(b.gids, len(rows))
 		if err := w.groupIDs(s.blk, rows, b.gids); err != nil {
 			return err
@@ -148,6 +149,16 @@ func (w *groupWorker) consume(s *blockSel) error {
 		}
 	}
 	return nil
+}
+
+// selected lists the selected rows of s, read-only: every unfiltered
+// block of at most DefaultBlockRows rows shares ascendingRows.
+func (b *groupBuffers) selected(s *blockSel) []int32 {
+	if all := ascendingRows(); s.bits == nil && s.rows <= len(all) {
+		return all[:s.rows]
+	}
+	b.rows = selectedRows(s.bits, s.rows, b.rows)
+	return b.rows
 }
 
 // groupBatchRows is how many rows go through each step at a time: few

@@ -16,15 +16,24 @@ func (w *groupWorker) groupIDs(blk int, rows []int32, gids []uint32) error {
 	b := w.buf
 	b.packed = resize(b.packed, len(rows))
 	b.tmp = resize(b.tmp, len(rows))
-	if err := w.packer.fill(blk, rows, b.packed, b.tmp); err != nil {
+	bias, err := w.packer.fill(blk, rows, b.packed, b.tmp)
+	if err != nil {
 		return err
 	}
 	if w.direct {
 		for i, p := range b.packed {
-			gids[i] = uint32(p)
-			w.present.Set(int(p))
+			gids[i] = uint32(p + bias)
+			w.present.Set(int(p + bias))
 		}
 		return nil
+	}
+	if lookupDense(w.dense[bias:], b.packed, gids) {
+		return nil
+	}
+	if bias != 0 {
+		for i := range b.packed {
+			b.packed[i] += bias
+		}
 	}
 	// A key's first row in the block is resolved once; its other rows
 	// wait for it, marked pending in the array meanwhile.
@@ -163,4 +172,17 @@ func (w *groupWorker) groupKey(g uint32, buf []uint64) []uint64 {
 	}
 	w.global.decode(pk, w.cols, buf)
 	return buf
+}
+
+// lookupDense sets gids from dense, which holds group id + 1 by packed key,
+// and reports whether every key had a group. It does not branch per row:
+// once a segment's keys are known, every batch takes this path alone.
+func lookupDense(dense []uint32, packed []uint64, gids []uint32) bool {
+	found := ^uint32(0)
+	for i, p := range packed {
+		g := dense[p]
+		found = min(found, g)
+		gids[i] = g - 1
+	}
+	return found != 0
 }
