@@ -19,15 +19,38 @@ var ErrUnsynced = errors.New("renamed into place, directory sync failed")
 var (
 	Full    = (*os.File).Sync
 	Barrier = barrier
-	// Rename is os.Rename; tests swap it to see where it falls among syncs.
-	Rename = os.Rename
+	// Rename renames a file, replacing any at the new path even while a
+	// reader holds that open with OpenShared. Tests swap it to see where it
+	// falls among syncs.
+	Rename = rename
 )
 
 // SyncDir fsyncs a directory so that entries created, renamed or removed
 // in it survive a crash. It reports whether the directory was synced: a
 // Unix file system that cannot sync directories is no error, but leaves
-// nothing safe to remove on the strength of those entries.
+// nothing safe to remove on the strength of those entries. A directory it
+// may not open is an error: see SyncParent for the one a datastore is
+// created in.
 func SyncDir(dir string) (synced bool, err error) { return syncDir(dir, Full) }
+
+// SyncParent syncs the directory holding dir, so that dir's entry there
+// survives a crash. It is meant for the directory a datastore is created
+// in, which the datastore does not own: one it may not open for reading,
+// such as an execute-only directory, cannot be synced and is skipped, like
+// one whose file system cannot sync directories. Any other error is
+// returned.
+func SyncParent(dir string) error {
+	f, err := os.Open(parentDir(dir))
+	if errors.Is(err, os.ErrPermission) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("open dir for sync: %w", err)
+	}
+	defer f.Close()
+	_, err = syncOpenDir(f, Full)
+	return err
+}
 
 // OrderDir puts a barrier after the entries created, renamed or removed in
 // a directory: they reach the disk before any later write, and are durable
@@ -43,6 +66,10 @@ func syncDir(dir string, sync func(*os.File) error) (bool, error) {
 		return false, fmt.Errorf("open dir for sync: %w", err)
 	}
 	defer d.Close()
+	return syncOpenDir(d, sync)
+}
+
+func syncOpenDir(d *os.File, sync func(*os.File) error) (bool, error) {
 	if err := sync(d); err != nil {
 		if !isUnsupported(err) {
 			return false, fmt.Errorf("sync dir: %w", err)

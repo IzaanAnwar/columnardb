@@ -5,7 +5,7 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
-	"os"
+	"io"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
@@ -33,7 +33,7 @@ func WriteDeletes(path string, deleted bitset.Bits, rows uint64) error {
 
 // ReadDeletes reads a deletion vector for a segment of rows rows.
 func ReadDeletes(path string, rows uint64) (bitset.Bits, error) {
-	data, err := os.ReadFile(path)
+	data, err := readShared(path)
 	if err != nil {
 		return nil, fmt.Errorf("read deletion vector: %w", err)
 	}
@@ -53,4 +53,13 @@ func ReadDeletes(path string, rows uint64) (bitset.Bits, error) {
 		out[i] = binary.LittleEndian.Uint64(data[16+i*8:])
 	}
 	return out, nil
+}
+
+func readShared(path string) ([]byte, error) {
+	f, err := fsutil.OpenShared(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
 }

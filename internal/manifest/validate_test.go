@@ -2,10 +2,12 @@ package manifest
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
@@ -32,6 +34,9 @@ func TestLoad_RejectsSegmentsItDidNotName(t *testing.T) {
 		{name: "deletion file outside", spoil: func(m *Manifest) { m.Segments[1].DeleteFile = "../victim" }},
 		{name: "deletion file of another segment", spoil: func(m *Manifest) { m.Segments[1].DeleteFile = "segments/000000000001.3.del" }},
 		{name: "next id already in use", spoil: func(m *Manifest) { m.NextSegmentID = 2 }},
+		{name: "next id zero without segments", spoil: func(m *Manifest) { m.NextSegmentID = 0; m.Segments = nil }},
+		{name: "schema version zero", spoil: func(m *Manifest) { m.Schema.Version = 0 }},
+		{name: "no schema", spoil: func(m *Manifest) { m.Schema = nil }},
 		{name: "repeated id", spoil: func(m *Manifest) { m.Segments[1].ID = 1; m.Segments[1].File = m.Segments[0].File }},
 		{name: "more deleted than rows", spoil: func(m *Manifest) { m.Segments[1].Deleted = 11 }},
 	}
@@ -54,8 +59,44 @@ func TestLoad_RejectsSegmentsItDidNotName(t *testing.T) {
 			t.Parallel()
 			m := good()
 			tt.spoil(m)
-			if _, _, err := Load(write(t, m)); err == nil {
+			if _, _, err := Load(write(t, m)); !errors.Is(err, format.ErrCorrupt) {
+				t.Fatalf("Load = %v, want ErrCorrupt", err)
+			}
+		})
+	}
+}
+
+// The format version is read first: without one the manifest is corrupt,
+// and with one this release does not know it is unsupported, whatever the
+// rest of the file holds.
+func TestLoad_ReadsTheFormatFirst(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name, data  string
+		corrupt     bool
+		unsupported bool
+	}{
+		{name: "null", data: "null", corrupt: true},
+		{name: "missing format", data: `{"generation":1}`, corrupt: true},
+		{name: "format zero", data: `{"format":0}`, corrupt: true},
+		{name: "future layout", data: `{"format":2,"schema":"future layout"}`, unsupported: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, FileName), []byte(tt.data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			_, _, err := Load(dir)
+			if err == nil {
 				t.Fatal("Load accepted it")
+			}
+			if errors.Is(err, format.ErrCorrupt) != tt.corrupt {
+				t.Errorf("Load = %v; ErrCorrupt %v, want %v", err, !tt.corrupt, tt.corrupt)
+			}
+			if errors.Is(err, ErrUnsupportedFormat) != tt.unsupported {
+				t.Errorf("Load = %v; unsupported format %v, want %v", err, !tt.unsupported, tt.unsupported)
 			}
 		})
 	}

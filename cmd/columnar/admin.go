@@ -20,7 +20,7 @@ func createCmd(fs *flag.FlagSet, in io.Reader, out io.Writer) func(context.Conte
 		if err != nil {
 			return err
 		}
-		db, err := columnardb.Create(args[0], s)
+		db, err := create(args[0], s)
 		if err != nil {
 			return err
 		}

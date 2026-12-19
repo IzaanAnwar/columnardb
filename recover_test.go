@@ -20,6 +20,8 @@ func crash(t *testing.T, db *DB) {
 	t.Helper()
 	db.mu.Lock()
 	db.isClosed = true
+	db.closed = make(chan struct{})
+	close(db.closed)
 	db.releaseSegments()
 	if db.log != nil {
 		_ = db.log.Close()
@@ -138,6 +140,34 @@ func TestOpen_DetectsCorruptSegment(t *testing.T) {
 	_, err = db.Query().Where(Gt("id", 10)).Count(context.Background())
 	if !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("query over corrupt data: err = %v, want ErrCorrupt", err)
+	}
+}
+
+// A first flush would publish segment id 0, which the next Open rejects.
+func TestOpen_RejectsNextSegmentIDZero(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	m, _, err := manifest.Load(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m.NextSegmentID = 0
+	if _, err := manifest.Save(dir, m); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err == nil {
+		db.Close()
+	}
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("open: %v, want ErrCorrupt", err)
 	}
 }
 

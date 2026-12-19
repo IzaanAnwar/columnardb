@@ -7,11 +7,11 @@ import (
 	"hash/crc32"
 	"math"
 	"math/bits"
-	"os"
 	"sync"
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
@@ -46,7 +46,7 @@ type OpenOptions struct {
 
 // Open memory-maps the segment file at path.
 func Open(path string, opts OpenOptions) (*Segment, error) {
-	f, err := os.Open(path)
+	f, err := fsutil.OpenShared(path)
 	if err != nil {
 		return nil, fmt.Errorf("format: open segment: %w", err)
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"sync"
 	"syscall"
 	"testing"
@@ -17,9 +18,7 @@ import (
 )
 
 // Directory permissions make a single step of a commit fail without test
-// hooks: a directory without read permission can still be renamed into
-// but not opened for fsync, and one without write permission takes no new
-// files.
+// hooks: a directory without write permission takes no new files.
 func skipWithoutPermissions(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -36,7 +35,7 @@ func chmod(t *testing.T, path string, mode os.FileMode) {
 
 // failAfterPublish makes the next commit fail once its manifest is renamed
 // into place, at the sync of the manifest's directory. With unsynced that
-// sync fails, which Windows counts as unsupported; otherwise the new
+// sync fails; otherwise the new
 // segments are hidden, so the manifest cannot be loaded. restore ends it.
 func failAfterPublish(t *testing.T, dir string, unsynced bool) (restore func()) {
 	t.Helper()
@@ -75,9 +74,6 @@ func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
 	for _, unsynced := range []bool{true, false} {
 		name := map[bool]string{true: "directory sync fails", false: "manifest fails to load"}[unsynced]
 		t.Run(name, func(t *testing.T) {
-			if unsynced && runtime.GOOS == "windows" {
-				t.Skip("Windows counts every directory sync error as unsupported")
-			}
 			dir := t.TempDir()
 			db, err := Create(dir, tinySchema)
 			if err != nil {
@@ -241,6 +237,230 @@ func TestInsert_FailedAutoFlushDoesNotInviteDuplicates(t *testing.T) {
 	}
 }
 
+// While automatic flushes keep failing, inserts stop once the buffer
+// holds four segments' rows, rather than growing it without bound.
+func TestInsert_PersistentFlushFailureStopsInserts(t *testing.T) {
+	t.Parallel()
+	skipWithoutPermissions(t)
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithSegmentRows(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	segs := filepath.Join(dir, segmentsDir)
+	chmod(t, segs, 0o500)
+	for i := 0; i < 4; i++ {
+		if err := db.InsertRow(int64(i), "accepted"); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	err = db.InsertRow(int64(4), "refused")
+	chmod(t, segs, 0o755)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("insert past four segments' rows: %v, want the flush's error", err)
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(4), "after the flush"); err != nil {
+		t.Fatalf("insert after a successful flush: %v", err)
+	}
+	if n := countRows(t, db); n != 5 {
+		t.Fatalf("rows = %d, want 5", n)
+	}
+}
+
+// A log whose sync failed may or may not hold the insert, and a retried
+// sync can succeed without having written it (fsyncgate): the writer takes
+// nothing more until a reopen reads what the log holds.
+// The bound holds for a batch too, not only for the rows already buffered.
+func TestInsert_PersistentFlushFailureRefusesALargeBatch(t *testing.T) {
+	t.Parallel()
+	skipWithoutPermissions(t)
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithSegmentRows(1), WithDurability(DurabilityFlush))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	segs := filepath.Join(dir, segmentsDir)
+	chmod(t, segs, 0o500)
+	defer chmod(t, segs, 0o755)
+	if err := db.InsertRow(int64(0), "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	b := db.NewBatch()
+	for i := 1; i <= 10; i++ {
+		if err := b.AppendRow(int64(i), "refused"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = db.InsertBatch(b)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("a batch past four segments' rows: %v, want the flush's error", err)
+	}
+	if db.mem.rows != 1 {
+		t.Fatalf("buffered rows = %d, want the 1 accepted", db.mem.rows)
+	}
+}
+
+func TestInsert_FailedLogSyncBreaksTheWriter(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(1), "synced"); err != nil {
+		t.Fatal(err)
+	}
+	old := fsutil.Full
+	t.Cleanup(func() { fsutil.Full = old })
+	fsutil.Full = func(f *os.File) error {
+		if filepath.Ext(f.Name()) == ".wal" {
+			return syscall.EIO
+		}
+		return old(f)
+	}
+	failed := db.InsertRow(int64(2), "unknown")
+	fsutil.Full = old
+	if !errors.Is(failed, syscall.EIO) {
+		t.Fatalf("insert whose log sync failed: %v, want EIO", failed)
+	}
+	if err := db.InsertRow(int64(3), "refused"); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("insert after a failed log sync: %v, want the sync's error", err)
+	}
+	if err := db.Close(); !errors.Is(err, syscall.EIO) {
+		t.Fatalf("close: %v, want the sync's error", err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if n := countRows(t, db, Eq("id", 3)); n != 0 {
+		t.Fatalf("the refused insert is in the datastore %d times", n)
+	}
+	if n := countRows(t, db, Eq("id", 1)); n != 1 {
+		t.Fatalf("rows with id 1 = %d, want 1", n)
+	}
+}
+
+// A reader in another process may hold the manifest, a segment or a
+// deletion vector open, the way it opens them, while the writer replaces
+// or removes it; Windows refuses that unless the reader shares deletion.
+func TestCommit_SucceedsWhileReadersHoldFilesOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithSegmentRows(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	for i := 0; i < 2; i++ {
+		if err := db.InsertRow(int64(i), "x"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := db.Delete(ctx, Eq("id", 0)); err != nil {
+		t.Fatal(err)
+	}
+	held := []string{filepath.Join(dir, manifest.FileName)}
+	for _, s := range db.man.Segments {
+		held = append(held, filepath.Join(dir, s.File))
+		if s.DeleteFile != "" {
+			held = append(held, filepath.Join(dir, s.DeleteFile))
+		}
+	}
+	for _, p := range held {
+		f, err := fsutil.OpenShared(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer f.Close()
+	}
+	if err := db.InsertRow(int64(2), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatalf("flush while a reader holds the manifest: %v", err)
+	}
+	if _, err := db.Compact(ctx); err != nil {
+		t.Fatalf("compaction while a reader holds its inputs: %v", err)
+	}
+	// Windows may keep a removed file pending deletion while a handle to it
+	// is open; either way it can no longer be opened.
+	for _, p := range held[1:] {
+		if _, err := os.Stat(p); err == nil {
+			t.Errorf("%s survived the compaction that made it obsolete", p)
+		}
+	}
+}
+
+// A directory that cannot be opened for reading cannot be synced, like one
+// whose file system does not support it: Create still works under it.
+func TestCreate_UnderAnExecuteOnlyParent(t *testing.T) {
+	t.Parallel()
+	skipWithoutPermissions(t)
+	parent := filepath.Join(t.TempDir(), "parent")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	chmod(t, parent, 0o311)
+	t.Cleanup(func() { chmod(t, parent, 0o755) })
+	dir := filepath.Join(parent, "db")
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatalf("create under an execute-only parent: %v", err)
+	}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if n := countRows(t, db); n != 1 {
+		t.Fatalf("rows = %d, want 1", n)
+	}
+}
+
+// Inside the datastore a directory that cannot be opened for its sync is
+// a failure: counting it as unsupported let a commit retire the log before
+// the segment's directory entry was ordered ahead of the manifest.
+func TestCommit_UnreadableSegmentsDirectoryFailsTheFlush(t *testing.T) {
+	t.Parallel()
+	skipWithoutPermissions(t)
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	logPath := wal.Path(filepath.Join(dir, walDir), db.log.Seq())
+	segs := filepath.Join(dir, segmentsDir)
+	chmod(t, segs, 0o311)
+	err = db.Flush()
+	chmod(t, segs, 0o755)
+	if err == nil {
+		t.Fatal("flush succeeded although the segments directory could not be synced")
+	}
+	if !allExist(logPath) {
+		t.Fatal("the failed flush removed the log holding its rows")
+	}
+}
+
 func TestInsertBatch_RejectsBatchFromAnotherLayout(t *testing.T) {
 	t.Parallel()
 	ab := &Schema{Columns: []Column{{Name: "a", Type: Int64}, {Name: "b", Type: Int64}}}
@@ -261,6 +481,50 @@ func TestInsertBatch_RejectsBatchFromAnotherLayout(t *testing.T) {
 	}
 	if err := second.InsertBatch(b); err == nil {
 		t.Fatal("a batch laid out as (a, b) was inserted into a datastore laid out as (b, a)")
+	}
+}
+
+// Create takes over a directory only if it is empty or holds no more than
+// a failed Create could have left there.
+func TestCreate_RefusesARootHoldingOtherFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if db, err := Create(dir, tinySchema); err == nil {
+		db.Close()
+		t.Fatal("Create took over a directory holding notes.txt")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if !slices.Equal(names, []string{"notes.txt"}) {
+		t.Fatalf("the refused Create left %q, want only notes.txt", names)
+	}
+
+	retry := t.TempDir()
+	for _, d := range []string{segmentsDir, walDir} {
+		if err := os.Mkdir(filepath.Join(retry, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{lockFile, "." + manifest.FileName + ".tmp-123"} {
+		if err := os.WriteFile(filepath.Join(retry, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := Create(retry, tinySchema)
+	if err != nil {
+		t.Fatalf("Create over what a failed Create left: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
 	}
 }
 
@@ -353,4 +617,51 @@ func TestCompact_CloseDuringCompactionLeavesTheNextWriterAlone(t *testing.T) {
 	if err := db.Verify(context.Background()); err != nil {
 		t.Fatalf("verify: %v", err)
 	}
+}
+
+// A Close that finds another under way waits for it: until then the
+// writer lock is still held.
+func TestClose_ConcurrentCloseWaitsForTheFirst(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithSegmentRows(100))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := db.InsertRow(int64(i), "small"); err != nil {
+			t.Fatal(err)
+		}
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ctx := &pausingContext{Context: context.Background(), reached: make(chan struct{}), release: make(chan struct{})}
+	compacted := make(chan struct{})
+	go func() {
+		defer close(compacted)
+		_, _ = db.Compact(ctx)
+	}()
+	<-ctx.reached
+	first := make(chan error, 1)
+	go func() { first <- db.Close() }()
+	for !db.isClosing.Load() {
+		runtime.Gosched()
+	}
+	// Should the second Close not wait, it returns well before this.
+	time.AfterFunc(50*time.Millisecond, func() { close(ctx.release) })
+	if err := db.Close(); err != nil {
+		t.Fatalf("second close: %v", err)
+	}
+	next, err := Open(dir)
+	if err != nil {
+		t.Fatalf("open after the second close returned: %v", err)
+	}
+	if err := next.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-first; err != nil {
+		t.Fatalf("first close: %v", err)
+	}
+	<-compacted
 }

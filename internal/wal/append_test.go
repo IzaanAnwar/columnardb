@@ -3,6 +3,7 @@ package wal
 import (
 	"errors"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -56,23 +57,20 @@ type brokenFile struct{ *os.File }
 func (brokenFile) WriteAt([]byte, int64) (int, error) { return 0, errors.New("input/output error") }
 func (brokenFile) Truncate(int64) error               { return errors.New("input/output error") }
 
-// A writer that could not undo a failed append says so, even when no
-// record was ever acknowledged, so its log is not mistaken for empty.
-func TestAppend_UnrecoverableFailureIsReported(t *testing.T) {
+// A failed append whose partial record could not be cut off says so.
+func TestAppend_FailedCutOffIsReported(t *testing.T) {
 	t.Parallel()
 	w, err := Create(t.TempDir(), 1)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer w.Close()
-	if w.Err() != nil {
-		t.Fatalf("new writer reports %v", w.Err())
-	}
 	w.f = brokenFile{File: w.f.(*os.File)}
-	if err := w.Append([]byte("lost"), false); err == nil {
-		t.Fatal("failed write reported success")
+	err = w.Append([]byte("lost"), false)
+	if err == nil || !strings.Contains(err.Error(), "cutting it off failed") {
+		t.Fatalf("append = %v, want it to report the failed cut-off", err)
 	}
-	if w.Size() != 0 || w.Err() == nil {
-		t.Fatalf("size %d, Err %v; want size 0 and the error that stops appends", w.Size(), w.Err())
+	if w.Size() != 0 {
+		t.Fatalf("size %d after a failed append, want 0", w.Size())
 	}
 }

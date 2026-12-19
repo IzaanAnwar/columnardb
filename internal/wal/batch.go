@@ -99,20 +99,30 @@ func (r *reader) take(n uint64) []byte {
 	return b
 }
 
-// minColumnBytes is the least a column of n values occupies: a string
-// takes at least its one-byte length.
-func minColumnBytes(t schema.ColumnType, n int) int {
+// fitsColumn checks that a column of n values fits in the rest of the
+// record before anything is allocated for it, so a corrupt count cannot
+// demand more memory than the record holds: a value takes at least 8
+// bytes, a bool a bit and a string its one-byte length.
+func (r *reader) fitsColumn(t schema.ColumnType, n int) bool {
 	switch t {
 	case schema.TypeBool:
-		return 8 * bitset.Words(n)
+		return r.fitsWords(bitset.Words(n))
 	case schema.TypeString:
-		return n
+		return r.fits(n)
 	}
-	return 8 * n
+	return r.fitsWords(n)
 }
 
-// fits checks that n more bytes exist before anything is allocated for
-// them, so a corrupt count cannot demand more memory than the record holds.
+// fitsWords checks that n more 8-byte words exist. It divides rather than
+// multiplies, which could overflow.
+func (r *reader) fitsWords(n int) bool {
+	if r.err == nil && n > len(r.b)/8 {
+		r.err = fmt.Errorf("%w: wal batch needs %d more words, has %d bytes", format.ErrCorrupt, n, len(r.b))
+	}
+	return r.err == nil
+}
+
+// fits checks that n more bytes exist.
 func (r *reader) fits(n int) bool {
 	if r.err == nil && n > len(r.b) {
 		r.err = fmt.Errorf("%w: wal batch needs %d more bytes, has %d", format.ErrCorrupt, n, len(r.b))
@@ -137,17 +147,17 @@ func DecodeBatch(payload []byte, types []schema.ColumnType) ([]*vector.Vector, e
 	if r.err == nil && cols != uint64(len(types)) {
 		return nil, fmt.Errorf("wal: batch has %d columns, schema has %d", cols, len(types))
 	}
-	if r.err == nil && n64 > uint64(len(payload))*8 {
+	if r.err == nil && (n64 > uint64(len(payload))*8 || n64 > math.MaxInt) {
 		return nil, fmt.Errorf("wal: implausible row count %d", n64)
 	}
 	n := int(n64)
 	vecs := make([]*vector.Vector, len(types))
 	for c, t := range types {
 		v := &vector.Vector{Type: t, N: n}
-		if flag := r.take(1); flag != nil && flag[0] == 1 && r.fits(8*bitset.Words(n)) {
+		if flag := r.take(1); flag != nil && flag[0] == 1 && r.fitsColumn(schema.TypeBool, n) {
 			v.Valid = r.words(n)
 		}
-		if !r.fits(minColumnBytes(t, n)) {
+		if !r.fitsColumn(t, n) {
 			return nil, r.err
 		}
 		switch t {

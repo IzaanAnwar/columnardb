@@ -26,7 +26,7 @@ func (db *DB) flushLocked() error {
 	if err := db.flushRows(); err != nil {
 		return err
 	}
-	db.flushAt = 0
+	db.flushAt, db.flushErr = 0, nil
 	return nil
 }
 
@@ -36,11 +36,10 @@ func (db *DB) flushRows() error {
 	if err != nil {
 		return err
 	}
-	if db.log.Size() == 0 && db.log.Err() == nil {
+	if db.log.Size() == 0 {
 		// The buffer holds no row of the current log, only rows replayed
 		// from earlier ones or, without a log, inserted unlogged: retiring
-		// the earlier logs suffices, and the empty one stays in use. A log
-		// that failed an append may hold a partial record, so it rotates.
+		// the earlier logs suffices, and the empty one stays in use.
 		m.WALFlushed = db.log.Seq() - 1
 		if _, err := db.commitManifest(m, written); err != nil {
 			return err
@@ -159,7 +158,7 @@ func (db *DB) commitManifest(m *manifest.Manifest, written []string) (synced boo
 	synced, err = manifest.Save(db.dir, m)
 	if err != nil {
 		if errors.Is(err, fsutil.ErrUnsynced) {
-			db.broken = fmt.Errorf("columnardb: a commit may not be durable, reopen the datastore: %w", err)
+			db.broken = fmt.Errorf("%w: a commit may not be durable: %w", ErrBroken, err)
 			return false, db.broken
 		}
 		removeFiles(db, written)
@@ -173,7 +172,7 @@ func (db *DB) commitManifest(m *manifest.Manifest, written []string) (synced boo
 	}
 	if err != nil {
 		// The manifest on disk has retired the log this handle writes to.
-		db.broken = fmt.Errorf("columnardb: a commit is on disk but not loaded, reopen the datastore: %w", err)
+		db.broken = fmt.Errorf("%w: a commit is on disk but not loaded: %w", ErrBroken, err)
 		return false, db.broken
 	}
 	return synced, nil

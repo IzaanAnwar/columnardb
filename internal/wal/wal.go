@@ -3,10 +3,12 @@
 // files: rows accumulate in memory and in the log, and only become a
 // segment once there are enough of them.
 //
-// A log file is a sequence of records: length uint32 | crc32c uint32 |
-// payload, with a non-empty payload. A crash can leave a torn last record;
-// replay stops there. A damaged record with intact data after it is
-// corruption, never silently cut off.
+// A log file is a sequence of records: length uint32 | crc32c of the
+// length uint32 | crc32c of the payload uint32 | payload, with a non-empty
+// payload. A crash can leave a torn last record; replay stops there. A
+// damaged record with intact data after it is corruption, never silently
+// cut off. The length has its own checksum so that a damaged one is told
+// apart from a record the crash cut short.
 package wal
 
 import (
@@ -28,7 +30,7 @@ import (
 
 const (
 	fileSuffix   = ".wal"
-	recordHeader = 8
+	recordHeader = 12
 	// MaxRecord bounds one record, for the writer and the reader alike.
 	MaxRecord = 1 << 30
 )
@@ -52,9 +54,6 @@ type Writer struct {
 	seq  uint64
 	buf  []byte
 	size int64
-	// err is set when a failed append could not be undone; the log may
-	// then hold a partial record that would hide every later one.
-	err error
 }
 
 // Path returns the file name of log seq in dir.
@@ -79,7 +78,9 @@ func Create(dir string, seq uint64) (*Writer, error) {
 }
 
 // OpenAppend reopens log seq after replay, cutting it at validBytes so a
-// torn tail is dropped before new records follow it.
+// torn tail is dropped before new records follow it. Like Create it puts a
+// barrier after the log's directory entry: whoever created the log may
+// have failed before doing so.
 func OpenAppend(dir string, seq uint64, validBytes int64) (*Writer, error) {
 	path := Path(dir, seq)
 	if err := os.Truncate(path, validBytes); err != nil {
@@ -87,6 +88,10 @@ func OpenAppend(dir string, seq uint64, validBytes int64) (*Writer, error) {
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY, 0o644)
 	if err != nil {
+		return nil, fmt.Errorf("wal: open: %w", err)
+	}
+	if err := fsutil.OrderDir(dir); err != nil {
+		_ = f.Close()
 		return nil, fmt.Errorf("wal: open: %w", err)
 	}
 	return &Writer{f: f, seq: seq, size: validBytes}, nil
@@ -98,18 +103,11 @@ func (w *Writer) Seq() uint64 { return w.seq }
 // Size returns the bytes written so far.
 func (w *Writer) Size() int64 { return w.size }
 
-// Err returns the error that made the writer refuse appends, or nil. Such
-// a log may hold a partial record even when Size is zero.
-func (w *Writer) Err() error { return w.err }
-
 // Append writes one record with a single write call, and fsyncs it when
 // sync is set. If the write fails, the partial record is cut off so the
-// next append is still recoverable; if that fails too, the writer refuses
-// further appends.
+// next append is still recoverable; the error says if that failed too, in
+// which case the log may hold a partial record that hides any later one.
 func (w *Writer) Append(payload []byte, sync bool) error {
-	if w.err != nil {
-		return w.err
-	}
 	if len(payload) == 0 || len(payload) > MaxRecord {
 		return fmt.Errorf("wal: record of %d bytes, want 1 to %d", len(payload), MaxRecord)
 	}
@@ -119,12 +117,12 @@ func (w *Writer) Append(payload []byte, sync bool) error {
 	}
 	b := w.buf[:n]
 	binary.LittleEndian.PutUint32(b, uint32(len(payload)))
-	binary.LittleEndian.PutUint32(b[4:], crc32.Checksum(payload, castagnoli))
+	binary.LittleEndian.PutUint32(b[4:], crc32.Checksum(b[:4], castagnoli))
+	binary.LittleEndian.PutUint32(b[8:], crc32.Checksum(payload, castagnoli))
 	copy(b[recordHeader:], payload)
 	if _, err := w.f.WriteAt(b, w.size); err != nil {
 		if terr := w.f.Truncate(w.size); terr != nil {
-			w.err = fmt.Errorf("wal: unusable after a failed append (%w), cutting it off failed: %v", err, terr)
-			return w.err
+			return fmt.Errorf("wal: unusable after a failed append (%w), cutting it off failed: %w", err, terr)
 		}
 		return fmt.Errorf("wal: append: %w", err)
 	}
@@ -137,10 +135,18 @@ func (w *Writer) Append(payload []byte, sync bool) error {
 
 // Sync makes every appended record durable.
 func (w *Writer) Sync() error {
-	if err := w.f.Sync(); err != nil {
+	if err := syncFile(w.f); err != nil {
 		return fmt.Errorf("wal: sync: %w", err)
 	}
 	return nil
+}
+
+// syncFile syncs a log file through fsutil.Full, which tests swap.
+func syncFile(f file) error {
+	if f, ok := f.(*os.File); ok {
+		return fsutil.Full(f)
+	}
+	return f.Sync()
 }
 
 // Close closes the file.
@@ -148,8 +154,8 @@ func (w *Writer) Close() error { return w.f.Close() }
 
 // Replay calls fn with each intact record of log file path, in order, and
 // returns the length of the intact prefix. A torn last record (incomplete,
-// or failing its checksum with nothing but zeros after it) ends the log;
-// a damaged record followed by more data is ErrCorrupt.
+// or failing a checksum with nothing but zeros after it) ends the log; a
+// damaged record followed by more data is ErrCorrupt.
 func Replay(path string, fn func(payload []byte) error) (validBytes int64, err error) {
 	f, err := os.Open(path)
 	if err != nil {
@@ -171,12 +177,15 @@ func Replay(path string, fn func(payload []byte) error) (validBytes int64, err e
 		if _, err := io.ReadFull(r, hdr[:]); err != nil {
 			return validBytes, fmt.Errorf("wal: read %s: %w", path, err)
 		}
-		n := int64(binary.LittleEndian.Uint32(hdr[:]))
-		if n > remaining-recordHeader {
-			return validBytes, nil
+		if crc32.Checksum(hdr[:4], castagnoli) != binary.LittleEndian.Uint32(hdr[4:]) {
+			return validBytes, damaged(r, path, validBytes)
 		}
+		n := int64(binary.LittleEndian.Uint32(hdr[:]))
 		if n == 0 || n > MaxRecord {
 			return validBytes, damaged(r, path, validBytes)
+		}
+		if n > remaining-recordHeader {
+			return validBytes, nil
 		}
 		if int64(cap(payload)) < n {
 			payload = make([]byte, n)
@@ -185,7 +194,7 @@ func Replay(path string, fn func(payload []byte) error) (validBytes int64, err e
 		if _, err := io.ReadFull(r, payload); err != nil {
 			return validBytes, fmt.Errorf("wal: read %s: %w", path, err)
 		}
-		if crc32.Checksum(payload, castagnoli) != binary.LittleEndian.Uint32(hdr[4:]) {
+		if crc32.Checksum(payload, castagnoli) != binary.LittleEndian.Uint32(hdr[8:]) {
 			return validBytes, damaged(r, path, validBytes)
 		}
 		if err := fn(payload); err != nil {

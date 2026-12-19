@@ -486,3 +486,21 @@ func TestQuery_TableEscapesControlCharacters(t *testing.T) {
 		t.Fatalf("got\n%q\nwant\n%q", got, want)
 	}
 }
+
+// The library makes only the datastore's own directory; the CLI makes the
+// missing ones above it.
+func TestCreateAndImport_MakeMissingParents(t *testing.T) {
+	t.Parallel()
+	base := t.TempDir()
+	schemaPath := writeFile(t, base, "schema.json", `{"version":1,"columns":[{"name":"id","type":"int64"}]}`)
+	created := filepath.Join(base, "a", "b", "created")
+	mustRun(t, "create", created, schemaPath)
+	data := writeFile(t, base, "rows.csv", "id\n1\n2\n")
+	imported := filepath.Join(base, "c", "d", "imported")
+	mustRun(t, "import", imported, data)
+	for _, dir := range []string{created, imported} {
+		if got := columnTypes(t, dir); got != "id:int64" {
+			t.Fatalf("%s has columns %q, want id:int64", dir, got)
+		}
+	}
+}

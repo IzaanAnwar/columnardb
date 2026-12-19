@@ -5,6 +5,8 @@ package fsutil
 import (
 	"errors"
 	"fmt"
+	"path/filepath"
+	"strings"
 	"syscall"
 )
 
@@ -20,7 +22,7 @@ type Lock struct{ h syscall.Handle }
 
 // TryLock takes the lock at path without waiting.
 func TryLock(path string) (*Lock, error) {
-	p, err := syscall.UTF16PtrFromString(path)
+	p, err := syscall.UTF16PtrFromString(extendedPath(path))
 	if err != nil {
 		return nil, fmt.Errorf("lock: %w", err)
 	}
@@ -36,3 +38,23 @@ func TryLock(path string) (*Lock, error) {
 
 // Unlock releases the lock.
 func (l *Lock) Unlock() error { return syscall.CloseHandle(l.h) }
+
+// extendedPath gives a path too long for MAX_PATH the \\?\ form that
+// Windows accepts up to 32767 characters, as package os does for its own
+// calls: CreateFile given the ordinary form fails where os succeeds.
+func extendedPath(path string) string {
+	if strings.HasPrefix(path, `\\?\`) || strings.HasPrefix(path, `\??\`) {
+		return path
+	}
+	abs, err := filepath.Abs(path)
+	if err != nil || len(abs) < 248 {
+		return path
+	}
+	switch {
+	case strings.HasPrefix(abs, `\\.\`):
+		return path
+	case strings.HasPrefix(abs, `\\`):
+		return `\\?\UNC\` + abs[2:]
+	}
+	return `\\?\` + abs
+}

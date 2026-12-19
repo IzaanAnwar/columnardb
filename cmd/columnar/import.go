@@ -179,5 +179,14 @@ func openOrCreate(ctx context.Context, dir string, srcs []source, sortBy []strin
 		return nil, err
 	}
 	s.SortBy = sortBy
+	return create(dir, s, opts...)
+}
+
+// create makes the missing directories above dir, which columnardb.Create
+// leaves to its caller, then creates the datastore.
+func create(dir string, s *columnardb.Schema, opts ...columnardb.Option) (*columnardb.DB, error) {
+	if err := os.MkdirAll(filepath.Dir(filepath.Clean(dir)), 0o755); err != nil {
+		return nil, err
+	}
 	return columnardb.Create(dir, s, opts...)
 }

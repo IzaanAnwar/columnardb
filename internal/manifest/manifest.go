@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
@@ -59,12 +60,16 @@ type Manifest struct {
 // ErrNotExist means the directory holds no datastore.
 var ErrNotExist = errors.New("no datastore here")
 
+// ErrUnsupportedFormat means the manifest is in a format this release does
+// not know, such as one a newer release wrote.
+var ErrUnsupportedFormat = errors.New("unsupported datastore format")
+
 // Load reads the manifest in dir.
 func Load(dir string) (*Manifest, os.FileInfo, error) {
 	// The identity and the bytes come from one open file: the writer
 	// replaces the manifest by rename, so a path-based stat could describe
 	// a newer file than the one read.
-	f, err := os.Open(filepath.Join(dir, FileName))
+	f, err := fsutil.OpenShared(filepath.Join(dir, FileName))
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil, ErrNotExist
 	}
@@ -80,30 +85,45 @@ func Load(dir string) (*Manifest, os.FileInfo, error) {
 	if err != nil {
 		return nil, nil, fmt.Errorf("read manifest: %w", err)
 	}
+	// The version comes first: another format may lay out the rest
+	// differently.
+	var header struct {
+		Format int `json:"format"`
+	}
+	if err := json.Unmarshal(data, &header); err != nil {
+		return nil, nil, fmt.Errorf("%w: parse manifest: %w", format.ErrCorrupt, err)
+	}
+	if header.Format == 0 {
+		return nil, nil, fmt.Errorf("%w: manifest has no format version", format.ErrCorrupt)
+	}
+	if header.Format != CurrentFormat {
+		return nil, nil, fmt.Errorf("%w %d", ErrUnsupportedFormat, header.Format)
+	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
-		return nil, nil, fmt.Errorf("parse manifest: %w", err)
+		return nil, nil, fmt.Errorf("%w: parse manifest: %w", format.ErrCorrupt, err)
 	}
-	if m.Format != CurrentFormat {
-		return nil, nil, fmt.Errorf("unsupported datastore format %d", m.Format)
-	}
-	if m.Schema == nil {
-		return nil, nil, fmt.Errorf("manifest has no schema")
-	}
-	if err := schema.ValidateSchema(m.Schema); err != nil {
-		return nil, nil, fmt.Errorf("manifest schema: %w", err)
-	}
-	if err := m.validateSegments(); err != nil {
-		return nil, nil, err
+	if err := m.validate(); err != nil {
+		return nil, nil, fmt.Errorf("%w: %w", format.ErrCorrupt, err)
 	}
 	schema.InitializeSchema(m.Schema)
 	return &m, st, nil
 }
 
-// validateSegments holds a manifest to the names and ids this package
-// writes, so a damaged or hostile one can never point reads or deletes
-// outside the datastore, or hand out an id that is already in use.
-func (m *Manifest) validateSegments() error {
+// validate holds a manifest to a valid schema and to the names and ids
+// this package writes, so a damaged or hostile one can never point reads
+// or deletes outside the datastore, or hand out an id that is already in
+// use.
+func (m *Manifest) validate() error {
+	if m.Schema == nil {
+		return fmt.Errorf("manifest has no schema")
+	}
+	if err := schema.ValidateSchema(m.Schema); err != nil {
+		return fmt.Errorf("manifest schema: %w", err)
+	}
+	if m.NextSegmentID == 0 {
+		return fmt.Errorf("manifest: next_segment_id is zero")
+	}
 	ids := make(map[uint64]bool, len(m.Segments))
 	for _, s := range m.Segments {
 		if s.ID == 0 || s.ID >= m.NextSegmentID || ids[s.ID] {

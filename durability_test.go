@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -98,6 +99,107 @@ func TestCommit_SyncOrder(t *testing.T) {
 	}, manifestSteps...)
 	if !slices.Equal(got, want) {
 		t.Errorf("delete:\n got %q\nwant %q", got, want)
+	}
+}
+
+// fullSyncs runs fn and returns the files it fully synced, to be told
+// apart by os.SameFile rather than by the paths they were opened by.
+func fullSyncs(t *testing.T, fn func() error) []os.FileInfo {
+	t.Helper()
+	old := fsutil.Full
+	defer func() { fsutil.Full = old }()
+	var synced []os.FileInfo
+	fsutil.Full = func(f *os.File) error {
+		if info, err := f.Stat(); err == nil {
+			synced = append(synced, info)
+		}
+		return old(f)
+	}
+	if err := fn(); err != nil {
+		t.Fatal(err)
+	}
+	return synced
+}
+
+func includesFile(t *testing.T, infos []os.FileInfo, path string) bool {
+	t.Helper()
+	want, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return slices.ContainsFunc(infos, func(info os.FileInfo) bool { return os.SameFile(info, want) })
+}
+
+func createAndClose(dir string) func() error {
+	return func() error {
+		db, err := Create(dir, tinySchema)
+		if err != nil {
+			return err
+		}
+		return db.Close()
+	}
+}
+
+// A new datastore survives a power loss only once the directory holding
+// its root is synced. Create syncs that directory each time, so a retry
+// after any failure syncs what the failed attempt left unsynced.
+func TestCreate_RetrySyncsTheParentWhoseSyncFailed(t *testing.T) {
+	base := t.TempDir()
+	root := filepath.Join(base, "db")
+	baseInfo, err := os.Stat(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := fsutil.Full
+	t.Cleanup(func() { fsutil.Full = old })
+	fsutil.Full = func(f *os.File) error {
+		if info, err := f.Stat(); err == nil && os.SameFile(info, baseInfo) {
+			return syscall.EIO
+		}
+		return old(f)
+	}
+	if err := createAndClose(root)(); err == nil {
+		t.Fatal("Create succeeded although the sync of its parent failed")
+	}
+	fsutil.Full = old
+	synced := fullSyncs(t, createAndClose(root))
+	for _, d := range []string{base, root} {
+		if !includesFile(t, synced, d) {
+			t.Errorf("retried Create did not sync %s", d)
+		}
+	}
+}
+
+// Create makes only the datastore's own directory: a caller that wants a
+// deeper path makes it, and makes it durable, first.
+func TestCreate_MissingParentIsNotFound(t *testing.T) {
+	t.Parallel()
+	missing := filepath.Join(t.TempDir(), "missing")
+	err := createAndClose(filepath.Join(missing, "db"))()
+	if !errors.Is(err, ErrNotFound) {
+		t.Fatalf("create under a missing parent: %v, want ErrNotFound", err)
+	}
+	if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("create under a missing parent made it: %v", err)
+	}
+}
+
+// An empty path is no datastore, not the working directory.
+func TestCreateAndOpen_RejectAnEmptyPath(t *testing.T) {
+	t.Chdir(t.TempDir())
+	if err := createAndClose("")(); err == nil {
+		t.Fatal(`Create("") succeeded`)
+	}
+	if allExist(manifest.FileName) {
+		t.Fatal(`Create("") made a datastore in the working directory`)
+	}
+	if err := createAndClose(".")(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := Open("")
+	if err == nil {
+		db.Close()
+		t.Fatal(`Open("") opened the datastore in the working directory`)
 	}
 }
 
@@ -202,11 +304,127 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 	if !synced {
 		t.Error("the retired log or an orphan was removed before the datastore directory was fully synced")
 	}
-	if full != 1 || barriers != 0 {
-		t.Errorf("open: %d full syncs and %d barriers, want 1 and 0", full, barriers)
+	// the log directory, ordered once before writes
+	if full != 1 || barriers != 1 {
+		t.Errorf("open: %d full syncs and %d barriers, want 1 and 1", full, barriers)
 	}
 	if _, err := os.Stat(retired); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("retired log after open: %v, want it removed", err)
+	}
+}
+
+// After a crash between creating the next log and publishing the manifest
+// that retires the current one, recovery replays the current log but
+// appends to the next, so Sync would never sync the rows it replayed. A
+// sync at recovery cannot be trusted either: after a failed writeback the
+// cached pages may be clean, and a later sync succeeds without them. So
+// recovery writes the rows to a new segment and commits it before Open
+// returns, and Open fails if it cannot.
+func TestOpen_FlushesTheRowsItReplays(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithDurability(DurabilityProcess))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	logDir := filepath.Join(dir, walDir)
+	replayed := db.log.Seq()
+	replayedPath := wal.Path(logDir, replayed)
+	crash(t, db)
+	next, err := wal.Create(logDir, replayed+1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	old := fsutil.Barrier
+	t.Cleanup(func() { fsutil.Barrier = old })
+	fsutil.Barrier = func(f *os.File) error {
+		if strings.HasSuffix(f.Name(), ".seg.tmp") {
+			return syscall.EIO
+		}
+		return old(f)
+	}
+	if db, err := Open(dir, WithDurability(DurabilityProcess)); err == nil {
+		db.Close()
+		t.Fatal("Open succeeded although it could not flush the rows it replayed")
+	}
+	fsutil.Barrier = old
+	if !allExist(replayedPath) {
+		t.Fatal("the failed Open removed the log it replayed")
+	}
+
+	got := recordSyncs(t, dir, func() error {
+		db, err = Open(dir, WithDurability(DurabilityProcess))
+		return err
+	})
+	defer db.Close()
+	var rows uint64
+	for _, s := range db.man.Segments {
+		rows += s.Rows
+	}
+	if rows != 1 || db.mem.rows != 0 {
+		t.Fatalf("after Open: %d rows in segments and %d buffered, want 1 and 0", rows, db.mem.rows)
+	}
+	if db.man.WALFlushed < replayed {
+		t.Fatalf("manifest retires logs up to %d, want the replayed log %d retired", db.man.WALFlushed, replayed)
+	}
+	seg := slices.IndexFunc(got, func(e string) bool {
+		return strings.HasPrefix(e, "barrier segments/") && strings.HasSuffix(e, ".seg.tmp")
+	})
+	if seg < 0 || !slices.Contains(got[seg:], "full .") {
+		t.Fatalf("Open issued %q, want a segment written and its commit synced", got)
+	}
+}
+
+// A failed Open can leave the next log created but its directory entry
+// unordered; the retry appends to that log, so it orders the entry before
+// taking writes, or a synced insert could be lost with it.
+func TestOpen_OrdersTheLogDirectoryItAppendsTo(t *testing.T) {
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := db.InsertRow(int64(1), "x"); err != nil {
+		t.Fatal(err)
+	}
+	logDir := filepath.Join(dir, walDir)
+	next := wal.Path(logDir, db.log.Seq()+1)
+	crash(t, db)
+
+	old := fsutil.Barrier
+	t.Cleanup(func() { fsutil.Barrier = old })
+	fsutil.Barrier = func(f *os.File) error {
+		if filepath.Clean(f.Name()) == filepath.Clean(logDir) && allExist(next) {
+			return syscall.EIO
+		}
+		return old(f)
+	}
+	if db, err := Open(dir, WithDurability(DurabilitySync)); err == nil {
+		db.Close()
+		t.Fatal("Open succeeded although the log directory failed its barrier")
+	}
+	fsutil.Barrier = old
+	if !allExist(next) {
+		t.Fatal("the failed Open did not leave the next log behind; the test needs it")
+	}
+
+	got := recordSyncs(t, dir, func() error {
+		db, err = Open(dir, WithDurability(DurabilitySync))
+		return err
+	})
+	defer db.Close()
+	if !slices.Contains(got, "barrier wal") {
+		t.Fatalf("Open issued %q, want the log directory ordered", got)
+	}
+	got = recordSyncs(t, dir, func() error { return db.InsertRow(int64(2), "y") })
+	if want := "full wal/" + filepath.Base(next); !slices.Contains(got, want) {
+		t.Fatalf("insert issued %q, want %q", got, want)
 	}
 }
 
@@ -314,9 +532,6 @@ func TestCleanup_KeepsFilesWhenTheDirectorySyncFails(t *testing.T) {
 // A manifest that may still roll back must not take writes that depend on
 // it: here a new column, whose log records the old schema cannot read.
 func TestOpen_FailsWhenTheDirectorySyncFails(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows counts every directory sync error as unsupported and keeps its old behaviour")
-	}
 	dir := t.TempDir()
 	db, err := Create(dir, tinySchema)
 	if err != nil {

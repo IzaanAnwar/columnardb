@@ -10,7 +10,15 @@ import "math/bits"
 // Bits is a dense bitset. Its length in bits is tracked by the caller.
 type Bits []uint64
 
-func Words(n int) int { return (n + 63) >> 6 }
+// Words is the number of words that hold n bits. It cannot overflow, so
+// it also bounds counts read from disk before anything is allocated.
+func Words(n int) int {
+	w := n >> 6
+	if n&63 != 0 {
+		w++
+	}
+	return w
+}
 
 func New(n int) Bits { return make(Bits, Words(n)) }
 
