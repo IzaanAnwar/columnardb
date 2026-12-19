@@ -66,6 +66,24 @@ func TestGroupBy_FloatSumEdges(t *testing.T) {
 	}
 }
 
+// TestSum_OverflowingConstantBlock sums a segment of one repeated value
+// whose product overflows, read as a constant chunk, against a segment
+// that cancels it exactly.
+func TestSum_OverflowingConstantBlock(t *testing.T) {
+	t.Parallel()
+	m := math.MaxFloat64
+	db := newGroupEdgeDB(t, WithParallelism(1))
+	insertRows(t, db, zeroRow(0, m), zeroRow(1, m), zeroRow(2, m))
+	insertRows(t, db, zeroRow(3, -m), zeroRow(4, -m), zeroRow(5, -m), zeroRow(6, 0))
+	res, err := db.Query().Aggregate(Sum("price")).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Value(0, 0); got != 0.0 {
+		t.Fatalf("sum = %x, want 0", got)
+	}
+}
+
 func TestGroupBy_LimitNearMaxInt(t *testing.T) {
 	t.Parallel()
 	db := newGroupEdgeDB(t)

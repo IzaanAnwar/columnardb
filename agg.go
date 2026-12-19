@@ -56,6 +56,12 @@ func (a Agg) As(alias string) Agg {
 	return a
 }
 
+// unaliased identifies what the aggregate computes, whatever its name.
+func (a Agg) unaliased() Agg {
+	a.alias = ""
+	return a
+}
+
 // Name returns the output column name.
 func (a Agg) Name() string {
 	switch {
