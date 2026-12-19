@@ -38,6 +38,8 @@ func TestSQL_IdentifiersMustBeValidUTF8(t *testing.T) {
 	for _, q := range []string{
 		"SELECT COUNT(*) AS \"\xfe\", SUM(i) AS \"\xff\" FROM t",
 		"SELECT COUNT(*) AS \xfe FROM t",
+		"SELECT COUNT(*) AS caf\xc3 FROM t",
+		"SELECT COUNT(*) AS a\xff FROM t",
 		"SELECT \"i\xff\" FROM t",
 	} {
 		t.Run(q, func(t *testing.T) {
@@ -48,9 +50,14 @@ func TestSQL_IdentifiersMustBeValidUTF8(t *testing.T) {
 			}
 		})
 	}
-	res, err := db.SQL(context.Background(), `SELECT COUNT(*) AS "ünïcode" FROM t`)
-	if err != nil || res.Columns[0].Name != "ünïcode" {
-		t.Fatalf("valid UTF-8 alias: %v, %v", res, err)
+	for _, alias := range []string{`"ünïcode"`, "café", "数", "_é1"} {
+		res, err := db.SQL(context.Background(), "SELECT COUNT(*) AS "+alias+" FROM t")
+		if err != nil {
+			t.Fatalf("alias %s: %v", alias, err)
+		}
+		if want := strings.Trim(alias, `"`); res.Columns[0].Name != want || res.Value(0, 0) != int64(1) {
+			t.Fatalf("alias %s: column %q = %v, want %q = 1", alias, res.Columns[0].Name, res.Value(0, 0), want)
+		}
 	}
 }
 
