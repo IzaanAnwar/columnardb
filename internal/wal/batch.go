@@ -106,7 +106,7 @@ func (r *reader) take(n uint64) []byte {
 func (r *reader) fitsColumn(t schema.ColumnType, n int) bool {
 	switch t {
 	case schema.TypeBool:
-		return r.fitsWords(n/64 + min(n%64, 1))
+		return r.fitsWords(bitset.Words(n))
 	case schema.TypeString:
 		return r.fits(n)
 	}
