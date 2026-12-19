@@ -390,7 +390,7 @@ modes. DuckDB is timed inside the harness process, as in the main run.
 - **Commits while another process reads, unthrottled.**
   - columnardb committed 211 times in its reader's 4.00 s window with 1 row per commit, and 206 times with 1,000. SQLite committed 1,126 and 482 times, in windows of 4.21 and 4.19 s.
   - A columnardb commit that another process can see is a flush. In the sync-timing repeat above, 5 steps each issued about one sync per completed commit, and no logged sync returned an error. That does not show which sync call ran: on macOS, Go's `File.Sync` retries with fsync(2) when F_FULLFSYNC fails with ENOTSUP, and a successful retry returns no error, so a logged nil cannot tell the two apart.
-  - By the window-based estimate, the syncs account for 17.95 ms of the 20.63 ms between completed commits. The repeat completed 48.5 commits per second, and the run without the patch 52.7.
+  - By the window-based estimate, the syncs account for 17.95 ms of the 20.63 ms between completed commits. The repeat completed 48.5 commits per second, and the untimed run 52.7.
   - Meanwhile its reader ran 6,689 queries at a 0.55 ms median, against SQLite's 10 at 429 ms. DuckDB and chDB refuse the second process while the writer holds the store.
   - At the throttled 20 commits per second, columnardb's reader median was 0.91 ms with 1 row per commit and 0.95 ms with 1,000. SQLite's was 420 ms and 375 ms.
 
