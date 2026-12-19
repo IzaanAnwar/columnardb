@@ -12,6 +12,7 @@ const (
 	AggAvg
 	AggMin
 	AggMax
+	AggCountDistinct
 )
 
 var aggNames = map[AggFunc]string{AggCountAll: "count", AggCount: "count", AggSum: "sum", AggAvg: "avg", AggMin: "min", AggMax: "max"}
@@ -36,6 +37,8 @@ func (a Agg) Name() string {
 		return a.Alias
 	case a.Fn == AggCountAll:
 		return "count(*)"
+	case a.Fn == AggCountDistinct:
+		return fmt.Sprintf("count(distinct %s)", a.Column)
 	}
 	return fmt.Sprintf("%s(%s)", aggNames[a.Fn], a.Column)
 }

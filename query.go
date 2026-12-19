@@ -30,8 +30,8 @@ func Asc(column string) Order { return Order{Column: column} }
 // Desc orders by column, largest first, nulls last.
 func Desc(column string) Order { return Order{Column: column, IsDesc: true} }
 
-// Agg is an aggregate to compute: build one with CountAll, Count, Sum,
-// Avg, Min or Max.
+// Agg is an aggregate to compute: build one with CountAll, Count,
+// CountDistinct, Sum, Avg, Min or Max.
 type Agg struct {
 	a plan.Agg
 }
@@ -41,6 +41,14 @@ func CountAll() Agg { return Agg{plan.Agg{Fn: plan.AggCountAll}} }
 
 // Count counts non-null values of column.
 func Count(column string) Agg { return Agg{plan.Agg{Fn: plan.AggCount, Column: column}} }
+
+// CountDistinct counts the distinct non-null values of column, exactly.
+// Values are distinct as group keys are: -0 and +0 are one value, and
+// strings compare by their bytes. A group whose values are all null
+// counts 0.
+func CountDistinct(column string) Agg {
+	return Agg{plan.Agg{Fn: plan.AggCountDistinct, Column: column}}
+}
 
 // Sum adds up a numeric column; for a bool column it counts true values.
 // Integer sums that overflow int64 are an error.
@@ -86,8 +94,9 @@ func (q *Query) clone() *Query {
 // Filters support =, !=, <>, <, <=, >, >=, [NOT] BETWEEN, [NOT] IN,
 // IS [NOT] NULL, [NOT] LIKE with a pattern of the form 'abc', 'abc%' or
 // '%abc%', and AND, OR, NOT and parentheses. Aggregates are COUNT(*),
-// COUNT, SUM, AVG, MIN and MAX. There are no joins or expressions: this is
-// a front end for the query builder, not a general SQL engine.
+// COUNT, COUNT(DISTINCT col), SUM, AVG, MIN and MAX. There are no joins
+// or expressions: this is a front end for the query builder, not a
+// general SQL engine.
 func (db *DB) SQL(ctx context.Context, query string) (*Result, error) {
 	spec, err := sql.Parse(query)
 	if err != nil {

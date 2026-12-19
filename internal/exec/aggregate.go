@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"context"
 	"fmt"
+	"slices"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/plan"
@@ -28,9 +29,12 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 		keys[i] = c
 	}
 	var res *Table
-	if len(keys) == 0 {
+	switch {
+	case slices.ContainsFunc(aggs, func(a boundAgg) bool { return a.Fn == plan.AggCountDistinct }):
+		res, err = runDistinctAggregate(ctx, sc, keys, aggs)
+	case len(keys) == 0:
 		res, err = runGlobalAggregate(ctx, sc, aggs)
-	} else {
+	default:
 		res, err = runGroupBy(ctx, sc, keys, aggs)
 	}
 	if err != nil {
