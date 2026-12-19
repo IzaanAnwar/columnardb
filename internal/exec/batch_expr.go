@@ -139,7 +139,47 @@ func scalarColumns(s plan.Scalar, cols *[]string, conds bool) error {
 	return nil
 }
 
+// isNullScalar reports whether s is null whatever the data: NULL, or an
+// operation, call or CASE that a NULL makes null. Such an expression is
+// typed as NULL, which fits any operation, in the scan as after
+// aggregation.
+func isNullScalar(s plan.Scalar) bool {
+	switch x := s.(type) {
+	case plan.Const:
+		return x.Value == nil
+	case plan.Neg:
+		return isNullScalar(x.X)
+	case plan.Arith:
+		return isNullScalar(x.L) || isNullScalar(x.R)
+	case plan.Call:
+		if isStringFn(x.Fn) {
+			if c, err := bindStringCall(x); err == nil && c.isNull {
+				return true
+			}
+			return len(x.Args) > 0 && isNullScalar(x.Args[0])
+		}
+		return len(x.Args) > 1 && isNullScalar(x.Args[1])
+	case plan.Case:
+		for _, w := range x.Whens {
+			if !isNullScalar(w.Then) {
+				return false
+			}
+		}
+		return x.Else == nil || isNullScalar(x.Else)
+	}
+	return false
+}
+
+// node binds s, checking its types even where it is NULL whatever the data.
 func (e *batchExpr) node(s plan.Scalar) (*exprNode, error) {
+	n, err := e.bind(s)
+	if err == nil && isNullScalar(s) {
+		return &exprNode{isConst: true, col: -1}, nil
+	}
+	return n, err
+}
+
+func (e *batchExpr) bind(s plan.Scalar) (*exprNode, error) {
 	switch x := s.(type) {
 	case plan.ColRef:
 		for i, c := range e.cols {

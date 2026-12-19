@@ -87,7 +87,7 @@ func TestSQL_CaseErrors(t *testing.T) {
 func TestSQL_CaseBranchesOnlyForChosenGroups(t *testing.T) {
 	t.Parallel()
 	db, err := Create(t.TempDir(), &Schema{Version: 1, Columns: []Column{
-		{Name: "id", Type: Int64}, {Name: "g", Type: Int64, Nullable: true},
+		{Name: "id", Type: Int64}, {Name: "g", Type: Int64, Nullable: true}, {Name: "s", Type: String},
 	}})
 	if err != nil {
 		t.Fatal(err)
@@ -98,7 +98,7 @@ func TestSQL_CaseBranchesOnlyForChosenGroups(t *testing.T) {
 		if r%7 == 0 {
 			g = nil
 		}
-		if err := db.InsertRow(r, g); err != nil {
+		if err := db.InsertRow(r, g, fmt.Sprintf("s%d", r%5)); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -159,12 +159,36 @@ func TestSQL_CaseBranchesOnlyForChosenGroups(t *testing.T) {
 			t.Errorf("%s: err = %v, want %q", tt.query, err, tt.want)
 		}
 	}
-	// A NULL literal fits any function.
-	for _, q := range []string{
-		"SELECT g, length(NULL), date_trunc('day', NULL + 1), length(CASE WHEN COUNT(*) > 0 THEN NULL END) FROM t GROUP BY g",
+	// What is NULL whatever the data, as a NULL literal or an operation of
+	// one, fits any function and operation, the same after aggregation as
+	// in the scan.
+	for _, tt := range []struct{ query, want string }{
+		{"SELECT g, length(NULL), date_trunc('day', NULL + 1), length(CASE WHEN COUNT(*) > 0 THEN NULL END) FROM t GROUP BY g",
+			"[[<nil> <nil> <nil>] [<nil> <nil> <nil>] [<nil> <nil> <nil>] [<nil> <nil> <nil>]]"},
+		{"SELECT MAX(date_trunc('day', regexp_replace(s, NULL, 'x'))) FROM t", "[[<nil>]]"},
+		{"SELECT g, date_trunc('day', regexp_replace(MAX(s), NULL, 'x')) FROM t GROUP BY g", "[[<nil>] [<nil>] [<nil>] [<nil>]]"},
+		{"SELECT g, extract(year FROM regexp_replace(MAX(s), 'a', NULL)) FROM t GROUP BY g", "[[<nil>] [<nil>] [<nil>] [<nil>]]"},
+		{"SELECT g, CASE WHEN COUNT(*) > 100000 THEN extract(year FROM regexp_replace(MAX(s), 'a', NULL)) END FROM t GROUP BY g",
+			"[[<nil>] [<nil>] [<nil>] [<nil>]]"},
+		{"SELECT SUM(length(CASE WHEN id > 0 THEN length(NULL) ELSE 'a' END)) FROM t", "[[1]]"},
+		{"SELECT g, length(CASE WHEN COUNT(*) > 0 THEN length(NULL) ELSE MAX(s) END) FROM t GROUP BY g", "[[<nil>] [<nil>] [<nil>] [<nil>]]"},
+		{"SELECT SUM(id + (date_trunc('day', NULL) + 1)) FROM t", "[[<nil>]]"},
+		{"SELECT g, MAX(id) + (date_trunc('day', NULL) + 1) FROM t GROUP BY g", "[[<nil>] [<nil>] [<nil>] [<nil>]]"},
 	} {
-		if _, err := db.SQL(context.Background(), q); err != nil {
-			t.Errorf("%s: %v", q, err)
+		res, err := db.SQL(context.Background(), tt.query)
+		if err != nil {
+			t.Errorf("%s: %v", tt.query, err)
+			continue
+		}
+		// The group key, when there is one, comes first: drop it.
+		rows := resultRows(res)
+		if strings.Contains(tt.query, "GROUP BY") {
+			for i, r := range rows {
+				rows[i] = r[1:]
+			}
+		}
+		if got := fmt.Sprint(rows); got != tt.want {
+			t.Errorf("%s:\n got %s\nwant %s", tt.query, got, tt.want)
 		}
 	}
 	// A value that is used still fails.

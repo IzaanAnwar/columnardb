@@ -130,3 +130,48 @@ func TestExprScratch_ForgetsSegmentBytes(t *testing.T) {
 		t.Error("the scratch keeps the batch's rows")
 	}
 }
+
+// The scan folds to NULL exactly what isNullScalar, which typing after
+// aggregation uses too, calls NULL.
+func TestIsNullScalar_MatchesFolding(t *testing.T) {
+	t.Parallel()
+	col := func(n string) plan.Scalar { return plan.ColRef{Name: n} }
+	null := plan.Const{Value: nil}
+	str := func(s string) plan.Scalar { return plan.Const{Value: s} }
+	call := func(fn string, args ...plan.Scalar) plan.Scalar { return plan.Call{Fn: fn, Args: args} }
+	when := func(then plan.Scalar) plan.When {
+		return plan.When{Cond: plan.Eq("id", int64(1)), Then: then}
+	}
+	exprs := []plan.Scalar{
+		col("id"), null, plan.Neg{X: null}, plan.Arith{Op: plan.ArithAdd, L: col("id"), R: null},
+		plan.Arith{Op: plan.ArithMul, L: plan.Arith{Op: plan.ArithSub, L: null, R: col("id")}, R: col("price")},
+		call("length", null), call("length", col("name")), call("strlen", call("regexp_replace", col("name"), null, str("x"))),
+		call("regexp_replace", col("name"), str("a"), null), call("regexp_replace", col("name"), str("a"), str("b"), null),
+		call("regexp_replace", col("name"), str("a"), str("b")), call("date_trunc", str("day"), null),
+		call("extract", str("year"), plan.Arith{Op: plan.ArithAdd, L: null, R: plan.Const{Value: int64(1)}}),
+		plan.Case{Whens: []plan.When{when(null)}}, plan.Case{Whens: []plan.When{when(null)}, Else: call("length", null)},
+		plan.Case{Whens: []plan.When{when(null)}, Else: col("id")}, plan.Case{Whens: []plan.When{when(col("id"))}},
+		plan.Arith{Op: plan.ArithAdd, L: col("id"), R: plan.Case{Whens: []plan.When{when(null)}}},
+	}
+	for _, s := range exprs {
+		e, err := compileExpr(groupTestSchema, plan.Arith{Op: plan.ArithAdd, L: plan.Const{Value: int64(0)}, R: col("id")})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var cols []string
+		if err := exprColumns(s, &cols); err != nil {
+			t.Fatal(err)
+		}
+		for _, c := range cols {
+			ci, _ := groupTestSchema.Lookup(c)
+			e.cols = append(e.cols, ci)
+		}
+		n, err := e.bind(s)
+		if err != nil {
+			t.Fatalf("%s: %v", plan.Name(s, nil), err)
+		}
+		if n.isNull() != isNullScalar(s) {
+			t.Errorf("%s: folds to NULL %v, isNullScalar %v", plan.Name(s, nil), n.isNull(), isNullScalar(s))
+		}
+	}
+}

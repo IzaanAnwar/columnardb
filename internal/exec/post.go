@@ -52,6 +52,17 @@ func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 	if v, ok := e.keys[plan.Key(s)]; ok {
 		return e.masked(v), nil
 	}
+	if isNullScalar(s) {
+		// As in the scan: checked over no groups, then typed as NULL.
+		if _, err := e.within(bitset.New(e.n)).value(s); err != nil {
+			return nil, err
+		}
+		return constVector(nil, e.n), nil
+	}
+	return e.value(s)
+}
+
+func (e *groupEnv) value(s plan.Scalar) (*vector.Vector, error) {
 	switch x := s.(type) {
 	case plan.ColRef:
 		return nil, fmt.Errorf("%q is neither grouped nor aggregated", x.Name)
@@ -141,8 +152,7 @@ func (e *groupEnv) evalCase(c plan.Case) (*vector.Vector, error) {
 		vals[i] = v
 	}
 	typ, err := caseType(name, len(branches), func(i int) (schema.ColumnType, bool) {
-		k, isConst := branches[i].(plan.Const)
-		return vals[i].Type, isConst && k.Value == nil
+		return vals[i].Type, isNullScalar(branches[i])
 	})
 	if err != nil {
 		return nil, err
@@ -163,33 +173,6 @@ func (e *groupEnv) evalCase(c plan.Case) (*vector.Vector, error) {
 		}
 	}
 	return out, nil
-}
-
-// isNullScalar reports whether s is null whatever the data: NULL, or an
-// operation or CASE of nothing else, as batchExpr folds them.
-func isNullScalar(s plan.Scalar) bool {
-	switch x := s.(type) {
-	case plan.Const:
-		return x.Value == nil
-	case plan.Neg:
-		return isNullScalar(x.X)
-	case plan.Arith:
-		return isNullScalar(x.L) || isNullScalar(x.R)
-	case plan.Call:
-		at := 1
-		if isStringFn(x.Fn) {
-			at = 0
-		}
-		return len(x.Args) > at && isNullScalar(x.Args[at])
-	case plan.Case:
-		for _, w := range x.Whens {
-			if !isNullScalar(w.Then) {
-				return false
-			}
-		}
-		return x.Else == nil || isNullScalar(x.Else)
-	}
-	return false
 }
 
 func constVector(value any, n int) *vector.Vector {
