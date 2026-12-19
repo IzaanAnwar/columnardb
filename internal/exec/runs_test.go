@@ -9,8 +9,7 @@ import (
 )
 
 // Gathering from runs must read what gathering from the expanded offsets
-// reads, for whole blocks, windows of them, sparse rows and rows out of
-// order.
+// reads, for whole blocks, windows of them, and dense and sparse rows.
 func TestGatherOffsets_RunsMatchExpansion(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewPCG(5, 8))
@@ -25,24 +24,20 @@ func TestGatherOffsets_RunsMatchExpansion(t *testing.T) {
 		}
 		return rows
 	}
-	sparse := func() []int32 {
+	every := func(k int) []int32 {
 		var rows []int32
-		for r := range n {
-			if rng.IntN(9) == 0 {
-				rows = append(rows, int32(r))
-			}
+		for r := rng.IntN(k); r < n; r += 1 + rng.IntN(2*k-1) {
+			rows = append(rows, int32(r))
 		}
 		return rows
 	}
-	shuffled := sparse()
-	rng.Shuffle(len(shuffled), func(i, j int) { shuffled[i], shuffled[j] = shuffled[j], shuffled[i] })
 	for name, rows := range map[string][]int32{
 		"all":      window(0, n),
 		"window":   window(1001, 40007),
 		"last row": window(n-1, n),
 		"none":     nil,
-		"sparse":   sparse(),
-		"shuffled": shuffled,
+		"dense":    every(2),
+		"sparse":   every(64),
 	} {
 		want, got := make([]uint64, len(rows)), make([]uint64, len(rows))
 		gatherOffsets(ex, rows, want)
