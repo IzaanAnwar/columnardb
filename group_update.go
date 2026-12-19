@@ -2,6 +2,7 @@ package columnardb
 
 import (
 	"github.com/IzaanAnwar/columnardb/internal/format"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
@@ -11,7 +12,7 @@ func (w *groupWorker) update(sl *stateSlot, blk int, rows []int32, gids []uint32
 	a := sl.agg
 	st := w.states
 	small := w.groups <= smallGroups
-	if a.fn == aggCountAll {
+	if a.Fn == plan.AggCountAll {
 		w.addCounts(sl, gids, small)
 		return nil
 	}
@@ -26,7 +27,7 @@ func (w *groupWorker) update(sl *stateSlot, blk int, rows []int32, gids []uint32
 	b := w.buf
 	b.vrows, b.vgids = resize(b.vrows, len(rows)), resize(b.vgids, len(gids))
 	rows, gids = keepValid(format.Words(cv.Valid), rows, gids, b.vrows, b.vgids)
-	if a.fn == aggCount {
+	if a.Fn == plan.AggCount {
 		w.addCounts(sl, gids, small)
 		return nil
 	}

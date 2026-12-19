@@ -7,6 +7,7 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/kernel"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
@@ -28,7 +29,7 @@ func effectiveSel(s *blockSel, cv format.ChunkView, tmp bitset.Bits) (bitset.Bit
 
 // updateBlock folds the selected rows of one block into acc.
 func (b *boundAgg) updateBlock(acc *accumulator, s *blockSel, tmp bitset.Bits) error {
-	if b.fn == aggCountAll {
+	if b.Fn == plan.AggCountAll {
 		acc.count += int64(s.count)
 		return nil
 	}
@@ -45,11 +46,11 @@ func (b *boundAgg) updateBlock(acc *accumulator, s *blockSel, tmp bitset.Bits) e
 	if cnt == 0 {
 		return nil
 	}
-	if b.fn == aggCount {
+	if b.Fn == plan.AggCount {
 		acc.count += cnt
 		return nil
 	}
-	needsSum := b.fn == aggSum || b.fn == aggAvg
+	needsSum := b.Fn == plan.AggSum || b.Fn == plan.AggAvg
 	switch b.col.Type {
 	case schema.TypeInt64, schema.TypeTimestamp:
 		updateInts(acc, cv, s.rows, eff, cnt, needsSum)

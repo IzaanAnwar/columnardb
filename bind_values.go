@@ -7,6 +7,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
@@ -163,23 +164,23 @@ func floatValue(v any) (float64, error) {
 	return f, nil
 }
 
-func bindFloatCompare(col schema.Column, x compareExpr, negate bool) (*node, error) {
-	if x.op == opPrefix || x.op == opContains {
+func bindFloatCompare(col schema.Column, x plan.CompareExpr, negate bool) (*node, error) {
+	if x.Op == plan.OpPrefix || x.Op == plan.OpContains {
 		return nil, fmt.Errorf("HasPrefix and Contains need a string column, %q is float64", col.Name)
 	}
-	if x.op == opIn && len(x.values) == 0 {
+	if x.Op == plan.OpIn && len(x.Values) == 0 {
 		return emptyMatch(col, negate), nil
 	}
-	if x.op == opIn {
-		terms := make([]Expr, len(x.values))
-		for i, v := range x.values {
+	if x.Op == plan.OpIn {
+		terms := make([]Expr, len(x.Values))
+		for i, v := range x.Values {
 			terms[i] = Eq(col.Name, v)
 		}
 		s := &schema.Schema{Columns: []schema.Column{col}}
 		return bindJunction(s, terms, negate, nodeOr)
 	}
-	vals := make([]float64, len(x.values))
-	for i, v := range x.values {
+	vals := make([]float64, len(x.Values))
+	for i, v := range x.Values {
 		f, err := floatValue(v)
 		if err != nil {
 			return nil, err
@@ -190,26 +191,26 @@ func bindFloatCompare(col schema.Column, x compareExpr, negate bool) (*node, err
 	c := vals[0]
 	// Strict bounds become closed ones on the next representable float, so
 	// every float comparison is a closed range [lo, hi].
-	switch x.op {
-	case opEq:
+	switch x.Op {
+	case plan.OpEq:
 		lo, hi = c, c
-	case opNe:
+	case plan.OpNe:
 		lo, hi, negate = c, c, !negate
-	case opLt:
+	case plan.OpLt:
 		if math.IsInf(c, -1) {
 			return emptyMatch(col, negate), nil
 		}
 		hi = math.Nextafter(c, math.Inf(-1))
-	case opLe:
+	case plan.OpLe:
 		hi = c
-	case opGt:
+	case plan.OpGt:
 		if math.IsInf(c, 1) {
 			return emptyMatch(col, negate), nil
 		}
 		lo = math.Nextafter(c, math.Inf(1))
-	case opGe:
+	case plan.OpGe:
 		lo = c
-	case opBetween:
+	case plan.OpBetween:
 		lo, hi = c, vals[1]
 	}
 	if lo > hi {
@@ -218,9 +219,9 @@ func bindFloatCompare(col schema.Column, x compareExpr, negate bool) (*node, err
 	return leafNode(&leaf{col: col, kind: leafRange, negate: negate, flo: lo, fhi: hi}), nil
 }
 
-func bindStringCompare(col schema.Column, x compareExpr, negate bool) (*node, error) {
-	strs := make([]string, len(x.values))
-	for i, v := range x.values {
+func bindStringCompare(col schema.Column, x plan.CompareExpr, negate bool) (*node, error) {
+	strs := make([]string, len(x.Values))
+	for i, v := range x.Values {
 		s, ok := v.(string)
 		if !ok {
 			return nil, fmt.Errorf("cannot compare string with %T", v)
@@ -228,32 +229,32 @@ func bindStringCompare(col schema.Column, x compareExpr, negate bool) (*node, er
 		strs[i] = s
 	}
 	l := &leaf{col: col, negate: negate, kind: leafRange}
-	switch x.op {
-	case opEq, opNe:
+	switch x.Op {
+	case plan.OpEq, plan.OpNe:
 		l.strLo, l.strHi = strs[0], strs[0]
 		l.hasStrLo, l.hasStrHi, l.isStrLoIn, l.isStrHiIn = true, true, true, true
-		if x.op == opNe {
+		if x.Op == plan.OpNe {
 			l.negate = !l.negate
 		}
-	case opLt, opLe:
-		l.strHi, l.hasStrHi, l.isStrHiIn = strs[0], true, x.op == opLe
-	case opGt, opGe:
-		l.strLo, l.hasStrLo, l.isStrLoIn = strs[0], true, x.op == opGe
-	case opBetween:
+	case plan.OpLt, plan.OpLe:
+		l.strHi, l.hasStrHi, l.isStrHiIn = strs[0], true, x.Op == plan.OpLe
+	case plan.OpGt, plan.OpGe:
+		l.strLo, l.hasStrLo, l.isStrLoIn = strs[0], true, x.Op == plan.OpGe
+	case plan.OpBetween:
 		if strs[0] > strs[1] {
 			return emptyMatch(col, negate), nil
 		}
 		l.strLo, l.strHi = strs[0], strs[1]
 		l.hasStrLo, l.hasStrHi, l.isStrLoIn, l.isStrHiIn = true, true, true, true
-	case opIn:
+	case plan.OpIn:
 		slices.Sort(strs)
 		l.kind, l.strs = leafStrSet, slices.Compact(strs)
 		if len(l.strs) == 0 {
 			return emptyMatch(col, negate), nil
 		}
-	case opPrefix:
+	case plan.OpPrefix:
 		l.kind, l.str = leafPrefix, strs[0]
-	case opContains:
+	case plan.OpContains:
 		l.kind, l.str = leafContains, strs[0]
 	}
 	return leafNode(l), nil

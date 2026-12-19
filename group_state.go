@@ -5,6 +5,7 @@ import (
 	"slices"
 
 	"github.com/IzaanAnwar/columnardb/internal/kernel"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
@@ -76,14 +77,14 @@ func (k stateKind) initValue() uint64 {
 
 func slotKind(a *boundAgg) stateKind {
 	t := a.col.Type
-	switch a.fn {
-	case aggSum, aggAvg:
+	switch a.Fn {
+	case plan.AggSum, plan.AggAvg:
 		if t == schema.TypeFloat64 {
 			return stateFloatSum
 		}
 		return stateIntSum
-	case aggMin, aggMax:
-		isMin := a.fn == aggMin
+	case plan.AggMin, plan.AggMax:
+		isMin := a.Fn == plan.AggMin
 		switch t {
 		case schema.TypeFloat64:
 			return pick(isMin, stateFloatMin, stateFloatMax)

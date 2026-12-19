@@ -6,6 +6,7 @@ import (
 	"math"
 	"slices"
 
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
@@ -73,22 +74,22 @@ func bindFilter(s *schema.Schema, e Expr) (*node, error) {
 
 func bindExpr(s *schema.Schema, e Expr, negate bool) (*node, error) {
 	switch x := e.(type) {
-	case compareExpr:
-		col, ok := s.Lookup(x.column)
+	case plan.CompareExpr:
+		col, ok := s.Lookup(x.Column)
 		if !ok {
-			return nil, fmt.Errorf("%w: %q", ErrUnknownColumn, x.column)
+			return nil, fmt.Errorf("%w: %q", plan.ErrUnknownColumn, x.Column)
 		}
 		n, err := bindCompare(col, x, negate)
 		if err != nil {
-			return nil, fmt.Errorf("filter on %q: %w", x.column, err)
+			return nil, fmt.Errorf("filter on %q: %w", x.Column, err)
 		}
 		return n, nil
-	case notExpr:
-		return bindExpr(s, x.term, !negate)
-	case andExpr:
-		return bindJunction(s, x.terms, negate, nodeAnd)
-	case orExpr:
-		return bindJunction(s, x.terms, negate, nodeOr)
+	case plan.NotExpr:
+		return bindExpr(s, x.Term, !negate)
+	case plan.AndExpr:
+		return bindJunction(s, x.Terms, negate, nodeAnd)
+	case plan.OrExpr:
+		return bindJunction(s, x.Terms, negate, nodeOr)
 	case nil:
 		return nil, fmt.Errorf("nil filter term")
 	}
@@ -142,21 +143,21 @@ func simplify(n *node) *node {
 	return n
 }
 
-func bindCompare(col schema.Column, x compareExpr, negate bool) (*node, error) {
-	if x.op == opIsNull {
+func bindCompare(col schema.Column, x plan.CompareExpr, negate bool) (*node, error) {
+	if x.Op == plan.OpIsNull {
 		return leafNode(&leaf{col: col, kind: leafNull, negate: negate}), nil
 	}
 	want := 1
-	switch x.op {
-	case opBetween:
+	switch x.Op {
+	case plan.OpBetween:
 		want = 2
-	case opIn:
+	case plan.OpIn:
 		want = -1
 	}
-	if want >= 0 && len(x.values) != want {
-		return nil, fmt.Errorf("expected %d value(s), got %d", want, len(x.values))
+	if want >= 0 && len(x.Values) != want {
+		return nil, fmt.Errorf("expected %d value(s), got %d", want, len(x.Values))
 	}
-	for _, v := range x.values {
+	for _, v := range x.Values {
 		if v == nil {
 			return nil, fmt.Errorf("comparing with nil is never true; use IsNull")
 		}
@@ -183,13 +184,13 @@ func emptyMatch(col schema.Column, negate bool) *node {
 	return leafNode(&leaf{col: col, kind: leafNull, negate: true})
 }
 
-func bindIntCompare(col schema.Column, x compareExpr, negate bool) (*node, error) {
-	if x.op == opPrefix || x.op == opContains {
+func bindIntCompare(col schema.Column, x plan.CompareExpr, negate bool) (*node, error) {
+	if x.Op == plan.OpPrefix || x.Op == plan.OpContains {
 		return nil, fmt.Errorf("HasPrefix and Contains need a string column, %q is %s", col.Name, col.Type)
 	}
-	if x.op == opIn {
-		set := make([]int64, 0, len(x.values))
-		for _, v := range x.values {
+	if x.Op == plan.OpIn {
+		set := make([]int64, 0, len(x.Values))
+		for _, v := range x.Values {
 			b, err := toIntBound(col.Type, v)
 			if err != nil {
 				return nil, err
@@ -209,7 +210,7 @@ func bindIntCompare(col schema.Column, x compareExpr, negate bool) (*node, error
 	if err != nil {
 		return nil, err
 	}
-	if x.op == opNe {
+	if x.Op == plan.OpNe {
 		negate = !negate
 	}
 	if lo > hi {
@@ -218,31 +219,31 @@ func bindIntCompare(col schema.Column, x compareExpr, negate bool) (*node, error
 	return leafNode(&leaf{col: col, kind: leafRange, negate: negate, lo: lo, hi: hi}), nil
 }
 
-func intRange(t schema.ColumnType, x compareExpr) (lo, hi int64, err error) {
-	b, err := toIntBound(t, x.values[0])
+func intRange(t schema.ColumnType, x plan.CompareExpr) (lo, hi int64, err error) {
+	b, err := toIntBound(t, x.Values[0])
 	if err != nil {
 		return 0, 0, err
 	}
 	lo, hi = math.MinInt64, math.MaxInt64
-	switch x.op {
-	case opEq, opNe:
+	switch x.Op {
+	case plan.OpEq, plan.OpNe:
 		if !b.isExact {
 			return 1, 0, nil
 		}
 		lo, hi = b.value, b.value
-	case opLt:
+	case plan.OpLt:
 		hi, err = b.below()
-	case opLe:
+	case plan.OpLe:
 		hi, err = b.atMost()
-	case opGt:
+	case plan.OpGt:
 		lo, err = b.above()
-	case opGe:
+	case plan.OpGe:
 		lo, err = b.atLeast()
-	case opBetween:
+	case plan.OpBetween:
 		lo, err = b.atLeast()
 		if err == nil {
 			var b2 intBound
-			if b2, err = toIntBound(t, x.values[1]); err == nil {
+			if b2, err = toIntBound(t, x.Values[1]); err == nil {
 				hi, err = b2.atMost()
 			}
 		}

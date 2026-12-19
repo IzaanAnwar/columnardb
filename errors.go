@@ -6,11 +6,12 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
 
 var (
 	// ErrUnknownColumn means a name matches no column of the schema.
-	ErrUnknownColumn = errors.New("columnardb: unknown column")
+	ErrUnknownColumn = plan.ErrUnknownColumn
 	// ErrClosed means the DB was closed.
 	ErrClosed = errors.New("columnardb: closed")
 	// ErrReadOnly means a write was attempted on a read-only handle.

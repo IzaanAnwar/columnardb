@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/IzaanAnwar/columnardb/internal/kernel"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
 
 func TestGroupStates_UpdateAndMerge(t *testing.T) {
@@ -14,23 +15,23 @@ func TestGroupStates_UpdateAndMerge(t *testing.T) {
 	strs := []string{"pear", "apple", "fig"}
 	tests := []struct {
 		name string
-		agg  Agg
+		agg  plan.Agg
 		want accumulator
 	}{
-		{"count", CountAll(), accumulator{count: 3}},
-		{"int sum past int64", Sum("sparse"), accumulator{count: 3, isum: int128Of(ints...)}},
-		{"int min", Min("sparse"), accumulator{count: 3, imin: -3, imax: -3}},
-		{"int max", Max("sparse"), accumulator{count: 3, imin: math.MaxInt64, imax: math.MaxInt64}},
-		{"float sum", Sum("price"), accumulator{count: 3, fsum: float2Of(floats...)}},
-		{"float min", Min("price"), accumulator{count: 3, fmin: -1, fmax: -1}},
-		{"float max", Max("price"), accumulator{count: 3, fmin: 2.5, fmax: 2.5}},
-		{"string min", Min("name"), accumulator{count: 3, smin: "apple", smax: "apple"}},
-		{"string max", Max("name"), accumulator{count: 3, smin: "pear", smax: "pear"}},
+		{"count", plan.Agg{Fn: plan.AggCountAll}, accumulator{count: 3}},
+		{"int sum past int64", plan.Agg{Fn: plan.AggSum, Column: "sparse"}, accumulator{count: 3, isum: int128Of(ints...)}},
+		{"int min", plan.Agg{Fn: plan.AggMin, Column: "sparse"}, accumulator{count: 3, imin: -3, imax: -3}},
+		{"int max", plan.Agg{Fn: plan.AggMax, Column: "sparse"}, accumulator{count: 3, imin: math.MaxInt64, imax: math.MaxInt64}},
+		{"float sum", plan.Agg{Fn: plan.AggSum, Column: "price"}, accumulator{count: 3, fsum: float2Of(floats...)}},
+		{"float min", plan.Agg{Fn: plan.AggMin, Column: "price"}, accumulator{count: 3, fmin: -1, fmax: -1}},
+		{"float max", plan.Agg{Fn: plan.AggMax, Column: "price"}, accumulator{count: 3, fmin: 2.5, fmax: 2.5}},
+		{"string min", plan.Agg{Fn: plan.AggMin, Column: "name"}, accumulator{count: 3, smin: "apple", smax: "apple"}},
+		{"string max", plan.Agg{Fn: plan.AggMax, Column: "name"}, accumulator{count: 3, smin: "pear", smax: "pear"}},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			aggs, err := bindAggs(groupTestSchema, []Agg{tt.agg})
+			aggs, err := bindAggs(groupTestSchema, []plan.Agg{tt.agg})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -41,7 +42,7 @@ func TestGroupStates_UpdateAndMerge(t *testing.T) {
 			b.grow(2)
 			add := func(s *groupStates, g uint32, i int) {
 				sl := &s.slots[0]
-				switch tt.agg.column {
+				switch tt.agg.Column {
 				case "":
 					s.addCounts(sl, []uint32{g})
 				case "sparse":

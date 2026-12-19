@@ -7,19 +7,20 @@ import (
 	"sync/atomic"
 
 	"github.com/IzaanAnwar/columnardb/internal/format"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/vector"
 )
 
 func (q *Query) projection(s *schema.Schema) ([]schema.Column, error) {
-	if len(q.columns) == 0 {
+	if len(q.spec.Columns) == 0 {
 		return s.Columns, nil
 	}
-	cols := make([]schema.Column, len(q.columns))
-	for i, name := range q.columns {
+	cols := make([]schema.Column, len(q.spec.Columns))
+	for i, name := range q.spec.Columns {
 		c, ok := s.Lookup(name)
 		if !ok {
-			return nil, fmt.Errorf("%w: %q", ErrUnknownColumn, name)
+			return nil, fmt.Errorf("%w: %q", plan.ErrUnknownColumn, name)
 		}
 		cols[i] = c
 	}
@@ -40,12 +41,12 @@ func (q *Query) runSelect(ctx context.Context, sc *scan) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	if len(q.order) > 0 {
+	if len(q.spec.Order) > 0 {
 		return q.runOrderedSelect(ctx, sc, cols)
 	}
 	need := int64(-1)
-	if q.limit >= 0 {
-		need = int64(q.offset + q.limit)
+	if q.spec.Limit >= 0 {
+		need = int64(q.spec.Offset + q.spec.Limit)
 	}
 	perTask := make([][]*vector.Vector, len(sc.tasks))
 	var collected atomic.Int64
@@ -62,7 +63,7 @@ func (q *Query) runSelect(ctx context.Context, sc *scan) (*Result, error) {
 		return nil, err
 	}
 	res := newResult(cols)
-	skip, take := q.offset, q.limit
+	skip, take := q.spec.Offset, q.spec.Limit
 	for _, vecs := range perTask {
 		if vecs == nil {
 			continue
@@ -121,11 +122,11 @@ type orderKey struct {
 }
 
 func (q *Query) orderKeys(s *schema.Schema) ([]orderKey, error) {
-	keys := make([]orderKey, len(q.order))
-	for i, o := range q.order {
+	keys := make([]orderKey, len(q.spec.Order))
+	for i, o := range q.spec.Order {
 		c, ok := s.Lookup(o.Column)
 		if !ok {
-			return nil, fmt.Errorf("%w: order by %q", ErrUnknownColumn, o.Column)
+			return nil, fmt.Errorf("%w: order by %q", plan.ErrUnknownColumn, o.Column)
 		}
 		keys[i] = orderKey{col: c, isDesc: o.IsDesc}
 	}
@@ -177,8 +178,8 @@ func (q *Query) runOrderedSelect(ctx context.Context, sc *scan, cols []schema.Co
 		return nil, err
 	}
 	need := -1
-	if q.limit >= 0 {
-		need = q.offset + q.limit
+	if q.spec.Limit >= 0 {
+		need = q.spec.Offset + q.spec.Limit
 	}
 	tops := make([]*topRefs, sc.parallelism)
 	for i := range tops {
@@ -195,7 +196,7 @@ func (q *Query) runOrderedSelect(ctx context.Context, sc *scan, cols []schema.Co
 		all.refs = append(all.refs, t.refs...)
 	}
 	all.trim()
-	refs := all.refs[min(q.offset, len(all.refs)):]
+	refs := all.refs[min(q.spec.Offset, len(all.refs)):]
 	return materializeRefs(refs, cols)
 }
 

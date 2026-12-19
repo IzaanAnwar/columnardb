@@ -6,23 +6,24 @@ import (
 	"fmt"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/vector"
 )
 
 func (q *Query) runAggregate(ctx context.Context, sc *scan) (*Result, error) {
-	aggs, err := bindAggs(sc.snap.schema, q.aggs)
+	aggs, err := bindAggs(sc.snap.schema, q.spec.Aggs)
 	if err != nil {
 		return nil, err
 	}
-	if len(q.columns) > 0 {
+	if len(q.spec.Columns) > 0 {
 		return nil, fmt.Errorf("Select cannot be combined with Aggregate or GroupBy; group columns are returned automatically")
 	}
-	keys := make([]schema.Column, len(q.groupBy))
-	for i, name := range q.groupBy {
+	keys := make([]schema.Column, len(q.spec.GroupBy))
+	for i, name := range q.spec.GroupBy {
 		c, ok := sc.snap.schema.Lookup(name)
 		if !ok {
-			return nil, fmt.Errorf("%w: group by %q", ErrUnknownColumn, name)
+			return nil, fmt.Errorf("%w: group by %q", plan.ErrUnknownColumn, name)
 		}
 		keys[i] = c
 	}
@@ -89,19 +90,12 @@ func aggResult(keys []schema.Column, aggs []boundAgg) *Result {
 // orderResult sorts and limits an aggregate result by its output columns.
 // Without OrderBy, groups come out ordered by their keys.
 func (q *Query) orderResult(res *Result) (*Result, error) {
-	idx := q.orderAt
-	if idx == nil {
-		items, cols := q.outputItems()
-		idx = make([]int, len(q.order))
-		for i, o := range q.order {
-			var err error
-			if idx[i], err = orderColumn(sqlOrder{name: o.Column}, items, cols, q.aggs, q.groupBy); err != nil {
-				return nil, err
-			}
-		}
+	idx, err := q.spec.OrderColumns()
+	if err != nil {
+		return nil, err
 	}
 	compare := func(a, b int) int {
-		for i, o := range q.order {
+		for i, o := range q.spec.Order {
 			c := vector.Compare(res.vecs[idx[i]], a, b)
 			if o.IsDesc {
 				c = -c
@@ -112,17 +106,17 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 		}
 		// Group keys are unique, so they settle ties in one order whichever
 		// worker met a group first.
-		for i := range q.groupBy {
+		for i := range q.spec.GroupBy {
 			if c := vector.Compare(res.vecs[i], a, b); c != 0 {
 				return c
 			}
 		}
 		return cmp.Compare(a, b)
 	}
-	from := min(q.offset, res.Len())
+	from := min(q.spec.Offset, res.Len())
 	keep := res.Len()
-	if q.limit >= 0 {
-		keep = from + min(q.limit, res.Len()-from)
+	if q.spec.Limit >= 0 {
+		keep = from + min(q.spec.Limit, res.Len()-from)
 	}
 	perm := firstRows(res.Len(), keep, compare)[from:]
 	out := &Result{Columns: res.Columns, vecs: make([]*vector.Vector, len(res.vecs))}
@@ -130,21 +124,4 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 		out.vecs[i] = v.Permute(perm)
 	}
 	return out, nil
-}
-
-// outputItems lists a builder query's outputs as a SELECT list: every
-// group column, then every aggregate, each at its own result position.
-func (q *Query) outputItems() ([]selectItem, []int) {
-	items := make([]selectItem, 0, len(q.groupBy)+len(q.aggs))
-	for _, g := range q.groupBy {
-		items = append(items, selectItem{col: g, agg: -1})
-	}
-	for k := range q.aggs {
-		items = append(items, selectItem{agg: k})
-	}
-	cols := make([]int, len(items))
-	for i := range cols {
-		cols[i] = i
-	}
-	return items, cols
 }

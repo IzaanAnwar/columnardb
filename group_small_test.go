@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/IzaanAnwar/columnardb/internal/kernel"
+	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
 
 func TestSmallTables_FoldMatchesRowByRow(t *testing.T) {
@@ -38,7 +39,7 @@ func TestSmallTables_FoldMatchesRowByRow(t *testing.T) {
 				want[gids[i]].Add(int64(uint64(tt.base) + offs[i]))
 				wantN[gids[i]]++
 			}
-			states := newGroupStates([]boundAgg{{Agg: Sum("x"), col: Column{Type: Int64}}, {Agg: CountAll()}})
+			states := newGroupStates([]boundAgg{{Agg: plan.Agg{Fn: plan.AggSum, Column: "x"}, col: Column{Type: Int64}}, {Agg: plan.Agg{Fn: plan.AggCountAll}}})
 			states.grow(tt.groups)
 			var tables smallTables
 			for range 2 {
