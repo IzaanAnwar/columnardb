@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 
@@ -86,8 +87,9 @@ const (
 var errEmptyPath = errors.New("columnardb: the datastore path is empty")
 
 // Create makes a new datastore in dir and opens it for writing. It makes
-// dir itself, or takes it over if it is empty, but not the directories
-// above it: if dir's parent does not exist, it fails with ErrNotFound. It
+// dir itself, or takes it over if it is empty or holds only what a failed
+// Create left, but not the directories above it: if dir's parent does not
+// exist, it fails with ErrNotFound. It
 // syncs that parent, so the datastore survives a crash once Create returns
 // if the parent's own entry does; a caller that made the parent makes it
 // durable.
@@ -137,11 +139,9 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 		}
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
-	for _, d := range []string{segmentsDir, walDir} {
-		if entries, err := os.ReadDir(filepath.Join(dir, d)); err != nil || len(entries) > 0 {
-			_ = lock.Unlock()
-			return nil, fmt.Errorf("columnardb: %s holds files but no datastore; refusing to take it over", filepath.Join(dir, d))
-		}
+	if err := checkLeftovers(dir); err != nil {
+		_ = lock.Unlock()
+		return nil, err
 	}
 	m := &manifest.Manifest{Format: manifest.CurrentFormat, Generation: 1, Schema: s, NextSegmentID: 1}
 	if _, err := manifest.Save(dir, m); err != nil {
@@ -149,6 +149,29 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
 	return open(dir, o, lock)
+}
+
+// checkLeftovers allows Create to take over dir only if it holds no more
+// than a failed Create could have left: empty segment and log directories,
+// the lock file (LOCK.held where locks are files) and a manifest
+// temporary file.
+func checkLeftovers(dir string) error {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return fmt.Errorf("columnardb: %w", err)
+	}
+	for _, e := range entries {
+		switch name := e.Name(); {
+		case name == segmentsDir || name == walDir:
+			if inner, err := os.ReadDir(filepath.Join(dir, name)); err != nil || len(inner) > 0 {
+				return fmt.Errorf("columnardb: %s holds files but no datastore; refusing to take it over", filepath.Join(dir, name))
+			}
+		case name == lockFile || name == lockFile+".held" || strings.HasPrefix(name, "."+manifest.FileName+".tmp-"):
+		default:
+			return fmt.Errorf("columnardb: %s holds %s but no datastore; refusing to take it over", dir, name)
+		}
+	}
+	return nil
 }
 
 // Open opens an existing datastore. Without ReadOnly it takes the writer

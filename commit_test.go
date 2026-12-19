@@ -483,6 +483,42 @@ func TestInsertBatch_RejectsBatchFromAnotherLayout(t *testing.T) {
 	}
 }
 
+// Create takes over a directory only if it is empty or holds no more than
+// a failed Create could have left there.
+func TestCreate_RefusesARootHoldingOtherFiles(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("mine"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if db, err := Create(dir, tinySchema); err == nil {
+		db.Close()
+		t.Fatal("Create took over a directory holding notes.txt")
+	}
+	if allExist(filepath.Join(dir, manifest.FileName)) {
+		t.Fatal("the refused Create wrote a manifest")
+	}
+
+	retry := t.TempDir()
+	for _, d := range []string{segmentsDir, walDir} {
+		if err := os.Mkdir(filepath.Join(retry, d), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, f := range []string{lockFile, "." + manifest.FileName + ".tmp-123"} {
+		if err := os.WriteFile(filepath.Join(retry, f), nil, 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	db, err := Create(retry, tinySchema)
+	if err != nil {
+		t.Fatalf("Create over what a failed Create left: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestCreate_LeavesForeignFilesAlone(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
