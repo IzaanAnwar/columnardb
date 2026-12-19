@@ -82,8 +82,9 @@ func (s *Segment) AppendBlock(dst *vector.Vector, col, blk int, sel bitset.Bits)
 }
 
 // IntReader returns a function reading row i of an integer chunk (or the
-// codes of a dictionary string chunk). On runs each read is a binary
-// search: a caller reading most rows should expand them first.
+// codes of a dictionary string chunk). On runs the function keeps a cursor,
+// so it must not be shared between goroutines, and a caller reading most
+// of the block's rows is faster expanding them first (see Expanded).
 func IntReader(cv ChunkView) func(i int) int64 {
 	base := cv.Base
 	switch cv.Enc {

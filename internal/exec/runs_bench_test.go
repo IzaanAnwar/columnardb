@@ -37,9 +37,10 @@ func runChunk(tb testing.TB, runLen int, span uint64) format.ChunkView {
 	return cv
 }
 
-// BenchmarkRuns times each run kernel ("runs") against expanding the runs
-// and running the plain kernel ("expand"), the path a reader without a run
-// kernel takes.
+// BenchmarkRuns times each run kernel (path=runs) against expanding the
+// runs and running the plain kernel (path=expand), the path a reader
+// without a run kernel takes, and against the plain kernel on the same
+// values stored as FOR offsets (path=for). Compare with benchstat -col /path.
 func BenchmarkRuns(b *testing.B) {
 	const rows = format.DefaultBlockRows
 	half := bitset.New(rows)
@@ -55,9 +56,10 @@ func BenchmarkRuns(b *testing.B) {
 	for _, width := range []struct {
 		name string
 		span uint64
-	}{{"w2", 1 << 12}, {"w8", 1 << 40}} {
-		for _, runLen := range []int{4, 16, 256} {
+	}{{"2", 1 << 12}, {"8", 1 << 40}} {
+		for _, runLen := range []int{4, 8, 16, 256} {
 			cv := runChunk(b, runLen, width.span)
+			forCV, release := format.Expanded(cv)
 			out := bitset.New(rows)
 			lo, span := width.span/4, width.span/2
 			ops := []struct {
@@ -82,20 +84,26 @@ func BenchmarkRuns(b *testing.B) {
 				}{"in-set", func(cv format.ChunkView) { inCodes(cv, 0, codes, rows, out) }})
 			}
 			for _, op := range ops {
-				prefix := fmt.Sprintf("%s/%s/run%d", op.name, width.name, runLen)
-				b.Run(prefix+"/runs", func(b *testing.B) {
+				prefix := fmt.Sprintf("op=%s/width=%s/run=%d", op.name, width.name, runLen)
+				b.Run(prefix+"/path=runs", func(b *testing.B) {
 					for b.Loop() {
 						op.run(cv)
 					}
 				})
-				b.Run(prefix+"/expand", func(b *testing.B) {
+				b.Run(prefix+"/path=expand", func(b *testing.B) {
 					for b.Loop() {
 						ex, release := format.Expanded(cv)
 						op.run(ex)
 						release()
 					}
 				})
+				b.Run(prefix+"/path=for", func(b *testing.B) {
+					for b.Loop() {
+						op.run(forCV)
+					}
+				})
 			}
+			release()
 		}
 	}
 }

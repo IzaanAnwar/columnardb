@@ -93,8 +93,8 @@ func TestWrite_NoRunsInBlocksPastSixteenBits(t *testing.T) {
 	}
 }
 
-// IntReader reads runs by binary search; it must agree with expansion at
-// every row, run boundaries included.
+// IntReader reads runs through a cursor; it must agree with expansion at
+// every row, run boundaries included, read in order, backwards or jumping.
 func TestIntReader_RunsMatchExpansion(t *testing.T) {
 	t.Parallel()
 	seg, err := FromBytes(values(t, schema.TypeInt64, runsOf(64, 5, 7)...), OpenOptions{})
@@ -112,7 +112,18 @@ func TestIntReader_RunsMatchExpansion(t *testing.T) {
 	defer release()
 	runs, plain := IntReader(cv), IntReader(ex)
 	valid := Words(cv.Valid)
-	for i := range int(cv.Rows) {
+	n := int(cv.Rows)
+	order := make([]int, 0, 3*n)
+	for i := range n {
+		order = append(order, i)
+	}
+	for i := range n {
+		order = append(order, n-1-i)
+	}
+	for i := range n {
+		order = append(order, i*37%n)
+	}
+	for _, i := range order {
 		if valid[i>>6]&(1<<(i&63)) != 0 && runs(i) != plain(i) {
 			t.Fatalf("row %d: runs read %d, expansion %d", i, runs(i), plain(i))
 		}

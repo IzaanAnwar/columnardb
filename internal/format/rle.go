@@ -114,11 +114,23 @@ func expandRuns[T Unsigned](vals []T, ends []uint16, dst []T) {
 	}
 }
 
-// runReader reads row i of an EncRLE chunk by binary search over its runs.
-// It keeps no cursor, so like the other readers it may be shared.
+// runReader reads row i of an EncRLE chunk. It keeps the run it read last,
+// so reading rows in order costs a compare per row; a row elsewhere is
+// found by binary search. The cursor makes the function unsafe to share
+// between goroutines.
 func runReader(cv ChunkView) func(i int) int64 {
 	ends := RunEnds(cv)
-	at := func(i int) int { return sort.Search(len(ends), func(j int) bool { return int(ends[j]) >= i }) }
+	j := 0
+	at := func(i int) int {
+		switch {
+		case i <= int(ends[j]) && (j == 0 || i > int(ends[j-1])):
+		case j+1 < len(ends) && i > int(ends[j]) && i <= int(ends[j+1]):
+			j++
+		default:
+			j = sort.Search(len(ends), func(k int) bool { return int(ends[k]) >= i })
+		}
+		return j
+	}
 	base := cv.Base
 	switch cv.Width {
 	case 1:
