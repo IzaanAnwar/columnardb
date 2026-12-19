@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"hash/crc32"
 	"io"
+	"runtime"
 
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/vector"
@@ -35,7 +36,7 @@ type WriteOptions struct {
 }
 
 type regionWriter struct {
-	w       *bufio.Writer
+	w       io.Writer
 	off     uint64
 	scratch []byte
 	err     error
@@ -68,9 +69,21 @@ func (rw *regionWriter) region(b []byte) Region {
 	return r
 }
 
+// parallelRows is the segment size from which columns are encoded
+// concurrently; below it, starting goroutines costs more than it saves.
+const parallelRows = 8192
+
 // Write encodes vecs as one segment into w and returns its footer and size.
 // Every vector must hold the same number of values.
 func Write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions) (*Footer, int64, error) {
+	workers := 1
+	if len(vecs) > 0 && vecs[0].N >= parallelRows {
+		workers = runtime.GOMAXPROCS(0)
+	}
+	return write(w, cols, vecs, opts, workers)
+}
+
+func write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions, workers int) (*Footer, int64, error) {
 	if len(cols) != len(vecs) {
 		return nil, 0, fmt.Errorf("format: %d columns but %d vectors", len(cols), len(vecs))
 	}
@@ -93,12 +106,17 @@ func Write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOpti
 		}
 	}
 
-	rw := &regionWriter{w: bufio.NewWriterSize(w, 1<<20)}
+	bw := bufio.NewWriterSize(w, 1<<20)
+	rw := &regionWriter{w: bw}
 	rw.raw(headerMagic[:])
 	f := &Footer{Version: FormatVersion, Rows: uint64(rows), BlockRows: uint32(opts.BlockRows), SortedBy: opts.SortedBy}
-	f.Columns = make([]Column, len(cols))
-	for i := range cols {
-		f.Columns[i] = encodeColumn(rw, cols[i], vecs[i], f)
+	if workers > 1 && len(cols) > 1 {
+		f.Columns = encodeColumnsParallel(rw, cols, vecs, f, workers)
+	} else {
+		f.Columns = make([]Column, len(cols))
+		for i := range cols {
+			f.Columns[i] = encodeColumn(rw, cols[i], vecs[i], f, 1)
+		}
 	}
 
 	footer := encodeFooter(f)
@@ -109,7 +127,7 @@ func Write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOpti
 	copy(trailer[8:], trailerMagic[:])
 	rw.raw(trailer[:])
 	if rw.err == nil {
-		rw.err = rw.w.Flush()
+		rw.err = bw.Flush()
 	}
 	if rw.err != nil {
 		return nil, 0, fmt.Errorf("format: write segment: %w", rw.err)
@@ -127,7 +145,70 @@ func Marshal(cols []ColumnSpec, vecs []*vector.Vector, opts WriteOptions) ([]byt
 	return buf.Bytes(), f, nil
 }
 
-func encodeColumn(rw *regionWriter, spec ColumnSpec, v *vector.Vector, f *Footer) Column {
+// encodeColumnsParallel encodes each column into its own buffer, with
+// offsets relative to that buffer, then appends the buffers in column order
+// and moves every column's regions to where its buffer landed. Regions are
+// padded to regionAlign and every buffer starts at an aligned offset, so
+// the output is byte for byte what encoding one column after another
+// writes. At most workers columns are encoded or waiting to be written at
+// a time, which bounds the memory held in buffers.
+func encodeColumnsParallel(rw *regionWriter, cols []ColumnSpec, vecs []*vector.Vector, f *Footer, workers int) []Column {
+	type encoded struct {
+		buf  bytes.Buffer
+		err  error
+		done chan struct{}
+	}
+	out := make([]Column, len(cols))
+	enc := make([]encoded, len(cols))
+	for i := range enc {
+		enc[i].done = make(chan struct{})
+	}
+	slots := make(chan struct{}, workers)
+	go func() {
+		for i := range cols {
+			slots <- struct{}{}
+			go func() {
+				defer close(enc[i].done)
+				crw := &regionWriter{w: &enc[i].buf}
+				out[i] = encodeColumn(crw, cols[i], vecs[i], f, workers)
+				enc[i].err = crw.err
+			}()
+		}
+	}()
+	for i := range enc {
+		<-enc[i].done
+		if enc[i].err != nil {
+			rw.fail(enc[i].err)
+		}
+		if rw.err == nil {
+			out[i].relocate(rw.off)
+			rw.raw(enc[i].buf.Bytes())
+		}
+		enc[i].buf = bytes.Buffer{}
+		<-slots
+	}
+	return out
+}
+
+// relocate moves every non-empty region of c by off bytes.
+func (c *Column) relocate(off uint64) {
+	move := func(r *Region) {
+		if r.Len > 0 {
+			r.Off += off
+		}
+	}
+	move(&c.DictOffs)
+	move(&c.DictData)
+	for i := range c.Chunks {
+		k := &c.Chunks[i]
+		move(&k.Data)
+		move(&k.Valid)
+		move(&k.Aux)
+	}
+}
+
+// workers bounds the goroutines building a string column's dictionary.
+func encodeColumn(rw *regionWriter, spec ColumnSpec, v *vector.Vector, f *Footer, workers int) Column {
 	col := Column{Name: spec.Name, Type: spec.Type, Nulls: uint64(v.NullCount())}
 	nb := f.NumBlocks()
 	col.Chunks = make([]Chunk, nb)
@@ -135,7 +216,7 @@ func encodeColumn(rw *regionWriter, spec ColumnSpec, v *vector.Vector, f *Footer
 	var codes []int64
 	var plain bool
 	if spec.Type == schema.TypeString {
-		codes, plain = encodeStringColumn(rw, &col, v)
+		codes, plain = encodeStringColumn(rw, &col, v, workers)
 	}
 
 	for b := 0; b < nb; b++ {

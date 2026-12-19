@@ -34,20 +34,20 @@ Use "-" as the file to read standard input.
 // A command declares its flags on fs and returns the function that runs
 // it once flags and arguments are parsed.
 type command struct {
-	setup func(fs *flag.FlagSet, out io.Writer) func(ctx context.Context, args []string) error
+	setup func(fs *flag.FlagSet, in io.Reader, out io.Writer) func(ctx context.Context, args []string) error
 	args  int
 }
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {
+	if err := run(ctx, os.Args[1:], os.Stdin, os.Stdout); err != nil {
 		fmt.Fprintln(os.Stderr, "columnar:", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, args []string, out io.Writer) error {
+func run(ctx context.Context, args []string, in io.Reader, out io.Writer) error {
 	commands := map[string]command{
 		"create":  {createCmd, 2},
 		"import":  {importCmd, 2},
@@ -69,7 +69,7 @@ func run(ctx context.Context, args []string, out io.Writer) error {
 	}
 	fs := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	fs.SetOutput(io.Discard)
-	runCmd := cmd.setup(fs, out)
+	runCmd := cmd.setup(fs, in, out)
 	positional, err := parseInterspersed(fs, args[1:])
 	if err != nil {
 		return err

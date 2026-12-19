@@ -193,10 +193,13 @@ func (db *DB) commitCompaction(base, work *manifest.Manifest, runs []segmentRun,
 	}
 	current.Segments = append(next, current.Segments[len(base.Segments):]...)
 	current.NextSegmentID = max(current.NextSegmentID, work.NextSegmentID)
-	if err := db.commitManifest(current, written); err != nil {
+	synced, err := db.commitManifest(current, written)
+	if err != nil {
 		return stats, err
 	}
-	db.removeObsolete(obsolete)
+	if synced {
+		db.removeObsolete(obsolete)
+	}
 	stats.SegmentsAfter = len(current.Segments)
 	return stats, nil
 }

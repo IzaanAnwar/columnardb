@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
@@ -14,10 +15,17 @@ import (
 // files the manifest does not name (an interrupted flush or compaction)
 // and replays write-ahead logs whose rows are not yet in segments.
 func (db *DB) recover() error {
-	if err := db.removeOrphans(); err != nil {
+	// A crash may have left the manifest renamed into place but not yet
+	// durable; cleaning up after it would then lose what the old one names.
+	// Where directories cannot be synced, files stay until an open that can.
+	synced, err := fsutil.SyncDir(db.dir)
+	if err != nil {
+		return fmt.Errorf("columnardb: %w", err)
+	}
+	if err := db.removeOrphans(synced); err != nil {
 		return err
 	}
-	db.mem = newMemtable(db.man.Schema)
+	db.mem = newMemtable(db.man.Schema, db.opts.segmentRows)
 	dir := filepath.Join(db.dir, walDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("columnardb: %w", err)
@@ -31,6 +39,9 @@ func (db *DB) recover() error {
 	var lastValid int64
 	for _, seq := range seqs {
 		if seq <= db.man.WALFlushed {
+			if !synced {
+				continue
+			}
 			if err := os.Remove(wal.Path(dir, seq)); err != nil {
 				return fmt.Errorf("columnardb: remove flushed log: %w", err)
 			}
@@ -68,7 +79,9 @@ func columnTypes(s *schema.Schema) []schema.ColumnType {
 	return types
 }
 
-func (db *DB) removeOrphans() error {
+// removeOrphans removes temporary files, which no manifest names, and, if
+// named is set, data files the manifest does not name.
+func (db *DB) removeOrphans(named bool) error {
 	referenced := make(map[string]bool, 2*len(db.man.Segments))
 	for _, s := range db.man.Segments {
 		referenced[filepath.Base(s.File)] = true
@@ -83,8 +96,9 @@ func (db *DB) removeOrphans() error {
 	}
 	for _, e := range entries {
 		name := e.Name()
-		isData := strings.HasSuffix(name, ".seg") || strings.HasSuffix(name, ".del") || strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".tmp-")
-		if isData && !referenced[name] {
+		isTemp := strings.HasSuffix(name, ".tmp") || strings.Contains(name, ".tmp-")
+		isData := strings.HasSuffix(name, ".seg") || strings.HasSuffix(name, ".del")
+		if isTemp || (named && isData && !referenced[name]) {
 			if err := os.Remove(filepath.Join(dir, name)); err != nil {
 				return fmt.Errorf("columnardb: remove orphan %s: %w", name, err)
 			}

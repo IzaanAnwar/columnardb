@@ -29,8 +29,8 @@ type ColumnBuilder struct {
 	isKnown bool
 }
 
-// vec is looked up on every call because InsertBatch hands the batch's
-// vectors to the buffer and Reset replaces them.
+// vec is looked up on every call because a failed AppendRow replaces the
+// batch's vectors.
 func (c *ColumnBuilder) vec() *vector.Vector { return c.b.vecs[c.col.Index] }
 
 // NewBatch returns an empty batch for the current schema.
@@ -57,10 +57,12 @@ func (b *Batch) Len() int {
 	return n
 }
 
-// Reset empties the batch for reuse.
+// Reset empties the batch for reuse. It keeps the batch's memory, which
+// InsertBatch copies from rather than takes, so refilling it allocates
+// nothing.
 func (b *Batch) Reset() {
-	for i, c := range b.schema.Columns {
-		b.vecs[i] = vector.New(c.Type, b.vecs[i].N)
+	for _, v := range b.vecs {
+		v.Clear()
 	}
 	b.err = nil
 }
@@ -82,17 +84,21 @@ func (b *Batch) setErr(err error) {
 	}
 }
 
-func (c *ColumnBuilder) check(t ...schema.ColumnType) bool {
-	if !c.isKnown {
-		return false
+// check reports whether values of type t may be appended. It runs once
+// per append call, which is once per value when a loader appends cell by
+// cell, so it is kept small enough to inline.
+func (c *ColumnBuilder) check(t schema.ColumnType) bool {
+	if c.isKnown && c.col.Type == t {
+		return true
 	}
-	for _, want := range t {
-		if c.col.Type == want {
-			return true
-		}
-	}
-	c.b.setErr(fmt.Errorf("column %q is %s, cannot append %s", c.col.Name, c.col.Type, t[0]))
+	c.reject(t)
 	return false
+}
+
+func (c *ColumnBuilder) reject(t schema.ColumnType) {
+	if c.isKnown {
+		c.b.setErr(fmt.Errorf("column %q is %s, cannot append %s", c.col.Name, c.col.Type, t))
+	}
 }
 
 // Int64 appends values to an int64 column.

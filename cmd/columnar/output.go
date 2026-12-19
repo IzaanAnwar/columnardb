@@ -6,9 +6,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 	"unicode/utf8"
 
 	columnardb "github.com/IzaanAnwar/columnardb"
@@ -38,11 +40,20 @@ func formatValue(v any) string {
 	case nil:
 		return "NULL"
 	case float64:
-		return strconv.FormatFloat(x, 'g', -1, 64)
+		return formatFloat(x)
 	case time.Time:
 		return x.Format("2006-01-02T15:04:05.000Z07:00")
 	}
 	return fmt.Sprint(v)
+}
+
+// formatFloat prints plain decimals for the magnitudes people read as
+// amounts and exponents only for the very large or very small.
+func formatFloat(x float64) string {
+	if a := math.Abs(x); a == 0 || a >= 1e-6 && a < 1e15 {
+		return strconv.FormatFloat(x, 'f', -1, 64)
+	}
+	return strconv.FormatFloat(x, 'g', -1, 64)
 }
 
 func isNumeric(t columnardb.ColumnType) bool {
@@ -53,12 +64,12 @@ func writeTable(w io.Writer, res *columnardb.Result) {
 	widths := make([]int, len(res.Columns))
 	cells := make([][]string, res.Len())
 	for c, col := range res.Columns {
-		widths[c] = utf8.RuneCountInString(col.Name)
+		widths[c] = utf8.RuneCountInString(escapeControls(col.Name))
 	}
 	for r := range cells {
 		row := make([]string, len(res.Columns))
 		for c := range res.Columns {
-			row[c] = formatValue(res.Value(r, c))
+			row[c] = escapeControls(formatValue(res.Value(r, c)))
 			widths[c] = max(widths[c], utf8.RuneCountInString(row[c]))
 		}
 		cells[r] = row
@@ -82,7 +93,7 @@ func writeTable(w io.Writer, res *columnardb.Result) {
 	names := make([]string, len(res.Columns))
 	rule := make([]string, len(res.Columns))
 	for c, col := range res.Columns {
-		names[c] = col.Name
+		names[c] = escapeControls(col.Name)
 		rule[c] = strings.Repeat("─", widths[c])
 	}
 	never := func(int) bool { return false }
@@ -92,6 +103,34 @@ func writeTable(w io.Writer, res *columnardb.Result) {
 		line(row, func(c int) bool { return isNumeric(res.Columns[c].Type) })
 	}
 	fmt.Fprintf(w, "(%d row%s)\n", res.Len(), plural(res.Len()))
+}
+
+// escapeControls makes control characters and invalid UTF-8 visible, so
+// data cannot move the cursor, clear the screen or break the table's rows.
+func escapeControls(s string) string {
+	if utf8.ValidString(s) && !strings.ContainsFunc(s, unicode.IsControl) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); {
+		r, size := utf8.DecodeRuneInString(s[i:])
+		switch {
+		case r == '\n':
+			b.WriteString(`\n`)
+		case r == '\t':
+			b.WriteString(`\t`)
+		case r == '\r':
+			b.WriteString(`\r`)
+		case r == utf8.RuneError && size == 1, r < utf8.RuneSelf && unicode.IsControl(r):
+			fmt.Fprintf(&b, `\x%02x`, s[i])
+		case unicode.IsControl(r):
+			fmt.Fprintf(&b, `\u%04x`, r)
+		default:
+			b.WriteString(s[i : i+size])
+		}
+		i += size
+	}
+	return b.String()
 }
 
 func plural(n int) string {

@@ -13,13 +13,17 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
-// crash abandons a DB the way a killed process would: no flush, no close
-// of the log, the lock released by the kernel.
+// crash abandons a DB the way a killed process would: no flush, and the
+// kernel releasing its lock and files. Windows would otherwise refuse to
+// remove a log the abandoned DB still holds.
 func crash(t *testing.T, db *DB) {
 	t.Helper()
 	db.mu.Lock()
 	db.isClosed = true
 	db.releaseSegments()
+	if db.log != nil {
+		_ = db.log.Close()
+	}
 	_ = db.lock.Unlock()
 	db.mu.Unlock()
 }
@@ -177,4 +181,75 @@ func TestOpen_RejectsSegmentOfAnotherType(t *testing.T) {
 	if !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("int segment under a float schema: err = %v, want ErrCorrupt", err)
 	}
+}
+
+// A flush keeps a log that holds none of the flushed rows: rows replayed
+// from earlier logs, or inserted without a log, are retired by the
+// manifest alone, and the empty log goes on taking inserts.
+func TestRecover_FlushKeepsAnEmptyLog(t *testing.T) {
+	t.Parallel()
+	insert := func(t *testing.T, db *DB, from, n int) {
+		t.Helper()
+		for i := from; i < from+n; i++ {
+			if err := db.InsertRow(int64(i), "x"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	reopen := func(t *testing.T, dir string, want int64, opts ...Option) *DB {
+		t.Helper()
+		db, err := Open(dir, opts...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if n := countRows(t, db); n != want {
+			t.Fatalf("rows after reopening = %d, want %d", n, want)
+		}
+		return db
+	}
+	t.Run("unlogged inserts, then logged ones", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		db, err := Create(dir, tinySchema, WithSegmentRows(100), WithDurability(DurabilityFlush))
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert(t, db, 0, 250)
+		crash(t, db)
+		db = reopen(t, dir, 200)
+		insert(t, db, 1000, 30)
+		crash(t, db)
+		db = reopen(t, dir, 230)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	t.Run("rows replayed from a log before an empty one", func(t *testing.T) {
+		t.Parallel()
+		dir := t.TempDir()
+		db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+		if err != nil {
+			t.Fatal(err)
+		}
+		insert(t, db, 0, 30)
+		seq := db.log.Seq()
+		crash(t, db)
+		// A crash between creating the next log and committing the
+		// manifest leaves an empty log after the one holding the rows.
+		empty, err := wal.Create(filepath.Join(dir, walDir), seq+1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = empty.Close()
+		db = reopen(t, dir, 30)
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		insert(t, db, 100, 5)
+		crash(t, db)
+		db = reopen(t, dir, 35)
+		if err := db.Close(); err != nil {
+			t.Fatal(err)
+		}
+	})
 }

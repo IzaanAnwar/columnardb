@@ -3,11 +3,6 @@ package main
 import (
 	"context"
 	"fmt"
-	"io"
-	"math"
-	"strconv"
-	"strings"
-	"unicode"
 
 	columnardb "github.com/IzaanAnwar/columnardb"
 )
@@ -23,10 +18,27 @@ const (
 	canAll = canBool | canInt | canFloat | canTime
 )
 
+var kindAllows = [...]candidates{
+	kindText:   canAll,
+	kindString: canTime,
+	kindNumber: canInt | canFloat,
+	kindBool:   canBool,
+	kindNested: 0,
+}
+
 type columnGuess struct {
-	name    string
 	can     candidates
 	nonNull int64
+}
+
+func newGuess() columnGuess { return columnGuess{can: canAll} }
+
+// newGuesses extends cols to n columns with nothing observed yet.
+func newGuesses(cols []columnGuess, n int) []columnGuess {
+	for len(cols) < n {
+		cols = append(cols, newGuess())
+	}
+	return cols
 }
 
 func (g *columnGuess) observe(c cell) {
@@ -44,23 +56,29 @@ func (g *columnGuess) observe(c cell) {
 			g.can &^= canBool
 		}
 	}
+	isInt := false
 	if g.can&canInt != 0 {
-		if _, err := strconv.ParseInt(t, 10, 64); err != nil {
+		if _, isInt = parseInt(t); !isInt {
 			g.can &^= canInt
 		}
 	}
-	if g.can&canFloat != 0 {
+	// Every int64 is also a finite float, so only non-integers need the
+	// float parser.
+	if g.can&canFloat != 0 && !isInt {
 		if _, err := parseFloat(t); err != nil {
 			g.can &^= canFloat
 		}
 	}
 	if g.can&canTime != 0 {
-		if len(t) < 10 || !unicode.IsDigit(rune(t[0])) {
-			g.can &^= canTime
-		} else if _, err := columnardb.ParseTime(t); err != nil {
+		if _, err := parseTimestamp(t); err != nil {
 			g.can &^= canTime
 		}
 	}
+}
+
+func (g *columnGuess) merge(o columnGuess) {
+	g.can &= o.can
+	g.nonNull += o.nonNull
 }
 
 func (g *columnGuess) columnType() columnardb.ColumnType {
@@ -79,107 +97,78 @@ func (g *columnGuess) columnType() columnardb.ColumnType {
 	return columnardb.String
 }
 
+// guesses holds column guesses in the order their names first appear.
+type guesses struct {
+	names []string
+	index map[string]int
+	cols  []columnGuess
+}
+
+func (gs *guesses) add(names []string, cols []columnGuess) {
+	for i, name := range names {
+		j, ok := gs.index[name]
+		if !ok {
+			j = len(gs.names)
+			gs.index[name] = j
+			gs.names = append(gs.names, name)
+			gs.cols = append(gs.cols, newGuess())
+		}
+		gs.cols[j].merge(cols[i])
+	}
+}
+
 // inferSchema reads every row (or the first sample rows) of every source.
 // Reading everything costs one extra pass but means a value late in the
 // input cannot contradict a guess made from its first rows, the classic
 // way automatic CSV loading fails halfway through a large import.
 func inferSchema(ctx context.Context, srcs []source, sample int) (*columnardb.Schema, error) {
-	var guesses []*columnGuess
-	byName := map[string]*columnGuess{}
+	all := &guesses{index: map[string]int{}}
 	for _, src := range srcs {
-		r, closer, err := src.open()
-		if err != nil {
-			return nil, err
-		}
-		err = observeAll(ctx, r, sample, func(names []string) []*columnGuess {
-			cols := make([]*columnGuess, len(names))
-			for i, name := range names {
-				g, ok := byName[name]
-				if !ok {
-					g = &columnGuess{name: name, can: canAll}
-					byName[name] = g
-					guesses = append(guesses, g)
-				}
-				cols[i] = g
-			}
-			return cols
-		})
-		closer.Close()
-		if err != nil {
+		if err := inferSource(ctx, src, sample, all); err != nil {
 			return nil, fmt.Errorf("%s: %w", src.name, err)
 		}
 	}
-	if len(guesses) == 0 {
+	if len(all.names) == 0 {
 		return nil, fmt.Errorf("no columns found in the input")
 	}
 	s := &columnardb.Schema{Version: 1}
-	for _, g := range guesses {
-		s.Columns = append(s.Columns, columnardb.Column{Name: g.name, Type: g.columnType(), Nullable: true})
+	for i, name := range all.names {
+		s.Columns = append(s.Columns, columnardb.Column{Name: name, Type: all.cols[i].columnType(), Nullable: true})
 	}
 	return s, nil
 }
 
-func observeAll(ctx context.Context, r rowReader, sample int, columns func([]string) []*columnGuess) error {
-	if jr, ok := r.(*jsonlReader); ok {
-		return jr.observe(ctx, sample, columns)
+func inferSource(ctx context.Context, src source, sample int, all *guesses) error {
+	in, err := src.open()
+	if err != nil {
+		return err
 	}
-	cols := columns(r.header())
-	for n := 0; sample <= 0 || n < sample; n++ {
-		cells, err := r.next()
-		if err == io.EOF {
-			return nil
-		}
+	defer in.close()
+	if in.header != nil {
+		all.add(in.header, newGuesses(nil, len(in.header)))
+	}
+	return forEachChunk(ctx, in.chunks, sample, func(c chunk) (*guesses, error) {
+		return guessChunk(in.records(c))
+	}, func(g *guesses) error {
+		all.add(g.names, g.cols)
+		return nil
+	})
+}
+
+func guessChunk(it recordIter) (*guesses, error) {
+	var cols []columnGuess
+	for {
+		cells, ok, err := it.next()
 		if err != nil {
-			return err
+			return nil, err
 		}
-		if n&0xffff == 0 {
-			if err := ctx.Err(); err != nil {
-				return err
-			}
+		if !ok {
+			break
 		}
+		cols = newGuesses(cols, len(it.columns()))
 		for i, c := range cells {
 			cols[i].observe(c)
 		}
 	}
-	return nil
-}
-
-func parseBool(s string) (bool, bool) {
-	switch s {
-	case "true", "TRUE", "True", "t", "T":
-		return true, true
-	case "false", "FALSE", "False", "f", "F":
-		return false, true
-	}
-	return false, false
-}
-
-func parseFloat(s string) (float64, error) {
-	v, err := strconv.ParseFloat(s, 64)
-	if err != nil || math.IsNaN(v) || math.IsInf(v, 0) {
-		return 0, fmt.Errorf("%q is not a finite number", s)
-	}
-	return v, nil
-}
-
-// sanitizeName turns a header into a valid column name: letters, digits
-// and underscores, not starting with a digit.
-func sanitizeName(h string) string {
-	var b strings.Builder
-	for _, r := range strings.TrimSpace(h) {
-		switch {
-		case r == '_' || r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r)):
-			b.WriteRune(r)
-		case b.Len() > 0 && !strings.HasSuffix(b.String(), "_"):
-			b.WriteByte('_')
-		}
-	}
-	name := strings.TrimRight(b.String(), "_")
-	if name == "" {
-		name = "col"
-	}
-	if unicode.IsDigit(rune(name[0])) {
-		name = "_" + name
-	}
-	return name[:min(len(name), 128)]
+	return &guesses{names: it.columns(), cols: newGuesses(cols, len(it.columns()))}, nil
 }
