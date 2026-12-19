@@ -1,8 +1,10 @@
 package columnardb
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -132,5 +134,47 @@ func TestOpen_DetectsCorruptSegment(t *testing.T) {
 	_, err = db.Query().Where(Gt("id", 10)).Count(context.Background())
 	if !errors.Is(err, ErrCorrupt) {
 		t.Fatalf("query over corrupt data: err = %v, want ErrCorrupt", err)
+	}
+}
+
+func TestOpen_RejectsSegmentOfAnotherType(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range 2 {
+		if err := db.InsertRow(int64(i), "name"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, manifest.FileName)
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = bytes.Replace(data, []byte(`"type": "int64"`), []byte(`"type": "float64"`), 1)
+	if err := os.WriteFile(path, data, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	db, err = Open(dir)
+	if err == nil {
+		defer db.Close()
+		err = func() (err error) {
+			defer func() {
+				if r := recover(); r != nil {
+					err = fmt.Errorf("panic: %v", r)
+				}
+			}()
+			_, err = db.Query().Aggregate(Sum("id")).Run(context.Background())
+			return err
+		}()
+	}
+	if !errors.Is(err, ErrCorrupt) {
+		t.Fatalf("int segment under a float schema: err = %v, want ErrCorrupt", err)
 	}
 }

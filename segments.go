@@ -10,6 +10,7 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
+	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
 // mappedSegment is an open segment file shared by the DB and by every
@@ -47,7 +48,7 @@ func (db *DB) applyManifest(m *manifest.Manifest, info os.FileInfo) error {
 	next := make([]*liveSegment, 0, len(m.Segments))
 	var opened []*mappedSegment
 	for _, meta := range m.Segments {
-		ls, err := db.loadSegment(meta, open[meta.ID])
+		ls, err := db.loadSegment(meta, open[meta.ID], m.Schema)
 		if err != nil {
 			for _, o := range opened {
 				o.release()
@@ -72,7 +73,7 @@ func (db *DB) applyManifest(m *manifest.Manifest, info os.FileInfo) error {
 	return nil
 }
 
-func (db *DB) loadSegment(meta manifest.Segment, old *liveSegment) (*liveSegment, error) {
+func (db *DB) loadSegment(meta manifest.Segment, old *liveSegment, s *schema.Schema) (*liveSegment, error) {
 	ls := &liveSegment{meta: meta}
 	if old != nil && old.meta.File == meta.File {
 		ls.mapped = old.mapped
@@ -89,6 +90,10 @@ func (db *DB) loadSegment(meta manifest.Segment, old *liveSegment) (*liveSegment
 			_ = seg.Close()
 			return nil, fmt.Errorf("columnardb: segment %d has %d rows, manifest says %d: %w", meta.ID, seg.Footer.Rows, meta.Rows, ErrCorrupt)
 		}
+		if err := checkSegmentTypes(seg, s); err != nil {
+			_ = seg.Close()
+			return nil, fmt.Errorf("columnardb: segment %d: %w", meta.ID, err)
+		}
 		ls.mapped = &mappedSegment{seg: seg}
 		ls.mapped.refs.Store(1)
 	}
@@ -103,6 +108,27 @@ func (db *DB) loadSegment(meta manifest.Segment, old *liveSegment) (*liveSegment
 		ls.deleted = deleted
 	}
 	return ls, nil
+}
+
+// checkSegmentTypes requires a segment's columns to be schema columns of
+// the schema's types: readers pick a chunk's layout from the schema. The
+// schema only gains columns, so a segment checked once stays valid.
+func checkSegmentTypes(seg *format.Segment, s *schema.Schema) error {
+	found := 0
+	for _, c := range s.Columns {
+		idx := seg.ColumnIndex(c.Name)
+		if idx < 0 {
+			continue
+		}
+		found++
+		if t := seg.Footer.Columns[idx].Type; t != c.Type {
+			return fmt.Errorf("stores %q as %s, schema says %s: %w", c.Name, t, c.Type, ErrCorrupt)
+		}
+	}
+	if extra := len(seg.Footer.Columns) - found; extra > 0 {
+		return fmt.Errorf("has %d columns the schema lacks: %w", extra, ErrCorrupt)
+	}
+	return nil
 }
 
 func (db *DB) releaseSegments() {

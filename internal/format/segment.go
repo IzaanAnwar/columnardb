@@ -5,6 +5,8 @@ import (
 	"encoding/binary"
 	"fmt"
 	"hash/crc32"
+	"math"
+	"math/bits"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -104,11 +106,10 @@ func newSegment(data []byte, release func() error, opts OpenOptions) (*Segment, 
 	if err := s.checkBounds(limit); err != nil {
 		return nil, err
 	}
-	nc := len(f.Columns)
-	s.byName = make(map[string]int, nc)
-	for i, c := range f.Columns {
-		s.byName[c.Name] = i
+	if err := s.indexColumns(); err != nil {
+		return nil, err
 	}
+	nc := len(f.Columns)
 	s.chunkCheck = make([]atomic.Bool, nc*f.NumBlocks())
 	s.dictOnce = make([]sync.Once, nc)
 	s.dicts = make([]*Dict, nc)
@@ -116,40 +117,69 @@ func newSegment(data []byte, release func() error, opts OpenOptions) (*Segment, 
 	return s, nil
 }
 
+// indexColumns maps names to columns. The writer takes names and sort keys
+// from a validated schema, so both are distinct and every key is a column.
+func (s *Segment) indexColumns() error {
+	f := s.Footer
+	s.byName = make(map[string]int, len(f.Columns))
+	for i, c := range f.Columns {
+		if _, dup := s.byName[c.Name]; dup {
+			return fmt.Errorf("%w: column %q appears twice", ErrCorrupt, c.Name)
+		}
+		s.byName[c.Name] = i
+	}
+	keys := make(map[string]bool, len(f.SortedBy))
+	for _, k := range f.SortedBy {
+		if _, ok := s.byName[k]; !ok || keys[k] {
+			return fmt.Errorf("%w: sort key %q is not a distinct column", ErrCorrupt, k)
+		}
+		keys[k] = true
+	}
+	return nil
+}
+
 func (s *Segment) checkBounds(limit uint64) error {
 	inBounds := func(r Region) bool {
 		return r.Len == 0 || (r.Off >= headerSize && r.Off <= limit && r.Len <= limit-r.Off && r.Off%regionAlign == 0)
 	}
-	for _, c := range s.Footer.Columns {
+	for i := range s.Footer.Columns {
+		c := &s.Footer.Columns[i]
 		if !inBounds(c.DictOffs) || !inBounds(c.DictData) {
 			return fmt.Errorf("%w: column %q dictionary out of bounds", ErrCorrupt, c.Name)
 		}
-		for b, k := range c.Chunks {
+		for b := range c.Chunks {
+			k := &c.Chunks[b]
 			if !inBounds(k.Data) || !inBounds(k.Valid) || !inBounds(k.Aux) {
 				return fmt.Errorf("%w: column %q block %d out of bounds", ErrCorrupt, c.Name, b)
 			}
-			if err := checkChunkShape(c.Type, &k); err != nil {
+			if err := checkChunkShape(c, k); err != nil {
 				return fmt.Errorf("%w: column %q block %d: %v", ErrCorrupt, c.Name, b, err)
 			}
+		}
+		if err := checkColumn(c); err != nil {
+			return fmt.Errorf("%w: column %q: %v", ErrCorrupt, c.Name, err)
 		}
 	}
 	return nil
 }
 
-func checkChunkShape(t schema.ColumnType, k *Chunk) error {
+func checkChunkShape(c *Column, k *Chunk) error {
 	rows := uint64(k.Rows)
+	if k.Nulls > k.Rows || (k.Nulls == 0) != (k.Valid.Len == 0) {
+		return fmt.Errorf("%d of %d rows null with %d validity bytes", k.Nulls, k.Rows, k.Valid.Len)
+	}
 	if k.Valid.Len != 0 && k.Valid.Len != uint64(bitsetBytes(rows)) {
 		return fmt.Errorf("validity is %d bytes, want %d", k.Valid.Len, bitsetBytes(rows))
 	}
-	if err := checkFloatEncoding(t, k); err != nil {
+	if !encodingFits(c, k) {
+		return fmt.Errorf("encoding %d does not belong on a %s column", k.Enc, c.Type)
+	}
+	if err := checkStats(c, k); err != nil {
 		return err
 	}
 	switch k.Enc {
 	case EncConst:
 	case EncFOR:
-		if k.Width != 1 && k.Width != 2 && k.Width != 4 && k.Width != 8 {
-			return fmt.Errorf("bad width %d", k.Width)
-		}
 		if k.Data.Len != rows*uint64(k.Width) {
 			return fmt.Errorf("data is %d bytes, want %d", k.Data.Len, rows*uint64(k.Width))
 		}
@@ -180,17 +210,98 @@ func checkChunkShape(t schema.ColumnType, k *Chunk) error {
 	return nil
 }
 
-// checkFloatEncoding keeps float readers, which index by encoding, from
-// meeting an encoding they cannot read.
-func checkFloatEncoding(t schema.ColumnType, k *Chunk) error {
-	isFloat := t == schema.TypeFloat64
+// encodingFits keeps every reader, which picks its layout from the column
+// type and the encoding, from meeting a combination it would misread.
+func encodingFits(c *Column, k *Chunk) bool {
+	switch c.Type {
+	case schema.TypeInt64, schema.TypeTimestamp:
+		return k.Enc == EncConst || k.Enc == EncFOR
+	case schema.TypeFloat64:
+		return k.Enc == EncConst || k.Enc == EncDecimal || (k.Enc == EncPlain && k.Aux.Len == 0)
+	case schema.TypeBool:
+		return k.Enc == EncBitmap || k.Enc == EncConst
+	case schema.TypeString:
+		if c.StrKind == StrPlain {
+			return k.Enc == EncPlain && k.Aux.Len != 0
+		}
+		return k.Enc == EncConst || k.Enc == EncFOR
+	}
+	return false
+}
+
+// checkStats holds a chunk's statistics to what the writer records. Readers
+// take dictionary codes, constants and group key widths from them, and a
+// FOR chunk's offsets are held to them when it is first read.
+func checkStats(c *Column, k *Chunk) error {
+	if k.HasStats != (k.Nulls < k.Rows) {
+		return fmt.Errorf("statistics flag %t with %d of %d rows null", k.HasStats, k.Nulls, k.Rows)
+	}
+	if !k.HasStats {
+		if k.Base != 0 || k.Min != 0 || k.Max != 0 || (k.Enc != EncConst && c.StrKind != StrPlain) {
+			return fmt.Errorf("a block of nulls with encoding %d, base %d and statistics %d to %d", k.Enc, k.Base, k.Min, k.Max)
+		}
+		return nil
+	}
+	if k.Enc == EncConst && (uint64(k.Base) != k.Min || k.Min != k.Max) {
+		return fmt.Errorf("constant %d with statistics %d to %d", k.Base, k.Min, k.Max)
+	}
+	lo, hi, ok := codeDomain(c)
+	if !ok {
+		return nil
+	}
+	minV, maxV := int64(k.Min), int64(k.Max)
+	if minV < lo || minV > maxV || maxV > hi {
+		return fmt.Errorf("statistics %d to %d outside %d to %d", minV, maxV, lo, hi)
+	}
+	if k.Enc == EncFOR && (k.Base != minV || minV == maxV || k.Width != ByteWidth(k.Max-k.Min)) {
+		return fmt.Errorf("base %d and width %d do not frame statistics %d to %d", k.Base, k.Width, minV, maxV)
+	}
+	return nil
+}
+
+// codeDomain returns the range of the integers a column's chunks store, or
+// false for floats and plain strings.
+func codeDomain(c *Column) (lo, hi int64, ok bool) {
 	switch {
-	case isFloat && k.Enc != EncConst && k.Enc != EncPlain && k.Enc != EncDecimal:
-		return fmt.Errorf("encoding %d on a float column", k.Enc)
-	case isFloat && k.Enc == EncPlain && k.Aux.Len != 0:
-		return fmt.Errorf("string offsets on a float column")
-	case !isFloat && k.Enc == EncDecimal:
-		return fmt.Errorf("decimal encoding on a %s column", t)
+	case c.Type == schema.TypeInt64 || c.Type == schema.TypeTimestamp:
+		return math.MinInt64, math.MaxInt64, true
+	case c.Type == schema.TypeBool:
+		return 0, 1, true
+	case c.Type == schema.TypeString && c.StrKind == StrDict:
+		return 0, int64(c.DictLen) - 1, true
+	}
+	return 0, 0, false
+}
+
+// checkColumn holds a column's own fields to what its type allows and its
+// statistics to those of its chunks.
+func checkColumn(c *Column) error {
+	switch c.Type {
+	case schema.TypeString:
+		if c.StrKind != StrDict && c.StrKind != StrPlain {
+			return fmt.Errorf("string kind %d", c.StrKind)
+		}
+		var offs uint64
+		if c.StrKind == StrDict && c.DictLen > 0 {
+			offs = 4 * (uint64(c.DictLen) + 1)
+		}
+		if (c.StrKind == StrPlain && c.DictLen != 0) || c.DictOffs.Len != offs || (offs == 0 && c.DictData.Len != 0) {
+			return fmt.Errorf("dictionary of %d entries has %d offset and %d data bytes", c.DictLen, c.DictOffs.Len, c.DictData.Len)
+		}
+	case schema.TypeInt64, schema.TypeTimestamp, schema.TypeFloat64, schema.TypeBool:
+		if c.StrKind != 0 || c.DictLen != 0 || c.DictOffs.Len != 0 || c.DictData.Len != 0 {
+			return fmt.Errorf("dictionary on a %s column", c.Type)
+		}
+	default:
+		return fmt.Errorf("unknown type %q", c.Type)
+	}
+	want := Column{Type: c.Type, Chunks: c.Chunks}
+	mergeColumnStats(&want)
+	for i := range c.Chunks {
+		want.Nulls += uint64(c.Chunks[i].Nulls)
+	}
+	if c.Nulls != want.Nulls || c.HasStats != want.HasStats || c.Min != want.Min || c.Max != want.Max {
+		return fmt.Errorf("statistics disagree with the column's blocks")
 	}
 	return nil
 }
@@ -241,8 +352,15 @@ func (s *Segment) bytesOf(r Region) []byte {
 }
 
 func (s *Segment) checked(r Region) ([]byte, error) {
+	if s.skipChecks {
+		return s.bytesOf(r), nil
+	}
+	return s.verified(r)
+}
+
+func (s *Segment) verified(r Region) ([]byte, error) {
 	b := s.bytesOf(r)
-	if !s.skipChecks && b != nil && crc32.Checksum(b, castagnoli) != r.CRC {
+	if b != nil && crc32.Checksum(b, castagnoli) != r.CRC {
 		return nil, fmt.Errorf("%w: checksum mismatch at offset %d", ErrCorrupt, r.Off)
 	}
 	return b, nil
@@ -268,33 +386,106 @@ func (s *Segment) Chunk(col, blk int) (ChunkView, error) {
 	if v.Aux, err = s.checked(k.Aux); err != nil {
 		return v, err
 	}
-	if v.Aux != nil {
-		if err := validateOffsets(View[uint32](v.Aux), len(v.Data)); err != nil {
-			return v, fmt.Errorf("column %q block %d: %w", s.Footer.Columns[col].Name, blk, err)
-		}
+	if err := checkChunkData(v); err != nil {
+		return v, fmt.Errorf("column %q block %d: %w", s.Footer.Columns[col].Name, blk, err)
 	}
 	flag.Store(true)
 	return v, nil
 }
 
-// Verify checks every checksum in the segment.
+// checkChunkData holds a chunk's bytes to its footer entry before any
+// reader indexes by them: bitmaps end with the last row and count the
+// nulls, string offsets frame the data, and FOR values stay within the
+// statistics, which open has tied to the column and its dictionary.
+func checkChunkData(v ChunkView) error {
+	if v.Valid != nil {
+		if !bitsEndAt(Words(v.Valid), v.Rows) || popCount(Words(v.Valid)) != uint64(v.Rows-v.Nulls) {
+			return fmt.Errorf("%w: validity does not mark %d of %d rows null", ErrCorrupt, v.Nulls, v.Rows)
+		}
+	}
+	switch v.Enc {
+	case EncBitmap:
+		if !bitsEndAt(Words(v.Data), v.Rows) {
+			return fmt.Errorf("%w: bitmap bits past row %d", ErrCorrupt, v.Rows)
+		}
+	case EncFOR:
+		span := v.Max - v.Min
+		if widestOffset(v.Width) > span && maxOffset(v.Data, v.Width) > span {
+			return fmt.Errorf("%w: offsets past the statistics' span %d", ErrCorrupt, span)
+		}
+	}
+	if v.Aux != nil {
+		return validateOffsets(View[uint32](v.Aux), len(v.Data))
+	}
+	return nil
+}
+
+func bitsEndAt(words []uint64, rows uint32) bool {
+	tail := rows % 64
+	return tail == 0 || words[len(words)-1]>>tail == 0
+}
+
+func popCount(words []uint64) uint64 {
+	var n int
+	for _, w := range words {
+		n += bits.OnesCount64(w)
+	}
+	return uint64(n)
+}
+
+// Verify checks every checksum in the segment, even when it was opened
+// without them.
 func (s *Segment) Verify() error {
 	for c := range s.Footer.Columns {
 		col := &s.Footer.Columns[c]
-		if _, err := s.checked(col.DictOffs); err != nil {
+		if _, err := s.verified(col.DictOffs); err != nil {
 			return fmt.Errorf("column %q dictionary: %w", col.Name, err)
 		}
-		if _, err := s.checked(col.DictData); err != nil {
+		if _, err := s.verified(col.DictData); err != nil {
 			return fmt.Errorf("column %q dictionary: %w", col.Name, err)
 		}
 		for b := range col.Chunks {
 			k := &col.Chunks[b]
 			for _, r := range []Region{k.Data, k.Valid, k.Aux} {
-				if _, err := s.checked(r); err != nil {
+				if _, err := s.verified(r); err != nil {
 					return fmt.Errorf("column %q block %d: %w", col.Name, b, err)
 				}
 			}
 		}
 	}
 	return nil
+}
+
+func widestOffset(width uint8) uint64 {
+	if width == 8 {
+		return math.MaxUint64
+	}
+	return 1<<(8*width) - 1
+}
+
+func maxOffset(data []byte, width uint8) uint64 {
+	switch width {
+	case 1:
+		return maxOf(View[uint8](data))
+	case 2:
+		return maxOf(View[uint16](data))
+	case 4:
+		return maxOf(View[uint32](data))
+	}
+	return maxOf(View[uint64](data))
+}
+
+// maxOf keeps four running maxima so the comparisons do not wait on each
+// other: about four times faster than one.
+func maxOf[T Unsigned](d []T) uint64 {
+	var m0, m1, m2, m3 T
+	i := 0
+	for ; i+4 <= len(d); i += 4 {
+		q := d[i : i+4 : i+4]
+		m0, m1, m2, m3 = max(m0, q[0]), max(m1, q[1]), max(m2, q[2]), max(m3, q[3])
+	}
+	for _, x := range d[i:] {
+		m0 = max(m0, x)
+	}
+	return uint64(max(m0, m1, m2, m3))
 }
