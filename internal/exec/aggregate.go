@@ -156,13 +156,8 @@ func groupTopOf(q *plan.Query, isHashed []bool) *groupTop {
 // other entry is computed from the hashed columns and constants, after
 // aggregation.
 func bindGroupKeys(s *schema.Schema, groupBy []plan.Scalar) ([]groupKey, []bool, error) {
-	grouped := map[string]bool{}
-	for _, g := range groupBy {
-		if ref, ok := g.(plan.ColRef); ok {
-			grouped[ref.Name] = true
-		}
-	}
 	var keys []groupKey
+	var grouped map[string]bool
 	isHashed := make([]bool, len(groupBy))
 	for i, g := range groupBy {
 		if ref, ok := g.(plan.ColRef); ok {
@@ -183,6 +178,14 @@ func bindGroupKeys(s *schema.Schema, groupBy []plan.Scalar) ([]groupKey, []bool,
 		e, err := compileExpr(s, g)
 		if err != nil {
 			return nil, nil, err
+		}
+		if grouped == nil {
+			grouped = map[string]bool{}
+			for _, g := range groupBy {
+				if ref, ok := g.(plan.ColRef); ok {
+					grouped[ref.Name] = true
+				}
+			}
 		}
 		if !slices.ContainsFunc(cols, func(c string) bool { return !grouped[c] }) {
 			continue

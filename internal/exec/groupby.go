@@ -37,7 +37,6 @@ const maxGlobalKeyBits = 20
 // A segment whose own packed keys are few caches packed key to group id
 // in dense in front of the hash tables.
 type groupWorker struct {
-	cols      []schema.Column
 	keys      []keyColumn
 	maskWords int
 	width     int
@@ -101,7 +100,7 @@ type groupBuffers struct {
 const maxRetainedBytes = 4 << 20
 
 func newGroupWorker(keys []groupKey, states *groupStates, plan *groupPlan) *groupWorker {
-	w := &groupWorker{cols: columnsOf(keys), keys: newKeyColumns(keys), maskWords: (len(keys) + 63) >> 6}
+	w := &groupWorker{keys: newKeyColumns(keys), maskWords: (len(keys) + 63) >> 6}
 	w.global, w.direct, w.share = plan.global, plan.direct, plan.share
 	w.width = len(keys) + w.maskWords
 	w.states = states

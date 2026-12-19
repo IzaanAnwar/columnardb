@@ -16,9 +16,10 @@ import (
 // A computed key whose values are all its base plus multiples of a step,
 // as date_trunc's are, packs its offset divided by the step.
 type keyLayout struct {
-	shifts    []uint
-	widths    []uint
-	bases     []int64
+	shifts []uint
+	widths []uint
+	bases  []int64
+	// steps is nil while every field steps by one.
 	steps     []step
 	totalBits uint
 }
@@ -45,12 +46,29 @@ func (s step) div(x uint64) uint64 { return x >> s.shift * s.inv }
 // add appends a column, whose values step by n, and reports whether the
 // layout still fits maxBits.
 func (l *keyLayout) add(width uint, base int64, n uint64, maxBits uint) bool {
+	if n != 1 && l.steps == nil {
+		l.steps = make([]step, len(l.bases), len(l.bases)+1)
+		for i := range l.steps {
+			l.steps[i] = unitStep
+		}
+	}
+	if l.steps != nil {
+		l.steps = append(l.steps, newStep(n))
+	}
 	l.shifts = append(l.shifts, l.totalBits)
 	l.widths = append(l.widths, width)
 	l.bases = append(l.bases, base)
-	l.steps = append(l.steps, newStep(n))
 	l.totalBits += width
 	return l.totalBits <= maxBits
+}
+
+var unitStep = newStep(1)
+
+func (l *keyLayout) stepOf(c int) step {
+	if l.steps == nil {
+		return unitStep
+	}
+	return l.steps[c]
 }
 
 // keyPacker applies a layout to the blocks of one segment.
@@ -240,7 +258,7 @@ func (p *keyPacker) packComputed(i, blk int, rows []int32, dst []uint64) error {
 	if err != nil {
 		return err
 	}
-	base, shift, st := p.bases[i], p.shifts[i], p.steps[i]
+	base, shift, st := p.bases[i], p.shifts[i], p.stepOf(i)
 	for j, x := range v.ints {
 		if valid == nil || valid.Get(j) {
 			dst[j] |= (st.div(uint64(x-base)) + 1) << shift
@@ -267,17 +285,17 @@ func packColumn(dst, offs []uint64, rows []int32, valid []uint64, delta uint64, 
 
 // decode sets key to the key words and null mask words (see keyColumn) of
 // packed key pk of a global layout, which holds no strings or floats.
-func (l *keyLayout) decode(pk uint64, cols []schema.Column, key []uint64) {
+func (l *keyLayout) decode(pk uint64, keys []keyColumn, key []uint64) {
 	clear(key)
-	for c, col := range cols {
+	for c := range keys {
 		comp := pk >> l.shifts[c] & (1<<l.widths[c] - 1)
 		switch {
 		case comp == 0:
-			key[len(cols)+c>>6] |= 1 << (uint(c) & 63)
-		case col.Type == schema.TypeBool:
+			key[len(keys)+c>>6] |= 1 << (uint(c) & 63)
+		case keys[c].col.Type == schema.TypeBool:
 			key[c] = comp - 1
 		default:
-			key[c] = uint64(l.bases[c]) + (comp-1)*l.steps[c].n
+			key[c] = uint64(l.bases[c]) + (comp-1)*l.stepOf(c).n
 		}
 	}
 }
