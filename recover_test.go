@@ -20,6 +20,8 @@ func crash(t *testing.T, db *DB) {
 	t.Helper()
 	db.mu.Lock()
 	db.isClosed = true
+	db.closed = make(chan struct{})
+	close(db.closed)
 	db.releaseSegments()
 	if db.log != nil {
 		_ = db.log.Close()

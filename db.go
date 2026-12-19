@@ -212,9 +212,6 @@ func (db *DB) Close() error {
 	if db.isClosed {
 		closed := db.closed
 		db.mu.Unlock()
-		if closed == nil {
-			return nil
-		}
 		<-closed
 		return db.closeErr
 	}
