@@ -3,6 +3,7 @@ package columnardb
 import (
 	"context"
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -52,6 +53,69 @@ func TestSQL_DatesAndDecimalConstants(t *testing.T) {
 	}
 	for _, tt := range tests {
 		res, err := db.SQL(context.Background(), tt.query)
+		if err != nil {
+			t.Errorf("%s: %v", tt.query, err)
+			continue
+		}
+		if got := fmt.Sprint(resultRows(res)); got != tt.want {
+			t.Errorf("%s:\n got %s\nwant %s", tt.query, got, tt.want)
+		}
+	}
+}
+
+func newDateStore(t *testing.T) *DB {
+	t.Helper()
+	db, err := Create(t.TempDir(), &Schema{Version: 1, Columns: []Column{
+		{Name: "ts", Type: Timestamp},
+		{Name: "x", Type: Float64},
+		{Name: "n", Type: Int64},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for i, ts := range []string{"2020-01-31T00:00:00Z", "2020-02-29T23:59:59Z", "2020-03-01T00:00:00Z", "2020-02-29T00:00:00Z", "2021-02-28T12:00:00Z"} {
+		at, err := time.Parse(time.RFC3339, ts)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := db.InsertRow(at, float64(i)+1.5, int64(i+1)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db
+}
+
+// Date constants work wherever a timestamp does: after aggregation, in
+// CASE and in expressions evaluated per row. Answers are DuckDB's.
+func TestSQL_DateConstantsOutsideFilters(t *testing.T) {
+	t.Parallel()
+	db := newDateStore(t)
+	tests := []struct{ query, want, wantErr string }{
+		{query: "SELECT DATE_TRUNC('day', ts) AS d, count(*) FROM t GROUP BY d HAVING d = DATE '2020-02-29'", want: "[[2020-02-29 00:00:00 +0000 UTC 2]]"},
+		{query: "SELECT n, max(ts) FROM t GROUP BY n HAVING max(ts) > DATE '2020-02-29' ORDER BY n",
+			want: "[[2 2020-02-29 23:59:59 +0000 UTC] [3 2020-03-01 00:00:00 +0000 UTC] [5 2021-02-28 12:00:00 +0000 UTC]]"},
+		{query: "SELECT n, DATE '2020-01-01' FROM t GROUP BY n HAVING n < 3 ORDER BY n", want: "[[1 2020-01-01 00:00:00 +0000 UTC] [2 2020-01-01 00:00:00 +0000 UTC]]"},
+		{query: "SELECT n, CASE WHEN n > 2 THEN DATE '2020-01-01' END FROM t GROUP BY n HAVING n BETWEEN 2 AND 3 ORDER BY n", want: "[[2 <nil>] [3 2020-01-01 00:00:00 +0000 UTC]]"},
+		{query: "SELECT sum(CASE WHEN ts < DATE '2020-03-01' THEN x ELSE 0 END) FROM t", want: "[[8.5]]"},
+		{query: "SELECT max(CASE WHEN n > 2 THEN DATE '2020-01-01' END) FROM t", want: "[[2020-01-01 00:00:00 +0000 UTC]]"},
+		{query: "SELECT n, DATE '2020-01-01' - DATE '2019-01-01' FROM t GROUP BY n", wantErr: "cannot apply - to a timestamp value"},
+		{query: "SELECT n, max(ts) - DATE '2020-01-01' FROM t GROUP BY n", wantErr: "cannot apply - to a timestamp value"},
+		{query: "SELECT sum(DATE '2020-01-01' - ts) FROM t", wantErr: "cannot apply - to a timestamp value"},
+	}
+	runDateQueries(t, db, tests)
+}
+
+func runDateQueries(t *testing.T, db *DB, tests []struct{ query, want, wantErr string }) {
+	t.Helper()
+	for _, tt := range tests {
+		res, err := db.SQL(context.Background(), tt.query)
+		if tt.wantErr != "" {
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Errorf("%s: err = %v, want %q", tt.query, err, tt.wantErr)
+			}
+			continue
+		}
 		if err != nil {
 			t.Errorf("%s: %v", tt.query, err)
 			continue

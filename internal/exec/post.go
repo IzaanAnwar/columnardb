@@ -4,6 +4,7 @@ import (
 	"cmp"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/plan"
@@ -200,6 +201,10 @@ func constVector(value any, n int) *vector.Vector {
 		if x {
 			v.Bools = bitset.Ones(n)
 		}
+		return v
+	case time.Time:
+		v := constVector(x.UnixMilli(), n)
+		v.Type = schema.TypeTimestamp
 		return v
 	}
 	return &vector.Vector{Type: schema.TypeInt64, N: n, Ints: make([]int64, n), Valid: bitset.New(n)}
