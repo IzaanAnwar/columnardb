@@ -174,6 +174,49 @@ func TestFloat2_AddMulInfinite(t *testing.T) {
 	}
 }
 
+// TestTwoSum_ErrorIsExact checks twoSum against an exact sum on pairs near
+// the edge of the float range, where s-a can overflow though s does not,
+// and among subnormals: s must be a+b rounded and e exactly what rounding
+// lost.
+func TestTwoSum_ErrorIsExact(t *testing.T) {
+	t.Parallel()
+	m, u := math.MaxFloat64, math.Ldexp(1, 971)
+	rng := rand.New(rand.NewPCG(5, 13))
+	pick := func() float64 {
+		var x float64
+		switch rng.IntN(5) {
+		case 0:
+			x = m - float64(rng.IntN(8))*u
+		case 1:
+			x = float64(1+rng.IntN(16)) * u / 2
+		case 2:
+			x = math.Ldexp(1+rng.Float64(), 960+rng.IntN(64))
+		case 3:
+			x = math.Ldexp(rng.Float64(), -1074+rng.IntN(60))
+		default:
+			x = math.Ldexp(1+rng.Float64(), rng.IntN(2100)-1074)
+		}
+		if rng.IntN(2) == 0 {
+			x = -x
+		}
+		return x
+	}
+	for range 200_000 {
+		a, b := pick(), pick()
+		s, e := twoSum(a, b)
+		if math.IsInf(s, 0) {
+			continue
+		}
+		exact := new(big.Float).SetPrec(2200).SetFloat64(a)
+		exact.Add(exact, new(big.Float).SetFloat64(b))
+		want, _ := exact.Float64()
+		lost := exact.Sub(exact, new(big.Float).SetFloat64(s))
+		if s != want || math.IsNaN(e) || lost.Cmp(new(big.Float).SetFloat64(e)) != 0 {
+			t.Fatalf("twoSum(%x, %x) = %x, %x; want %x, %v", a, b, s, e, want, lost)
+		}
+	}
+}
+
 // floatSumPaths sums the values of blocks every way the engine does: the
 // four-lane kernel over them all and over a selection, one value at a
 // time, merging single-value partial sums, and block by block as a scan
