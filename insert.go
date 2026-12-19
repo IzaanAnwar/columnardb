@@ -37,8 +37,8 @@ func (db *DB) InsertRow(values ...any) error {
 // An error from writing the batch to the log, even under DurabilitySync,
 // means the batch may or may not be durable: the DB then takes no more
 // writes until reopened, and the reopened datastore holds the batch if the
-// log does. While automatic flushes fail, InsertBatch refuses rows once
-// four segments' worth are buffered, until a flush succeeds.
+// log does. While automatic flushes fail, InsertBatch refuses a batch that
+// would buffer more than four segments' rows, until a flush succeeds.
 func (db *DB) InsertBatch(b *Batch) error {
 	if err := b.validate(); err != nil {
 		return fmt.Errorf("columnardb: %w", err)
@@ -57,8 +57,8 @@ func (db *DB) InsertBatch(b *Batch) error {
 	if !sameColumns(b.schema, db.man.Schema) {
 		return errors.New("columnardb: batch was built for another datastore's columns")
 	}
-	if db.flushErr != nil && db.mem.rows >= maxBufferedSegments*db.opts.segmentRows {
-		return fmt.Errorf("columnardb: %d rows await a flush that failed: %w", db.mem.rows, db.flushErr)
+	if db.flushErr != nil && db.mem.rows+b.Len() > maxBufferedSegments*db.opts.segmentRows {
+		return fmt.Errorf("columnardb: %d rows await a flush that failed, %d more would exceed the buffer: %w", db.mem.rows, b.Len(), db.flushErr)
 	}
 	if db.opts.durability != DurabilityFlush {
 		payload := wal.AppendBatch(nil, b.vecs)

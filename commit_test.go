@@ -275,6 +275,37 @@ func TestInsert_PersistentFlushFailureStopsInserts(t *testing.T) {
 // A log whose sync failed may or may not hold the insert, and a retried
 // sync can succeed without having written it (fsyncgate): the writer takes
 // nothing more until a reopen reads what the log holds.
+// The bound holds for a batch too, not only for the rows already buffered.
+func TestInsert_PersistentFlushFailureRefusesALargeBatch(t *testing.T) {
+	t.Parallel()
+	skipWithoutPermissions(t)
+	dir := t.TempDir()
+	db, err := Create(dir, tinySchema, WithSegmentRows(1), WithDurability(DurabilityFlush))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	segs := filepath.Join(dir, segmentsDir)
+	chmod(t, segs, 0o500)
+	defer chmod(t, segs, 0o755)
+	if err := db.InsertRow(int64(0), "accepted"); err != nil {
+		t.Fatal(err)
+	}
+	b := db.NewBatch()
+	for i := 1; i <= 10; i++ {
+		if err := b.AppendRow(int64(i), "refused"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	err = db.InsertBatch(b)
+	if !errors.Is(err, os.ErrPermission) {
+		t.Fatalf("a batch past four segments' rows: %v, want the flush's error", err)
+	}
+	if db.mem.rows != 1 {
+		t.Fatalf("buffered rows = %d, want the 1 accepted", db.mem.rows)
+	}
+}
+
 func TestInsert_FailedLogSyncBreaksTheWriter(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
