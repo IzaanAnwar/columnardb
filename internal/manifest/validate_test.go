@@ -3,6 +3,7 @@ package manifest
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -79,7 +80,7 @@ func TestLoad_ReadsTheFormatFirst(t *testing.T) {
 		{name: "null", data: "null", corrupt: true},
 		{name: "missing format", data: `{"generation":1}`, corrupt: true},
 		{name: "format zero", data: `{"format":0}`, corrupt: true},
-		{name: "future layout", data: `{"format":3,"schema":"future layout"}`, unsupported: true},
+		{name: "future layout", data: fmt.Sprintf(`{"format":%d,"schema":"future layout"}`, CurrentFormat+1), unsupported: true},
 		{name: "negative format", data: `{"format":-1}`, unsupported: true},
 	}
 	for _, tt := range tests {

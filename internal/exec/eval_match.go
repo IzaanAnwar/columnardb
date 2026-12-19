@@ -81,6 +81,10 @@ func matchFloatRange(l *leaf, cv format.ChunkView, rows int, out bitset.Bits) {
 // rangeOffsets sets the rows whose stored offset lies in [dlo, dlo+span].
 // Both must fit the chunk's width.
 func rangeOffsets(cv format.ChunkView, dlo, span uint64, rows int, out bitset.Bits) {
+	if cv.Enc == format.EncRLE {
+		rangeRuns(cv, dlo, span, out)
+		return
+	}
 	switch cv.Width {
 	case 1:
 		kernel.Range(format.View[uint8](cv.Data)[:rows], uint8(dlo), uint8(span), out)
@@ -113,6 +117,8 @@ func matchIntSet(set []int64, cv format.ChunkView, rows int, out bitset.Bits) {
 		inCodes(cv, 0, codes, rows, out)
 		return
 	}
+	cv, release := format.Expanded(cv)
+	defer release()
 	get := format.IntReader(cv)
 	out.Reset()
 	for r := 0; r < rows; r++ {
@@ -123,6 +129,10 @@ func matchIntSet(set []int64, cv format.ChunkView, rows int, out bitset.Bits) {
 }
 
 func inCodes(cv format.ChunkView, base int64, codes bitset.Bits, rows int, out bitset.Bits) {
+	if cv.Enc == format.EncRLE {
+		inCodesRuns(cv, base, codes, out)
+		return
+	}
 	switch cv.Width {
 	case 1:
 		kernel.InCodes(format.View[uint8](cv.Data)[:rows], base, codes, out)

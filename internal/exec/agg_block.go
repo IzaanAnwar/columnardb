@@ -93,6 +93,9 @@ func updateInts(acc *accumulator, cv format.ChunkView, rows int, eff bitset.Bits
 }
 
 func sumOffsets(cv format.ChunkView, rows int, eff bitset.Bits) kernel.Int128 {
+	if cv.Enc == format.EncRLE {
+		return sumRuns(cv, eff)
+	}
 	var sum kernel.Int128
 	switch cv.Width {
 	case 1:
@@ -108,6 +111,9 @@ func sumOffsets(cv format.ChunkView, rows int, eff bitset.Bits) kernel.Int128 {
 }
 
 func minMaxOffsets(cv format.ChunkView, rows int, eff bitset.Bits) (lo, hi uint64) {
+	if cv.Enc == format.EncRLE {
+		return minMaxRuns(cv, eff)
+	}
 	switch cv.Width {
 	case 1:
 		a, b, _ := kernel.MinMaxSelected(format.View[uint8](cv.Data)[:rows], eff)
