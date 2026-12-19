@@ -56,10 +56,10 @@ type sqlOrder struct {
 	desc  bool
 }
 
-// orderColumn resolves an ORDER BY name to a result position: first
-// among the SELECT list's outputs, where it is ambiguous only if outputs
-// of that name compute different values, then among the group columns.
-// cols holds each item's result position.
+// orderColumn resolves an ORDER BY target to a result position, for SQL
+// and builder queries alike: first among the outputs, where a name is
+// ambiguous only if outputs of that name compute different values, then
+// among the group columns. cols holds each item's result position.
 func orderColumn(o sqlOrder, items []selectItem, cols []int, aggs []Agg, groupBy []string) (int, error) {
 	if o.isAgg {
 		for j, it := range items {

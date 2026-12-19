@@ -91,10 +91,11 @@ func aggResult(keys []schema.Column, aggs []boundAgg) *Result {
 func (q *Query) orderResult(res *Result) (*Result, error) {
 	idx := q.orderAt
 	if idx == nil {
+		items, cols := q.outputItems()
 		idx = make([]int, len(q.order))
 		for i, o := range q.order {
 			var err error
-			if idx[i], err = q.outputColumn(res, o.Column); err != nil {
+			if idx[i], err = orderColumn(sqlOrder{name: o.Column}, items, cols, q.aggs, q.groupBy); err != nil {
 				return nil, err
 			}
 		}
@@ -131,30 +132,19 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 	return out, nil
 }
 
-// outputColumn finds the output column an ORDER BY name refers to. Outputs
-// may share a name; referring to it is an error only when they differ.
-func (q *Query) outputColumn(res *Result, name string) (int, error) {
-	found := -1
-	for i, c := range res.Columns {
-		switch {
-		case c.Name != name:
-		case found < 0:
-			found = i
-		case q.outputSource(i) != q.outputSource(found):
-			return -1, fmt.Errorf("order by %q is ambiguous: more than one output column has that name", name)
-		}
+// outputItems lists a builder query's outputs as a SELECT list: every
+// group column, then every aggregate, each at its own result position.
+func (q *Query) outputItems() ([]selectItem, []int) {
+	items := make([]selectItem, 0, len(q.groupBy)+len(q.aggs))
+	for _, g := range q.groupBy {
+		items = append(items, selectItem{col: g, agg: -1})
 	}
-	if found < 0 {
-		return -1, fmt.Errorf("%w: order by %q is not a group column or aggregate", ErrUnknownColumn, name)
+	for k := range q.aggs {
+		items = append(items, selectItem{agg: k})
 	}
-	return found, nil
-}
-
-// outputSource identifies what output column i computes: the group
-// columns come first, then the aggregates, whose aliases do not matter.
-func (q *Query) outputSource(i int) any {
-	if i < len(q.groupBy) {
-		return q.groupBy[i]
+	cols := make([]int, len(items))
+	for i := range cols {
+		cols[i] = i
 	}
-	return q.aggs[i-len(q.groupBy)].unaliased()
+	return items, cols
 }
