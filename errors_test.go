@@ -3,6 +3,7 @@ package columnardb_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"syscall"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/IzaanAnwar/columnardb"
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
 )
 
 var schema = &columnardb.Schema{Columns: []columnardb.Column{{Name: "id", Type: columnardb.Int64}}}
@@ -24,7 +26,7 @@ func TestOpen_UnsupportedFormatIsReported(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(`{"format":3}`), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "manifest.json"), []byte(fmt.Sprintf(`{"format":%d}`, manifest.CurrentFormat+1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	_, err = columnardb.Open(dir)

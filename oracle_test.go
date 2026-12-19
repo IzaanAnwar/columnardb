@@ -258,6 +258,16 @@ func randomExpr(rng *rand.Rand, depth int) Expr {
 	return Not(randomExpr(rng, depth-1))
 }
 
+// repeatValues gives row most of prev's values, so that about half the
+// batches hold runs long enough to be stored as runs.
+func repeatValues(rng *rand.Rand, row, prev map[string]any) {
+	for k, v := range prev {
+		if k != "id" && rng.IntN(16) != 0 {
+			row[k] = v
+		}
+	}
+}
+
 func loadOracleDB(t *testing.T, rng *rand.Rand, rows int, opts ...Option) (*DB, *oracle) {
 	t.Helper()
 	opts = append([]Option{WithBlockRows(256), WithSegmentRows(1000)}, opts...)
@@ -270,8 +280,12 @@ func loadOracleDB(t *testing.T, rng *rand.Rand, rows int, opts ...Option) (*DB, 
 	for start := 0; start < rows; {
 		n := min(rows-start, 1+rng.IntN(400))
 		batch := make([]map[string]any, n)
+		runs := rng.IntN(2) == 0
 		for i := range batch {
 			batch[i] = randomRow(rng, int64(start+i))
+			if runs && i > 0 {
+				repeatValues(rng, batch[i], batch[i-1])
+			}
 		}
 		if err := db.Insert(batch...); err != nil {
 			t.Fatalf("Insert: %v", err)

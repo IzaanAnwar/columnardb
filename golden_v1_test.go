@@ -79,16 +79,16 @@ func goldenOptions() []columnardb.Option {
 	}
 }
 
-// writeGolden builds three segments: a full one, a small one with deleted
-// rows, and one written after a column was added.
-func writeGolden(t *testing.T, dir string) {
-	db, err := columnardb.Create(dir, goldenSchema, goldenOptions()...)
+// writeGolden builds three segments of rows from row: a full one, a small
+// one with deleted rows, and one written after a column was added.
+func writeGolden(t *testing.T, dir string, s *columnardb.Schema, row func(int) []any) {
+	db, err := columnardb.Create(dir, s, goldenOptions()...)
 	if err != nil {
 		t.Fatal(err)
 	}
 	insert := func(from, to int, extra ...any) {
 		for i := from; i < to; i++ {
-			if err := db.InsertRow(append(goldenRow(i), extra...)...); err != nil {
+			if err := db.InsertRow(append(row(i), extra...)...); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -105,7 +105,7 @@ func writeGolden(t *testing.T, dir string) {
 		t.Fatal(err)
 	}
 	for i := goldenSegRows + 300; i < goldenSegRows+500; i++ {
-		if err := db.InsertRow(append(goldenRow(i), fmt.Sprintf("n%d", i%3))...); err != nil {
+		if err := db.InsertRow(append(row(i), fmt.Sprintf("n%d", i%3))...); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -130,12 +130,12 @@ var goldenQueries = []string{
 	"SELECT * FROM t ORDER BY id",
 }
 
-// goldenAnswersOf runs every golden query; long results are replaced by
-// their digest so the answers file stays readable.
-func goldenAnswersOf(t *testing.T, db *columnardb.DB) string {
+// goldenAnswersOf runs queries; long results are replaced by their digest
+// so the answers file stays readable.
+func goldenAnswersOf(t *testing.T, db *columnardb.DB, queries []string) string {
 	t.Helper()
 	var out strings.Builder
-	for _, q := range goldenQueries {
+	for _, q := range queries {
 		res, err := db.SQL(context.Background(), q)
 		if err != nil {
 			t.Fatalf("%s: %v", q, err)
@@ -179,7 +179,7 @@ func TestGoldenV1_Write(t *testing.T) {
 		t.Skip("run with -write-golden-v1")
 	}
 	tmp := t.TempDir()
-	writeGolden(t, tmp)
+	writeGolden(t, tmp, goldenSchema, goldenRow)
 	for _, v := range footerVersions(t, tmp) {
 		if v != 1 {
 			t.Fatalf("this release writes version %d footers; the golden datastore must come from one that writes version 1", v)
@@ -189,7 +189,7 @@ func TestGoldenV1_Write(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	answers := goldenAnswersOf(t, db)
+	answers := goldenAnswersOf(t, db, goldenQueries)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
@@ -228,7 +228,7 @@ func TestGoldenV1_AnswersAcrossTheUpgrade(t *testing.T) {
 	defer func() { _ = db.Close() }()
 	check := func(stage string) {
 		t.Helper()
-		if got := goldenAnswersOf(t, db); got != want {
+		if got := goldenAnswersOf(t, db, goldenQueries); got != want {
 			t.Fatalf("%s: answers differ from the golden ones:\n%s", stage, got)
 		}
 	}
