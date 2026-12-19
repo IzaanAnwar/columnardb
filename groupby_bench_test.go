@@ -65,6 +65,7 @@ func BenchmarkGroupBy(b *testing.B) {
 		query string
 	}{
 		{"LowCardinality", "SELECT event, avg(latency_ms) FROM e GROUP BY event"},
+		{"LowCardinalityFloatSums", "SELECT device, sum(latency_ms * 0.5), avg(latency_ms * 1.5) FROM e GROUP BY device"},
 		{"TwoDictKeysFiltered", "SELECT country, device, sum(amount) FROM e WHERE event = 'purchase' GROUP BY country, device"},
 		{"HighCardinality", "SELECT user_id, count(*) FROM e GROUP BY user_id ORDER BY count(*) DESC LIMIT 3"},
 		{"HighCardinalityManyAggs", "SELECT user_id, count(*), sum(latency_ms), min(country), max(amount) FROM e GROUP BY user_id"},

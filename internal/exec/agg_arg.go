@@ -237,7 +237,7 @@ func (w *groupWorker) updateArg(sl *stateSlot, blk int, rows []int32, gids []uin
 
 func (w *groupWorker) addValues(sl *stateSlot, gids []uint32, v batchValues) {
 	if v.floats != nil {
-		w.states.addFloats(sl, gids, v.floats)
+		w.addFloats(sl, gids, v.floats)
 	} else {
 		w.states.addInts(sl, gids, v.ints)
 	}
