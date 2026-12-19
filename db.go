@@ -135,7 +135,10 @@ func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
 }
 
 // Open opens an existing datastore. Without ReadOnly it takes the writer
-// lock and fails with ErrLocked if another process holds it.
+// lock and fails with ErrLocked if another process holds it. It fails with
+// ErrNotFound if dir holds no datastore, ErrCorrupt if the datastore fails
+// a checksum or structural check, and ErrUnsupportedFormat if a newer
+// release wrote it.
 func Open(dir string, opts ...Option) (*DB, error) {
 	o, err := applyOptions(opts)
 	if err != nil {

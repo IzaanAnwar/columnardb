@@ -5,6 +5,7 @@ import (
 
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
+	"github.com/IzaanAnwar/columnardb/internal/manifest"
 )
 
 var (
@@ -22,4 +23,7 @@ var (
 	ErrNotFound = errors.New("columnardb: no datastore")
 	// ErrCorrupt means stored data failed a checksum or structural check.
 	ErrCorrupt = format.ErrCorrupt
+	// ErrUnsupportedFormat means the datastore is in a format this release
+	// does not know, such as one a newer release wrote.
+	ErrUnsupportedFormat = manifest.ErrUnsupportedFormat
 )
