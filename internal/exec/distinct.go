@@ -17,7 +17,7 @@ import (
 // grouped by k, which also yields the groups whose x are all null. Each
 // distinct column then takes one pass of its own, whose groups are
 // counted by the k they belong to.
-func runDistinctAggregate(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg) (*Table, error) {
+func runDistinctAggregate(ctx context.Context, sc *scan, keys []groupKey, aggs []boundAgg) (*Table, error) {
 	var plain []boundAgg
 	for _, a := range aggs {
 		if a.Fn != plan.AggCountDistinct {
@@ -32,7 +32,7 @@ func runDistinctAggregate(ctx context.Context, sc *scan, keys []schema.Column, a
 	if len(keys) > 0 {
 		rows = base.Len()
 	}
-	res := aggResult(keys, aggs)
+	res := aggResult(columnsOf(keys), aggs)
 	copy(res.Vecs, base.Vecs[:len(keys)])
 	next := len(keys)
 	counts := map[string][]int64{}
@@ -60,7 +60,7 @@ func runDistinctAggregate(ctx context.Context, sc *scan, keys []schema.Column, a
 
 // indexedGroups runs the plain aggregates and, under a group-by, maps each
 // result row's key, as keyBytes encodes it, to the row.
-func indexedGroups(ctx context.Context, sc *scan, keys []schema.Column, plain []boundAgg) (*Table, map[string]int32, error) {
+func indexedGroups(ctx context.Context, sc *scan, keys []groupKey, plain []boundAgg) (*Table, map[string]int32, error) {
 	if len(keys) == 0 {
 		if len(plain) == 0 {
 			return aggResult(nil, nil), nil, nil
@@ -79,14 +79,14 @@ func indexedGroups(ctx context.Context, sc *scan, keys []schema.Column, plain []
 		kb = w.keyBytes(kb[:0], key, len(keys))
 		rowOf[string(kb)] = int32(len(rowOf))
 	})
-	res, err := groupResult(keys, plain, g.workers, g.parts, nil)
+	res, err := groupResult(columnsOf(keys), plain, g.workers, g.parts, nil)
 	return res, rowOf, err
 }
 
 // countDistinct returns the number of distinct non-null values of x in
 // each row of the plain result, whose keys rowOf indexes.
-func countDistinct(ctx context.Context, sc *scan, keys []schema.Column, x schema.Column, rowOf map[string]int32, rows int) ([]int64, error) {
-	g, err := groupRows(ctx, sc, append(slices.Clip(keys), x), nil)
+func countDistinct(ctx context.Context, sc *scan, keys []groupKey, x schema.Column, rowOf map[string]int32, rows int) ([]int64, error) {
+	g, err := groupRows(ctx, sc, append(slices.Clip(keys), groupKey{Column: x}), nil)
 	if err != nil {
 		return nil, err
 	}

@@ -100,8 +100,8 @@ type groupBuffers struct {
 // next query. A larger query's memory goes to the garbage collector.
 const maxRetainedBytes = 4 << 20
 
-func newGroupWorker(keys []schema.Column, states *groupStates, plan *groupPlan) *groupWorker {
-	w := &groupWorker{cols: keys, keys: newKeyColumns(keys), maskWords: (len(keys) + 63) >> 6}
+func newGroupWorker(keys []groupKey, states *groupStates, plan *groupPlan) *groupWorker {
+	w := &groupWorker{cols: columnsOf(keys), keys: newKeyColumns(keys), maskWords: (len(keys) + 63) >> 6}
 	w.global, w.direct, w.share = plan.global, plan.direct, plan.share
 	w.width = len(keys) + w.maskWords
 	w.states = states
@@ -152,6 +152,9 @@ func (w *groupWorker) release() {
 		b.present = w.present
 	}
 	b.slab, b.arena, b.packedKeys, b.strs = w.states.slab, w.arena, w.packedKeys, w.strs
+	for i := range w.keys {
+		w.keys[i].release()
+	}
 	b.trim(maxRetainedBytes)
 	groupBufferPool.Put(b)
 	groupBuffersInUse.Add(-1)
@@ -218,13 +221,13 @@ func (w *groupWorker) useDense(n int) {
 	clear(w.dense)
 }
 
-func runGroupBy(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg, top *groupTop) (*Table, error) {
+func runGroupBy(ctx context.Context, sc *scan, keys []groupKey, aggs []boundAgg, top *groupTop) (*Table, error) {
 	g, err := groupRows(ctx, sc, keys, aggs)
 	if err != nil {
 		return nil, err
 	}
 	defer g.release()
-	return groupResult(keys, aggs, g.workers, g.parts, top)
+	return groupResult(columnsOf(keys), aggs, g.workers, g.parts, top)
 }
 
 // grouped is the merged groups of a group-by, before they become rows.
@@ -244,7 +247,7 @@ func (g *grouped) release() {
 // groupRows groups the rows sc selects by keys and merges the workers'
 // groups; a single worker's groups need no merge. The caller releases the
 // result.
-func groupRows(ctx context.Context, sc *scan, keys []schema.Column, aggs []boundAgg) (*grouped, error) {
+func groupRows(ctx context.Context, sc *scan, keys []groupKey, aggs []boundAgg) (*grouped, error) {
 	plan := planGroupBy(sc, keys, newGroupStates(aggs).bytesPerGroup())
 	g := &grouped{workers: make([]*groupWorker, plan.workers)}
 	for i := range g.workers {
@@ -319,7 +322,7 @@ func (w *groupWorker) enterSegment(seg *format.Segment) error {
 		}
 	}
 	if w.global != nil {
-		w.packer = w.global.packer(seg, w.cols)
+		w.packer = w.global.packer(seg, w.keys)
 		switch {
 		case w.direct && w.present == nil:
 			w.present = nextSlots(w.buf.present, bitset.Words(1<<w.global.totalBits))
@@ -332,7 +335,7 @@ func (w *groupWorker) enterSegment(seg *format.Segment) error {
 	}
 	w.packer = nil
 	if b, ok := share.bits(); ok {
-		w.packer = newKeyPacker(seg, w.cols, b)
+		w.packer = newKeyPacker(seg, w.keys, b)
 	}
 	if w.packer == nil {
 		return nil

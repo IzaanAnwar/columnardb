@@ -21,7 +21,7 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 	if len(q.Columns) > 0 {
 		return nil, fmt.Errorf("Select cannot be combined with Aggregate or GroupBy; group columns are returned automatically")
 	}
-	keys, err := bindGroupKeys(sc.schema, q.GroupBy)
+	keys, isHashed, err := bindGroupKeys(sc.schema, q.GroupBy)
 	if err != nil {
 		return nil, err
 	}
@@ -55,7 +55,7 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 		}
 	}
 	if len(keys) < len(q.GroupBy) {
-		if res, err = computeKeys(q, keys, res); err != nil {
+		if res, err = computeKeys(q, isHashed, res); err != nil {
 			return nil, err
 		}
 	}
@@ -150,51 +150,46 @@ func groupTopOf(q *plan.Query) *groupTop {
 	return top
 }
 
-// bindGroupKeys returns the columns to hash, which are the group-by
-// entries that are columns. Every other entry must be computable from
-// those and constants, after aggregation.
-func bindGroupKeys(s *schema.Schema, groupBy []plan.Scalar) ([]schema.Column, error) {
-	var keys []schema.Column
-	hashed := map[string]bool{}
+// bindGroupKeys returns the keys to hash and, per group-by entry, whether
+// it is one of them. A column entry is hashed, and so is an expression
+// that reads a column not grouped by itself, as a computed key. Every
+// other entry is computed from the hashed columns and constants, after
+// aggregation.
+func bindGroupKeys(s *schema.Schema, groupBy []plan.Scalar) ([]groupKey, []bool, error) {
+	grouped := map[string]bool{}
 	for _, g := range groupBy {
-		ref, ok := g.(plan.ColRef)
-		if !ok {
+		if ref, ok := g.(plan.ColRef); ok {
+			grouped[ref.Name] = true
+		}
+	}
+	var keys []groupKey
+	isHashed := make([]bool, len(groupBy))
+	for i, g := range groupBy {
+		if ref, ok := g.(plan.ColRef); ok {
+			c, ok := s.Lookup(ref.Name)
+			if !ok {
+				return nil, nil, fmt.Errorf("%w: group by %q", plan.ErrUnknownColumn, ref.Name)
+			}
+			keys = append(keys, groupKey{Column: c})
+			isHashed[i] = true
 			continue
 		}
-		c, ok := s.Lookup(ref.Name)
-		if !ok {
-			return nil, fmt.Errorf("%w: group by %q", plan.ErrUnknownColumn, ref.Name)
+		var cols []string
+		if err := exprColumns(g, &cols); err != nil {
+			return nil, nil, fmt.Errorf("group by cannot contain aggregates")
 		}
-		keys = append(keys, c)
-		hashed[ref.Name] = true
+		e, err := compileExpr(s, g)
+		if err != nil {
+			return nil, nil, err
+		}
+		if !slices.ContainsFunc(cols, func(c string) bool { return !grouped[c] }) {
+			continue
+		}
+		col := schema.Column{Name: plan.Name(g, nil), Type: e.typ(), Nullable: true}
+		keys = append(keys, groupKey{Column: col, expr: e})
+		isHashed[i] = true
 	}
-	for _, g := range groupBy {
-		if err := checkComputedKey(g, g, hashed); err != nil {
-			return nil, err
-		}
-	}
-	return keys, nil
-}
-
-func checkComputedKey(key, s plan.Scalar, hashed map[string]bool) error {
-	switch x := s.(type) {
-	case plan.ColRef:
-		if !hashed[x.Name] {
-			return fmt.Errorf("group by %s is not supported yet: each column of a computed group key must be grouped by itself too", plan.Name(key, nil))
-		}
-	case plan.Arith:
-		if err := checkComputedKey(key, x.L, hashed); err != nil {
-			return err
-		}
-		return checkComputedKey(key, x.R, hashed)
-	case plan.Neg:
-		return checkComputedKey(key, x.X, hashed)
-	case plan.Call:
-		return fmt.Errorf("function %s is not supported yet", x.Fn)
-	case plan.AggRef:
-		return fmt.Errorf("group by cannot contain aggregates")
-	}
-	return nil
+	return keys, isHashed, nil
 }
 
 // dropEmptyGroup removes the hidden count, last of res's columns, and the
@@ -211,17 +206,21 @@ func dropEmptyGroup(res *Table) *Table {
 }
 
 // computeKeys returns the result with every group-by entry in place: res
-// has the hashed columns, in order, then the aggregates, and each other
+// has the hashed entries, in order, then the aggregates, and each other
 // entry is computed from the hashed columns.
-func computeKeys(q *plan.Query, hashed []schema.Column, res *Table) (*Table, error) {
+func computeKeys(q *plan.Query, isHashed []bool, res *Table) (*Table, error) {
 	env := &groupEnv{n: res.Len(), keys: map[string]*vector.Vector{}, aggDefs: q.Aggs}
-	for i, c := range hashed {
-		env.keys[plan.Key(plan.ColRef{Name: c.Name})] = res.Vecs[i]
+	next := 0
+	for i, g := range q.GroupBy {
+		if isHashed[i] {
+			env.keys[plan.Key(g)] = res.Vecs[next]
+			next++
+		}
 	}
 	out := &Table{}
-	next := 0
-	for _, g := range q.GroupBy {
-		if _, ok := g.(plan.ColRef); ok {
+	next = 0
+	for i, g := range q.GroupBy {
+		if isHashed[i] {
 			out.Columns = append(out.Columns, res.Columns[next])
 			out.Vecs = append(out.Vecs, res.Vecs[next])
 			next++

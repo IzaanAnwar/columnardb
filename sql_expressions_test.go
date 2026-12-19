@@ -53,7 +53,10 @@ func TestSQL_Expressions(t *testing.T) {
 		{query: "SELECT f FROM t GROUP BY f HAVING SUM(i - 1) > 5 ORDER BY f", want: "[[1]]"},
 		{query: "SELECT f, MAX(10 - i) AS m FROM t GROUP BY f ORDER BY m DESC", want: "[[<nil> 14] [2 9] [1 3] [3.5 <nil>]]"},
 		{query: "SELECT SUM(i + 1) + COUNT(i * 2), AVG(f * 2), MIN(-i) FROM t", names: "[(sum((i + 1)) + count((i * 2))) avg((f * 2)) min((-i))]", want: "[[17 4.25 -7]]"},
-		{query: "SELECT i % 2, COUNT(*) FROM t GROUP BY i % 2", wantErr: "group by (i % 2) is not supported yet"},
+		// Keys computed from columns not grouped by themselves are hashed.
+		{query: "SELECT i % 2, COUNT(*) FROM t GROUP BY i % 2 ORDER BY 1", names: "[(i % 2) count(*)]", want: "[[<nil> 1] [0 1] [1 3]]"},
+		{query: "SELECT f * 2 AS d, COUNT(*) FROM t GROUP BY d HAVING COUNT(*) > 1 OR d > 5 ORDER BY d DESC", want: "[[7 1] [4 2]]"},
+		{query: "SELECT i % 2, COUNT(*) FROM t GROUP BY i % 2, length(i)", wantErr: "function length is not supported yet"},
 		{query: "SELECT strlen(i) FROM t GROUP BY i", wantErr: "function strlen is not supported yet"},
 		{query: "SELECT nope + 1 FROM t GROUP BY nope", wantErr: "unknown column"},
 	}

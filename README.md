@@ -37,12 +37,13 @@ Columnar is **not**:
 - A full SQL database: SQL is a subset, one `SELECT` over one table with
   `WHERE`, `GROUP BY`, `HAVING`, `ORDER BY`, `LIMIT` and `OFFSET`, and the
   aggregates `COUNT`, `COUNT(DISTINCT col)`, `SUM`, `AVG`, `MIN` and `MAX`.
-  Arithmetic (`+ - * / %`) works over group columns and aggregates, as in
-  `SUM(x) / COUNT(*)`; `WHERE` compares a column with constants, and
-  aggregates take a column. There are no joins, subqueries,
-  `SELECT DISTINCT`, functions or `CASE`, and no `INSERT`, `UPDATE` or
-  `DELETE` statements: rows are inserted and deleted through the Go API or
-  the CLI. As in SQL, `GROUP BY` without `ORDER BY` returns groups in no
+  Arithmetic (`+ - * / %`) and the timestamp functions `EXTRACT(field
+  FROM t)` and `DATE_TRUNC('unit', t)` work in `GROUP BY` keys, inside
+  aggregates of one column and over group columns and aggregates, as in
+  `SUM(x) / COUNT(*)`; `WHERE` compares a column with constants. There are
+  no joins, subqueries, `SELECT DISTINCT`, other functions or `CASE`, and
+  no `INSERT`, `UPDATE` or `DELETE` statements: rows are inserted and
+  deleted through the Go API or the CLI. As in SQL, `GROUP BY` without `ORDER BY` returns groups in no
   particular order
 - A transactional system: one `InsertBatch` call is atomic, but there are
   no transactions across calls

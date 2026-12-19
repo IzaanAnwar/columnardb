@@ -277,14 +277,23 @@ type exprScratch struct {
 
 var exprScratchPool = sync.Pool{New: func() any { return new(exprScratch) }}
 
+// atLeast returns s with at least n elements, keeping those it has: an
+// input or register already set must survive the growth.
+func atLeast[T any](s []T, n int) []T {
+	if len(s) < n {
+		s = append(s, make([]T, n-len(s))...)
+	}
+	return s
+}
+
 func (sc *exprScratch) intReg(r, n int) []int64 {
-	sc.ints = resize(sc.ints, max(len(sc.ints), r+1))
+	sc.ints = atLeast(sc.ints, r+1)
 	sc.ints[r] = resize(sc.ints[r], n)
 	return sc.ints[r]
 }
 
 func (sc *exprScratch) floatReg(r, n int) []float64 {
-	sc.floats = resize(sc.floats, max(len(sc.floats), r+1))
+	sc.floats = atLeast(sc.floats, r+1)
 	sc.floats[r] = resize(sc.floats[r], n)
 	return sc.floats[r]
 }
@@ -293,9 +302,9 @@ func (sc *exprScratch) floatReg(r, n int) []float64 {
 // whatever their validity.
 func (sc *exprScratch) gather(i int, t schema.ColumnType, cv format.ChunkView, rows []int32) {
 	n := len(rows)
-	sc.inputs = resize(sc.inputs, max(len(sc.inputs), i+1))
+	sc.inputs = atLeast(sc.inputs, i+1)
 	if t == schema.TypeFloat64 {
-		sc.inFlts = resize(sc.inFlts, max(len(sc.inFlts), i+1))
+		sc.inFlts = atLeast(sc.inFlts, i+1)
 		sc.inFlts[i] = resize(sc.inFlts[i], n)
 		format.GatherFloats(cv, rows, sc.inFlts[i])
 		sc.inputs[i] = batchValues{floats: sc.inFlts[i]}
@@ -303,7 +312,7 @@ func (sc *exprScratch) gather(i int, t schema.ColumnType, cv format.ChunkView, r
 	}
 	sc.offs = resize(sc.offs, n)
 	gatherOffsets(cv, rows, sc.offs)
-	sc.inInts = resize(sc.inInts, max(len(sc.inInts), i+1))
+	sc.inInts = atLeast(sc.inInts, i+1)
 	in := resize(sc.inInts[i], n)
 	sc.inInts[i] = in
 	base := uint64(cv.Base)
@@ -321,7 +330,7 @@ func (e *batchExpr) evalRows(seg *format.Segment, blk int, cols []int, rows []in
 	sc.valid = nil
 	for i, c := range e.cols {
 		if cols[i] < 0 {
-			sc.inputs = resize(sc.inputs, max(len(sc.inputs), i+1))
+			sc.inputs = atLeast(sc.inputs, i+1)
 			sc.inputs[i] = sc.zeros(i, c.Type, n)
 			sc.markNull(n, nil, rows)
 			continue
@@ -341,12 +350,12 @@ func (e *batchExpr) evalRows(seg *format.Segment, blk int, cols []int, rows []in
 // zeros sets input i to n zero values.
 func (sc *exprScratch) zeros(i int, t schema.ColumnType, n int) batchValues {
 	if t == schema.TypeFloat64 {
-		sc.inFlts = resize(sc.inFlts, max(len(sc.inFlts), i+1))
+		sc.inFlts = atLeast(sc.inFlts, i+1)
 		sc.inFlts[i] = resize(sc.inFlts[i], n)
 		clear(sc.inFlts[i])
 		return batchValues{floats: sc.inFlts[i]}
 	}
-	sc.inInts = resize(sc.inInts, max(len(sc.inInts), i+1))
+	sc.inInts = atLeast(sc.inInts, i+1)
 	sc.inInts[i] = resize(sc.inInts[i], n)
 	clear(sc.inInts[i])
 	return batchValues{ints: sc.inInts[i]}

@@ -340,6 +340,12 @@ func bruteEval(s plan.Scalar, row map[string]any) (any, error) {
 			return nil, err
 		}
 		return bruteArith(x.Op, l, r)
+	case plan.Call:
+		v, err := bruteEval(x.Args[1], row)
+		if err != nil || v == nil {
+			return nil, err
+		}
+		return bruteTimeCall(x, v.(int64)), nil
 	}
 	return nil, fmt.Errorf("cannot evaluate %T", s)
 }
@@ -396,7 +402,7 @@ func TestSQL_AggregatesOfExpressionsNotSupported(t *testing.T) {
 		{"SELECT SUM(1) FROM t", "sum(1) is not supported yet"},
 		{"SELECT SUM(v + 'a') FROM t", "cannot apply + to a string value"},
 		{"SELECT MIN(nope + 1) FROM t", "unknown column"},
-		{"SELECT g + 1, SUM(v + 1) FROM t GROUP BY g + 1", "group by (g + 1) is not supported yet"},
+		{"SELECT g + 1, SUM(v + 1) FROM t GROUP BY g + 1, length(v)", "function length is not supported yet"},
 	}
 	for _, tt := range tests {
 		if _, err := db.SQL(context.Background(), tt.query); err == nil || !strings.Contains(err.Error(), tt.wantErr) {

@@ -1,16 +1,40 @@
 package exec
 
 import (
+	"math"
+
+	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
-// keyColumn turns one group-by column of a block into key words that mean
+// groupKey is what a group-by hashes rows by: a column, or a computed
+// key, whose expr computes it from columns that are not all hashed too.
+// A computed key is named by its expression and typed by its values.
+type groupKey struct {
+	schema.Column
+	expr *batchExpr
+}
+
+func columnsOf(keys []groupKey) []schema.Column {
+	cols := make([]schema.Column, len(keys))
+	for i, k := range keys {
+		cols[i] = k.Column
+	}
+	return cols
+}
+
+// keyColumn turns one group-by key of a block into key words that mean
 // the same in every segment: the value for integers, timestamps and bools,
 // the bits for floats and an interned id for strings. A null row gets word
 // zero and its bit set in the row's null mask.
 type keyColumn struct {
-	col      schema.Column
+	col schema.Column
+	// expr computes a computed key from the columns at exprCols in the
+	// segment, with the scratch sc.
+	expr     *batchExpr
+	exprCols []int
+	sc       *exprScratch
 	maskWord int
 	bit      uint64
 	idx      int
@@ -22,15 +46,25 @@ type keyColumn struct {
 	floats  []float64
 }
 
-func newKeyColumns(cols []schema.Column) []keyColumn {
-	out := make([]keyColumn, len(cols))
-	for i, c := range cols {
-		out[i] = keyColumn{col: c, maskWord: i >> 6, bit: 1 << (uint(i) & 63)}
+func newKeyColumns(keys []groupKey) []keyColumn {
+	out := make([]keyColumn, len(keys))
+	for i, k := range keys {
+		out[i] = keyColumn{col: k.Column, expr: k.expr, maskWord: i >> 6, bit: 1 << (uint(i) & 63)}
 	}
 	return out
 }
 
 func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare) error {
+	if k.expr != nil {
+		k.exprCols = resize(k.exprCols, len(k.expr.cols))
+		for i, c := range k.expr.cols {
+			k.exprCols[i] = seg.ColumnIndex(c.Name)
+		}
+		if k.sc == nil {
+			k.sc = exprScratchPool.Get().(*exprScratch)
+		}
+		return nil
+	}
 	k.idx = seg.ColumnIndex(k.col.Name)
 	k.dict, k.codeIDs = nil, k.codeIDs[:0]
 	if k.idx < 0 || k.col.Type != schema.TypeString || seg.Footer.Columns[k.idx].StrKind != format.StrDict {
@@ -55,6 +89,9 @@ func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare) error
 // null rows in masks, which holds maskWords words per row.
 func (k *keyColumn) fill(seg *format.Segment, blk int, rows []int32, words, masks []uint64, maskWords int, strs *strInterner) error {
 	words = words[:len(rows)]
+	if k.expr != nil {
+		return k.fillComputed(seg, blk, rows, words, masks, maskWords)
+	}
 	if k.idx < 0 {
 		clear(words)
 		for i := range rows {
@@ -141,3 +178,59 @@ func canonicalizeZeros(words []uint64) {
 		}
 	}
 }
+
+// values evaluates a computed key at rows of block blk. It returns no
+// values when every row is null, and otherwise the rows whose value is
+// not null, or nil for all of them.
+func (k *keyColumn) values(seg *format.Segment, blk int, rows []int32) (batchValues, bitset.Bits, error) {
+	if k.expr.isNull {
+		return batchValues{}, nil, nil
+	}
+	v, err := k.expr.evalRows(seg, blk, k.exprCols, rows, k.sc)
+	return v, k.sc.valid, err
+}
+
+func (k *keyColumn) fillComputed(seg *format.Segment, blk int, rows []int32, words, masks []uint64, maskWords int) error {
+	v, valid, err := k.values(seg, blk, rows)
+	if err != nil {
+		return err
+	}
+	switch {
+	case v.ints != nil:
+		for i, x := range v.ints {
+			words[i] = uint64(x)
+		}
+	case v.floats != nil:
+		for i, x := range v.floats {
+			words[i] = math.Float64bits(x)
+			if x != x {
+				words[i] = canonicalNaNBits
+			}
+		}
+		canonicalizeZeros(words)
+	default:
+		clear(words)
+		valid = make(bitset.Bits, bitset.Words(len(rows)))
+	}
+	if valid != nil {
+		for i := range words {
+			if !valid.Get(i) {
+				words[i] = 0
+				masks[i*maskWords+k.maskWord] |= k.bit
+			}
+		}
+	}
+	return nil
+}
+
+// release returns a computed key's scratch to the pool.
+func (k *keyColumn) release() {
+	if k.sc != nil {
+		exprScratchPool.Put(k.sc)
+		k.sc = nil
+	}
+}
+
+// canonicalNaNBits is the one NaN of computed float keys: 0/0 and the
+// like give NaNs of several bit patterns, which SQL groups as one value.
+var canonicalNaNBits = math.Float64bits(math.NaN())
