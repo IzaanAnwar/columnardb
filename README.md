@@ -42,7 +42,8 @@ Columnar is **not**:
   aggregates take a column. There are no joins, subqueries,
   `SELECT DISTINCT`, functions or `CASE`, and no `INSERT`, `UPDATE` or
   `DELETE` statements: rows are inserted and deleted through the Go API or
-  the CLI
+  the CLI. As in SQL, `GROUP BY` without `ORDER BY` returns groups in no
+  particular order
 - A transactional system: one `InsertBatch` call is atomic, but there are
   no transactions across calls
 - A multi-writer store: one process writes at a time (a second writer gets

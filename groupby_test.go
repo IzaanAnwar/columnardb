@@ -212,6 +212,11 @@ func TestGroupBy_IntSumOverflow(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "overflows int64") {
 		t.Fatalf("err = %v, want overflow", err)
 	}
+	// The overflowing group, oslo, is not among the rows kept.
+	_, err = db.Query().GroupBy("city").Aggregate(CountAll(), Sum("sparse")).OrderBy(Asc("count(*)")).Limit(1).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "overflows int64") {
+		t.Fatalf("limited: err = %v, want overflow", err)
+	}
 	res, err := db.Query().GroupBy("city").Aggregate(Avg("sparse")).Run(context.Background())
 	if err != nil {
 		t.Fatal(err)
@@ -315,6 +320,14 @@ func resultRows(res *Result) [][]any {
 		rows = append(rows, row)
 	}
 	return rows
+}
+
+// sortedRows prints the rows of a result whose order is unspecified, such
+// as a GROUP BY without ORDER BY, in a fixed order.
+func sortedRows(res *Result) string {
+	rows := resultRows(res)
+	slices.SortFunc(rows, func(a, b []any) int { return strings.Compare(fmt.Sprint(a), fmt.Sprint(b)) })
+	return fmt.Sprint(rows)
 }
 
 // TestGroupBy_NaNKeysCannotBeStored pins why float keys need no NaN

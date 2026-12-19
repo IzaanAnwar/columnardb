@@ -96,12 +96,14 @@ func TestSQL_DuplicateOutputNames(t *testing.T) {
 		query   string
 		want    string
 		wantErr string
+		// anyOrder marks a result without ORDER BY, compared sorted.
+		anyOrder bool
 	}{
 		{query: "SELECT COUNT(*), COUNT(*) FROM t", want: "[[3 3]]"},
 		{query: "SELECT SUM(i) AS x, COUNT(*) AS x FROM t", want: "[[13 3]]"},
 		{query: "SELECT COUNT(*) AS x, SUM(i) AS x FROM t", want: "[[3 13]]"},
-		{query: "SELECT f, SUM(i) AS f FROM t GROUP BY f", want: "[[1 7] [2 6]]"},
-		{query: "SELECT COUNT(*) AS f, f FROM t GROUP BY f", want: "[[1 1] [2 2]]"},
+		{query: "SELECT f, SUM(i) AS f FROM t GROUP BY f", want: "[[1 7] [2 6]]", anyOrder: true},
+		{query: "SELECT COUNT(*) AS f, f FROM t GROUP BY f", want: "[[1 1] [2 2]]", anyOrder: true},
 		{query: "SELECT f, COUNT(*), COUNT(*) FROM t GROUP BY f ORDER BY count(*) DESC", want: "[[2 2 2] [1 1 1]]"},
 		{query: "SELECT SUM(i) AS f FROM t GROUP BY f ORDER BY f", want: "[[6] [7]]"},
 		{query: "SELECT SUM(i) AS f FROM t GROUP BY f ORDER BY f DESC", want: "[[7] [6]]"},
@@ -127,7 +129,11 @@ func TestSQL_DuplicateOutputNames(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if got := fmt.Sprint(resultRows(res)); got != tt.want {
+			got := fmt.Sprint(resultRows(res))
+			if tt.anyOrder {
+				got = sortedRows(res)
+			}
+			if got != tt.want {
 				t.Fatalf("rows = %s, want %s", got, tt.want)
 			}
 		})
@@ -141,13 +147,17 @@ func TestQuery_DuplicateOutputNames(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := fmt.Sprint(resultRows(res)); got != "[[1 7 1] [2 6 2]]" {
+	if got := sortedRows(res); got != "[[1 7 1] [2 6 2]]" {
 		t.Fatalf("rows = %s", got)
 	}
 	if i := res.ColumnIndex("f"); i != 0 {
 		t.Fatalf("ColumnIndex = %d, want the first match, 0", i)
 	}
-	if m := res.Map(1); m["f"] != 2.0 {
+	two := 0
+	if res.Value(0, 2) != int64(2) {
+		two = 1
+	}
+	if m := res.Map(two); m["f"] != 2.0 {
 		t.Fatalf("Map = %v, want f from the first match, 2", m)
 	}
 	_, err = db.Query().GroupBy("f").Aggregate(Sum("i").As("f")).OrderBy(Desc("f")).Run(context.Background())

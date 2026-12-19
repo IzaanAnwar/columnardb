@@ -1,11 +1,43 @@
 package exec
 
+import "math/bits"
+
 // The group tables map keys to dense group ids (0, 1, 2, ...) so that
 // aggregate state can live in flat slices indexed by id. They use open
 // addressing with linear probing on power-of-two arrays: no per-entry
 // allocation and nothing for the garbage collector to scan.
+//
+// A table grows by rehashing into an array of twice the slots, so it
+// alternates between two arrays: slots and spare. A pooled worker keeps
+// both, and the next query's table starts small and grows through them,
+// clearing only the slots it uses.
 
 const minTableSlots = 64
+
+// nextSlots returns n cleared slots, in spare if it has room.
+func nextSlots[T any](spare []T, n int) []T {
+	if cap(spare) < n {
+		return make([]T, n)
+	}
+	s := spare[:n]
+	clear(s)
+	return s
+}
+
+// firstSlots starts a table of n slots in one of the arrays a and b kept
+// from an earlier query, returning the other as its spare. Doubling from
+// n alternates between them, so it starts in the larger one when an even
+// number of doublings reaches that one's size: a table as large as the
+// last then ends up there instead of outgrowing the smaller.
+func firstSlots[T any](a, b []T, n int) (slots, spare []T) {
+	if cap(a) < cap(b) {
+		a, b = b, a
+	}
+	if cap(a) >= n && (bits.Len(uint(cap(a)/n))-1)%2 == 1 {
+		a, b = b, a
+	}
+	return nextSlots(a, n), b
+}
 
 // mix64 is the murmur3 finalizer: every input bit affects every output
 // bit, so both the low bits (slot index) and the high bits (merge
@@ -36,8 +68,8 @@ type u64Slot struct {
 
 // u64Table maps uint64 keys to group ids.
 type u64Table struct {
-	slots []u64Slot
-	n     int
+	slots, spare []u64Slot
+	n            int
 }
 
 // getOrAdd returns the id of key, adding it with id next when absent.
@@ -61,7 +93,7 @@ func (t *u64Table) getOrAdd(key uint64, next uint32) (id uint32, added bool) {
 
 func (t *u64Table) grow() {
 	old := t.slots
-	t.slots = make([]u64Slot, max(minTableSlots, 2*len(old)))
+	t.slots, t.spare = nextSlots(t.spare, max(minTableSlots, 2*len(old))), old
 	mask := uint64(len(t.slots) - 1)
 	for _, s := range old {
 		if s.id == 0 {
@@ -86,9 +118,9 @@ type wideSlot struct {
 // themselves live in the caller's arena: group id g's key is
 // arena[g*width : (g+1)*width].
 type wideTable struct {
-	slots []wideSlot
-	width int
-	n     int
+	slots, spare []wideSlot
+	width        int
+	n            int
 }
 
 func newWideTable(width int) *wideTable { return &wideTable{width: width} }
@@ -116,7 +148,7 @@ func (t *wideTable) getOrAdd(h uint64, key, arena []uint64, next uint32) (id uin
 
 func (t *wideTable) grow(arena []uint64) {
 	old := t.slots
-	t.slots = make([]wideSlot, max(minTableSlots, 2*len(old)))
+	t.slots, t.spare = nextSlots(t.spare, max(minTableSlots, 2*len(old))), old
 	mask := uint64(len(t.slots) - 1)
 	for _, s := range old {
 		if s.id == 0 {

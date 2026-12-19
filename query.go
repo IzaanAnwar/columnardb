@@ -101,8 +101,10 @@ func (q *Query) clone() *Query {
 // columns, aggregates and constants. Integer +, - and * fail on overflow,
 // / is float division, and integer % 0 fails. GROUP BY and ORDER BY take a
 // SELECT item's position or alias, and GROUP BY may group by an expression
-// of other group columns, such as GROUP BY x, x - 1. There are no joins:
-// this is a front end for the query builder, not a general SQL engine.
+// of other group columns, such as GROUP BY x, x - 1. As in SQL, a GROUP BY
+// without ORDER BY returns its groups in no particular order, which may
+// differ from run to run. There are no joins: this is a front end for the
+// query builder, not a general SQL engine.
 func (db *DB) SQL(ctx context.Context, query string) (*Result, error) {
 	s := db.Schema()
 	spec, err := sql.Parse(query, func(name string) bool {
@@ -147,7 +149,9 @@ func (q *Query) Select(columns ...string) *Query {
 	return c
 }
 
-// GroupBy groups rows by columns before aggregating.
+// GroupBy groups rows by columns before aggregating. The groups come
+// back in no particular order, which may differ from run to run; use
+// OrderBy to fix one.
 func (q *Query) GroupBy(columns ...string) *Query {
 	c := q.clone()
 	c.spec.GroupBy = make([]plan.Scalar, len(columns))

@@ -84,3 +84,48 @@ func sequence[T any](n int, f func(int) T) []T {
 	}
 	return out
 }
+
+// TestInlineTable_DenseStableIDs adds keys of three words, nulls among
+// them, past several growths, twice over the same kept arrays: the second
+// table must start empty whatever the first left in them.
+func TestInlineTable_DenseStableIDs(t *testing.T) {
+	t.Parallel()
+	var kept [2][]inlineSlot[[3]uint64]
+	for round := range 2 {
+		tab := newInlineTable(&kept)
+		want := map[[4]uint64]uint32{}
+		groups := 0
+		for i := range 5000 {
+			// Word 0 null and word 0 zero share their words and differ
+			// in the mask alone.
+			row := [][]uint64{{uint64(i % 61 / 2)}, {uint64(i % 7)}, {uint64(round)}}
+			masks := []uint64{uint64(i % 61 % 2)}
+			hashes := make([]uint64, 1)
+			hashKeys(row, hashes)
+			gids := make([]uint32, 1)
+			groups = tab.find(row, masks, hashes, gids, groups)
+			k := [4]uint64{row[0][0], row[1][0], row[2][0], masks[0]}
+			if prev, seen := want[k]; seen && gids[0] != prev {
+				t.Fatalf("round %d key %v: id %d, earlier %d", round, k, gids[0], prev)
+			} else if !seen && gids[0] != uint32(len(want)) {
+				t.Fatalf("round %d key %v: new id %d, want %d", round, k, gids[0], len(want))
+			}
+			want[k] = gids[0]
+		}
+		if groups != len(want) {
+			t.Fatalf("round %d: %d groups, want %d", round, groups, len(want))
+		}
+		key := make([]uint64, 4)
+		entries := tab.list(nil)
+		if len(entries) != groups {
+			t.Fatalf("round %d: %d slots in use, want %d", round, len(entries), groups)
+		}
+		for _, e := range entries {
+			tab.key(e.k, key)
+			if want[[4]uint64(key)] != e.g {
+				t.Fatalf("round %d: slot %d holds key %v as group %d", round, e.k, key, e.g)
+			}
+		}
+		tab.keep()
+	}
+}
