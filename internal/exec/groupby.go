@@ -82,6 +82,7 @@ type groupBuffers struct {
 	floats                []float64
 	misses                []int
 	small                 smallTables
+	byGroup               groupOrder
 
 	inline2    [2][]inlineSlot[[2]uint64]
 	inline3    [2][]inlineSlot[[3]uint64]
@@ -265,13 +266,13 @@ func (g *grouped) release() {
 // groups; a single worker's groups need no merge. The caller releases the
 // result.
 func groupRows(ctx context.Context, sc *scan, keys []groupKey, aggs []boundAgg) (*grouped, error) {
-	sc.splitBlocks()
+	sc = sc.splitBlocks()
 	plan := planGroupBy(sc, keys, newGroupStates(aggs).bytesPerGroup())
 	g := &grouped{workers: make([]*groupWorker, plan.workers)}
 	for i := range g.workers {
 		g.workers[i] = newGroupWorker(keys, newGroupStates(aggs), &plan)
 	}
-	err := sc.run(ctx, func(w int, s *blockSel) error { return g.workers[w].consume(s) }, nil)
+	err := sc.runSpans(ctx, func(w int, s *blockSel) error { return g.workers[w].consume(s) })
 	if err == nil {
 		err = ctx.Err()
 	}
@@ -308,6 +309,7 @@ func (w *groupWorker) consume(s *blockSel) error {
 		if err := w.groupIDs(s.blk, rows, b.gids); err != nil {
 			return err
 		}
+		b.byGroup.isBuilt = false
 		for i := range w.states.slots {
 			if err := w.update(&w.states.slots[i], s.blk, rows, b.gids); err != nil {
 				return err

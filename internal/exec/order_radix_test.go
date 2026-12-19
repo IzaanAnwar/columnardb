@@ -55,6 +55,47 @@ func TestRadixRows_MatchesComparator(t *testing.T) {
 	}
 }
 
+// TestRadixRows_IgnoresValuesUnderNulls leaves values in the slots of null
+// rows, as a vector masked to nulls may, and wants the comparator's order,
+// which ties every null row whatever its slot holds.
+func TestRadixRows_IgnoresValuesUnderNulls(t *testing.T) {
+	t.Parallel()
+	const n = 3 * radixMinRows
+	for _, typ := range []schema.ColumnType{schema.TypeInt64, schema.TypeFloat64, schema.TypeBool} {
+		v := vector.New(typ, n)
+		for i := range n {
+			switch {
+			case i%3 == 0:
+				v.AppendNull()
+			case typ == schema.TypeFloat64:
+				v.AppendFloat(float64(i % 7))
+			case typ == schema.TypeBool:
+				v.AppendBool(i%2 == 0)
+			default:
+				v.AppendInt(int64(i % 7))
+			}
+		}
+		for i := 0; i < n; i += 3 {
+			switch typ {
+			case schema.TypeFloat64:
+				v.Floats[i] = float64(n - i)
+			case schema.TypeBool:
+				v.Bools.SetTo(i, i%2 == 0)
+			default:
+				v.Ints[i] = int64(n - i)
+			}
+		}
+		for _, dir := range []direction{{}, {desc: true}, {nullsFirst: true}} {
+			cols := []columnOrder{{v, dir}}
+			want := sequence(n, func(i int) int { return i })
+			slices.SortFunc(want, rowComparator(cols))
+			if got := radixRows(cols, n, 2); !slices.Equal(got, want) {
+				t.Fatalf("%s: radix order differs from the comparator's", describe(cols))
+			}
+		}
+	}
+}
+
 func TestRadixRows_StringsDecline(t *testing.T) {
 	t.Parallel()
 	v := vector.New(schema.TypeString, 2)

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
@@ -299,5 +300,92 @@ func TestParse_Case(t *testing.T) {
 	}
 	if q.Post[1].Name != "Src" || q.Post[2].Name != "CASE WHEN (b > c) THEN 1 WHEN (NULL IS NULL) THEN 2 END" {
 		t.Errorf("names %q, %q", q.Post[1].Name, q.Post[2].Name)
+	}
+}
+
+func day(y int, m time.Month, d int) time.Time { return time.Date(y, m, d, 0, 0, 0, 0, time.UTC) }
+
+// Date constants and constant arithmetic fold while parsing, so that the
+// conditions TPC-H writes still lower to the scan's column filters.
+// Decimal literals fold exactly: in float64, 0.06 + 0.01 is
+// 0.06999999999999999, which would miss a stored 0.07.
+func TestParseFilter_FoldsDatesAndDecimals(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		text string
+		want plan.Expr
+	}{
+		{"x <= CAST('1998-09-02' AS date)", plan.Le("x", day(1998, 9, 2))},
+		{"x <= DATE '1998-12-01' - INTERVAL '90' DAY", plan.Le("x", day(1998, 9, 2))},
+		{"x <= date '1998-12-01' - interval '90' day (3)", plan.Le("x", day(1998, 9, 2))},
+		{"x < date '1994-01-01' + interval '1' year", plan.Lt("x", day(1995, 1, 1))},
+		{"x < DATE '1993-07-01' + INTERVAL '3' MONTH", plan.Lt("x", day(1993, 10, 1))},
+		{"x < INTERVAL '3 months' + DATE '1993-07-01'", plan.Lt("x", day(1993, 10, 1))},
+		{"x = DATE '1995-01-31' + INTERVAL '1' MONTH", plan.Eq("x", day(1995, 2, 28))},
+		{"x = DATE '2000-03-31' - INTERVAL '1 month'", plan.Eq("x", day(2000, 2, 29))},
+		{"x = DATE '2000-03-01' - INTERVAL '1 day'", plan.Eq("x", day(2000, 2, 29))},
+		{"x = CAST(DATE '2000-03-01' AS DATE)", plan.Eq("x", day(2000, 3, 1))},
+		{"x BETWEEN 0.06 - 0.01 AND 0.06 + 0.01", plan.Between("x", 0.05, 0.07)},
+		{"x = 3 * 0.1", plan.Eq("x", 0.3)},
+		{"x = 0.1 + 0.2 - 0.3", plan.Eq("x", 0.0)},
+		{"x > -(0.06 + 0.01)", plan.Gt("x", -0.07)},
+		{"x = (0.5 + 0.25) * 4", plan.Eq("x", 3.0)},
+		{"x = 1 + 2 * 3", plan.Eq("x", int64(7))},
+		{"x < 24", plan.Lt("x", int64(24))},
+		{"x = 1.5", plan.Eq("x", 1.5)},
+	}
+	for _, tt := range tests {
+		got, err := ParseFilter(tt.text)
+		if err != nil {
+			t.Errorf("%s: %v", tt.text, err)
+			continue
+		}
+		if !reflect.DeepEqual(got, tt.want) {
+			t.Errorf("%s:\n got %#v\nwant %#v", tt.text, got, tt.want)
+		}
+	}
+}
+
+// Only + - and * fold, the operations exact on decimals; division keeps
+// float semantics, as DuckDB's DECIMAL / DECIMAL gives a DOUBLE.
+func TestParse_ConstantFoldingKeys(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ expr, key string }{
+		{"a + (0.06 + 0.01)", `("a" + 0.07)`},
+		{"a * (1 - 0.1)", `("a" * 0.9)`},
+		{"a + 0.3 / 0.1", `("a" + (0.3 / 0.1))`},
+		{"a + 1e-2 + 0.01", `(("a" + 0.01) + 0.01)`},
+		{"0.06 + 1e-2 + a", `((0.06 + 0.01) + "a")`},
+		{"9223372036854775807 + 1 + a", `((9223372036854775807 + 1) + "a")`},
+		{"a + 2 * 3", `("a" + 6)`},
+	}
+	for _, tt := range tests {
+		q := parse(t, "SELECT "+tt.expr+" FROM t GROUP BY a")
+		if got := postKeys(q)[0]; got != tt.key {
+			t.Errorf("%s: key %s, want %s", tt.expr, got, tt.key)
+		}
+	}
+}
+
+func TestParse_DateErrors(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ query, want string }{
+		{"SELECT a FROM t WHERE x < DATE '1998-13-01'", `bad date "1998-13-01"`},
+		{"SELECT a FROM t WHERE x < CAST('1998' AS date)", `bad date "1998"`},
+		{"SELECT a FROM t WHERE x < CAST(1 AS date)", "CAST(... AS DATE) needs a string or date constant"},
+		{"SELECT a FROM t WHERE x < CAST('1' AS int)", "CAST supports only AS DATE"},
+		{"SELECT a FROM t WHERE x < CAST('1998-01-01' date)", "expected AS"},
+		{"SELECT a FROM t WHERE x < DATE '1998-01-01' + INTERVAL '1' fortnight", `unknown INTERVAL unit "fortnight"`},
+		{"SELECT a FROM t WHERE x < DATE '1998-01-01' + INTERVAL 'x' day", `bad INTERVAL "x"`},
+		{"SELECT a FROM t WHERE x < x + INTERVAL '1' day", "INTERVAL can only be added to or subtracted from a date constant"},
+		{"SELECT a FROM t WHERE x < INTERVAL '1' day - DATE '1998-01-01'", "INTERVAL can only be added to or subtracted from a date constant"},
+		{"SELECT a FROM t WHERE x < DATE '1998-01-01' * INTERVAL '1' day", "INTERVAL can only be added to or subtracted from a date constant"},
+		{"SELECT a FROM t WHERE x < 1" + strings.Repeat("0", 400) + ".5", "bad number"},
+	}
+	for _, tt := range tests {
+		_, err := Parse(tt.query, func(name string) bool { return testColumns[name] })
+		if err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want %q", tt.query, err, tt.want)
+		}
 	}
 }

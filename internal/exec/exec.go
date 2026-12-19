@@ -186,11 +186,11 @@ const minSpanRows = 16 << 10
 // on 10 workers leave most of them idle for the last block's time. Only
 // a block whose statistics alone select every row, none of them deleted,
 // is cut, so that its spans need no filter, which is evaluated per block.
-// The visitor must read only rows [from, to) of a task without a bitmap.
-func (sc *scan) splitBlocks() {
+// It returns a copy of sc, whose spans only runSpans spares a bitmap.
+func (sc *scan) splitBlocks() *scan {
 	want := tasksPerWorker * sc.parallelism
 	if len(sc.tasks) == 0 || len(sc.tasks) >= want {
-		return
+		return sc
 	}
 	pieces := (want + len(sc.tasks) - 1) / len(sc.tasks)
 	tasks := make([]blockTask, 0, pieces*len(sc.tasks))
@@ -207,7 +207,9 @@ func (sc *scan) splitBlocks() {
 			tasks = append(tasks, t)
 		}
 	}
-	sc.tasks = tasks
+	split := *sc
+	split.tasks = tasks
+	return &split
 }
 
 // selectsAll reports whether the filter selects every row of t's block
@@ -224,8 +226,19 @@ func (sc *scan) selectsAll(t *blockTask) bool {
 // selected rows of each non-empty block, from parallelism goroutines.
 // worker identifies the calling goroutine so visit can keep per-worker
 // state without locks. Tasks are handed out in storage order; once isDone
-// reports true no further tasks start.
+// reports true no further tasks start. A span of a block comes with a
+// bitmap of its rows, so visit may take every selection as its block's.
 func (sc *scan) run(ctx context.Context, visit func(worker int, s *blockSel) error, isDone func() bool) error {
+	return sc.runTasks(ctx, visit, isDone, false)
+}
+
+// runSpans is run for a visitor that reads only rows [from, to) of a
+// selection without a bitmap, sparing a span its bitmap.
+func (sc *scan) runSpans(ctx context.Context, visit func(worker int, s *blockSel) error) error {
+	return sc.runTasks(ctx, visit, nil, true)
+}
+
+func (sc *scan) runTasks(ctx context.Context, visit func(worker int, s *blockSel) error, isDone func() bool, spans bool) error {
 	workers := min(sc.parallelism, len(sc.tasks))
 	if workers == 0 {
 		return nil
@@ -258,7 +271,7 @@ func (sc *scan) run(ctx context.Context, visit func(worker int, s *blockSel) err
 				if i >= len(sc.tasks) {
 					return
 				}
-				if err := sc.runTask(&sc.tasks[i], w, scr, visit); err != nil {
+				if err := sc.runTask(&sc.tasks[i], w, scr, visit, spans); err != nil {
 					setErr(err)
 					return
 				}
@@ -269,7 +282,7 @@ func (sc *scan) run(ctx context.Context, visit func(worker int, s *blockSel) err
 	return firstErr
 }
 
-func (sc *scan) runTask(t *blockTask, worker int, scr *scratch, visit func(int, *blockSel) error) error {
+func (sc *scan) runTask(t *blockTask, worker int, scr *scratch, visit func(int, *blockSel) error, spans bool) error {
 	ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: scr}
 	kind, bits, err := ev.eval(sc.root)
 	if err != nil {
@@ -287,6 +300,15 @@ func (sc *scan) runTask(t *blockTask, worker int, scr *scratch, visit func(int, 
 				kernel.Fill(bits, t.rows)
 			}
 			bits.AndNot(deleted)
+		}
+	}
+	if t.from != 0 || t.to != t.rows {
+		if bits == nil && !spans {
+			bits = scr.get(bitset.Words(t.rows))
+			kernel.Fill(bits, t.rows)
+		}
+		if bits != nil {
+			bits.KeepRange(t.from, t.to)
 		}
 	}
 	s := &blockSel{blockTask: t, bits: bits, count: t.to - t.from}
