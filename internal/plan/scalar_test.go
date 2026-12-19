@@ -1,6 +1,9 @@
 package plan
 
-import "testing"
+import (
+	"testing"
+	"time"
+)
 
 func TestKey_TellsApartWhatComputesDifferentValues(t *testing.T) {
 	t.Parallel()
@@ -13,6 +16,8 @@ func TestKey_TellsApartWhatComputesDifferentValues(t *testing.T) {
 		Arith{ArithSub, ColRef{"a"}, Arith{ArithSub, ColRef{"b"}, ColRef{"c"}}},
 		Neg{ColRef{"a"}}, Const{int64(-1)}, AggRef{0}, AggRef{1},
 		Call{"f", []Scalar{ColRef{"a"}, ColRef{"b"}}}, Call{"f", []Scalar{ColRef{"a, b"}}},
+		Const{time.Date(1998, 9, 2, 0, 0, 0, 0, time.UTC)}, Const{time.Date(1998, 9, 3, 0, 0, 0, 0, time.UTC)},
+		Const{time.Date(1998, 9, 2, 0, 0, 0, 1, time.UTC)}, Const{"1998-09-02"},
 	}
 	seen := map[string]int{}
 	for i, s := range scalars {

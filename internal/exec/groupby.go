@@ -80,6 +80,7 @@ type groupBuffers struct {
 	floats                []float64
 	misses                []int
 	small                 smallTables
+	byGroup               groupOrder
 
 	inline2    [2][]inlineSlot[[2]uint64]
 	inline3    [2][]inlineSlot[[3]uint64]
@@ -292,6 +293,7 @@ func (w *groupWorker) consume(s *blockSel) error {
 		if err := w.groupIDs(s.blk, rows, b.gids); err != nil {
 			return err
 		}
+		b.byGroup.isBuilt = false
 		for i := range w.states.slots {
 			if err := w.update(&w.states.slots[i], s.blk, rows, b.gids); err != nil {
 				return err

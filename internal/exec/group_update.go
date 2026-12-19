@@ -38,7 +38,7 @@ func (w *groupWorker) update(sl *stateSlot, blk int, rows []int32, gids []uint32
 	case schema.TypeFloat64:
 		b.floats = resize(b.floats, len(rows))
 		format.GatherFloats(cv, rows, b.floats)
-		st.addFloats(sl, gids, b.floats)
+		w.addFloats(sl, gids, b.floats)
 	case schema.TypeString:
 		return w.updateStrings(sl, col, cv, rows, gids)
 	default:

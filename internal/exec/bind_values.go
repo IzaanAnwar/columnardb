@@ -91,8 +91,8 @@ func toIntBound(t schema.ColumnType, v any) (intBound, error) {
 		}
 		return intBound{isExact: true, value: ts.UnixMilli()}, nil
 	case float64, float32:
-		if t == schema.TypeBool {
-			return intBound{}, fmt.Errorf("cannot compare bool with a number")
+		if t == schema.TypeBool || t == schema.TypeTimestamp {
+			return intBound{}, fmt.Errorf("cannot compare %s with a number", t)
 		}
 		f := toFloat(x)
 		if math.IsNaN(f) {
@@ -105,6 +105,9 @@ func toIntBound(t schema.ColumnType, v any) (intBound, error) {
 	}
 	if t == schema.TypeBool {
 		return intBound{}, fmt.Errorf("cannot compare bool with %T", v)
+	}
+	if _, isNumber := integerValue(v); isNumber && t == schema.TypeTimestamp {
+		return intBound{}, fmt.Errorf("cannot compare timestamp with a number; write a time such as '2026-01-02' or DATE '2026-01-02'")
 	}
 	n, ok := integerValue(v)
 	if !ok {
