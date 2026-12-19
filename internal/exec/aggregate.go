@@ -376,7 +376,7 @@ func orderResult(q *plan.Query, res *Table, outputs, parallelism int) (*Table, e
 			cols = append(cols, columnOrder{vec: res.Vecs[i]})
 		}
 	}
-	perm := firstRows(res.Len(), keep, rowComparator(cols), parallelism)[from:]
+	perm := orderRows(cols, res.Len(), keep, parallelism)[from:]
 	out := &Table{Columns: res.Columns[outputs:], Vecs: make([]*vector.Vector, len(res.Vecs)-outputs)}
 	for i, v := range res.Vecs[outputs:] {
 		out.Vecs[i] = v.Permute(perm)
