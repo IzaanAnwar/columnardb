@@ -270,9 +270,10 @@ type exprScratch struct {
 	// valid marks the rows of the batch that no input holds null in, or
 	// is nil when every input is valid. Operations ignore their errors on
 	// the other rows.
-	valid  bitset.Bits
-	ints   [][]int64
-	floats [][]float64
+	valid    bitset.Bits
+	validBuf bitset.Bits
+	ints     [][]int64
+	floats   [][]float64
 }
 
 var exprScratchPool = sync.Pool{New: func() any { return new(exprScratch) }}
@@ -365,7 +366,8 @@ func (sc *exprScratch) zeros(i int, t schema.ColumnType, n int) batchValues {
 // holds null, or every row when valid is nil.
 func (sc *exprScratch) markNull(n int, valid []uint64, rows []int32) {
 	if sc.valid == nil {
-		sc.valid = resize(sc.valid[:0:cap(sc.valid)], bitset.Words(n))
+		sc.validBuf = resize(sc.validBuf, bitset.Words(n))
+		sc.valid = sc.validBuf
 		for i := range sc.valid {
 			sc.valid[i] = ^uint64(0)
 		}

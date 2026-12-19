@@ -178,6 +178,8 @@ func bindGroupKeys(s *schema.Schema, groupBy []plan.Scalar) ([]groupKey, []bool,
 		if err := exprColumns(g, &cols); err != nil {
 			return nil, nil, fmt.Errorf("group by cannot contain aggregates")
 		}
+		// Compiled even when computed after aggregation, to fail on a bad
+		// type or function whether or not any group is found.
 		e, err := compileExpr(s, g)
 		if err != nil {
 			return nil, nil, err

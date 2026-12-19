@@ -179,9 +179,9 @@ func canonicalizeZeros(words []uint64) {
 	}
 }
 
-// values evaluates a computed key at rows of block blk. It returns no
-// values when every row is null, and otherwise the rows whose value is
-// not null, or nil for all of them.
+// values evaluates a computed key at rows of block blk, and returns the
+// rows whose value is not null, or nil for all of them. A key that is
+// null throughout has no values.
 func (k *keyColumn) values(seg *format.Segment, blk int, rows []int32) (batchValues, bitset.Bits, error) {
 	if k.expr.isNull {
 		return batchValues{}, nil, nil
@@ -196,10 +196,12 @@ func (k *keyColumn) fillComputed(seg *format.Segment, blk int, rows []int32, wor
 		return err
 	}
 	switch {
-	case v.ints != nil:
-		for i, x := range v.ints {
-			words[i] = uint64(x)
+	case k.expr.isNull:
+		clear(words)
+		for i := range words {
+			masks[i*maskWords+k.maskWord] |= k.bit
 		}
+		return nil
 	case v.floats != nil:
 		for i, x := range v.floats {
 			words[i] = math.Float64bits(x)
@@ -209,8 +211,9 @@ func (k *keyColumn) fillComputed(seg *format.Segment, blk int, rows []int32, wor
 		}
 		canonicalizeZeros(words)
 	default:
-		clear(words)
-		valid = make(bitset.Bits, bitset.Words(len(rows)))
+		for i, x := range v.ints {
+			words[i] = uint64(x)
+		}
 	}
 	if valid != nil {
 		for i := range words {
