@@ -33,6 +33,9 @@ func (b *boundAgg) updateBlock(acc *accumulator, s *blockSel, tmp bitset.Bits) e
 		acc.count += int64(s.count)
 		return nil
 	}
+	if b.expr != nil {
+		return b.updateArgBlock(acc, s, tmp)
+	}
 	seg := s.segment()
 	col := seg.ColumnIndex(b.col.Name)
 	if col < 0 || !seg.Footer.Columns[col].Chunks[s.blk].HasStats {

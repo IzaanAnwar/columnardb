@@ -104,7 +104,6 @@ func TestParse_Errors(t *testing.T) {
 		{"SELECT *, a FROM t", "expected FROM"},
 		{"SELECT a, * FROM t", "expected a value"},
 		{"SELECT COUNT(a * *) FROM t", "expected a value"},
-		{"SELECT SUM(a + 1) FROM t", "SUM of an expression is not supported yet"},
 		{"SELECT SUM(COUNT(a)) FROM t", "aggregates cannot be nested"},
 		{"SELECT a, COUNT(*) FROM t", `"a" is neither grouped nor aggregated`},
 		{"SELECT a + b, COUNT(*) FROM t GROUP BY a", `"b" is neither grouped nor aggregated`},
@@ -164,6 +163,25 @@ func TestParse_AggregatesAreSharedByKey(t *testing.T) {
 	)
 	if !reflect.DeepEqual(q.Having, want) || q.GroupBy != nil {
 		t.Errorf("having = %#v, group by %v", q.Having, q.GroupBy)
+	}
+}
+
+func TestParse_AggregatesOfExpressions(t *testing.T) {
+	t.Parallel()
+	q := parse(t, "SELECT SUM(a + 1), SUM(a+1), SUM((a)), COUNT(1 - a) AS n FROM t")
+	want := []plan.Agg{
+		{Fn: plan.AggSum, Arg: plan.Arith{Op: plan.ArithAdd, L: plan.ColRef{Name: "a"}, R: plan.Const{Value: int64(1)}}},
+		{Fn: plan.AggSum, Column: "a"},
+		{Fn: plan.AggCount, Arg: plan.Arith{Op: plan.ArithSub, L: plan.Const{Value: int64(1)}, R: plan.ColRef{Name: "a"}}},
+	}
+	if !reflect.DeepEqual(q.Aggs, want) {
+		t.Errorf("aggs = %#v", q.Aggs)
+	}
+	if got := fmt.Sprint(postKeys(q)); got != "[#0 #0 #1 #2]" {
+		t.Errorf("post = %s", got)
+	}
+	if q.Post[0].Name != "sum((a + 1))" || q.Post[3].Name != "n" {
+		t.Errorf("names = %s, %s", q.Post[0].Name, q.Post[3].Name)
 	}
 }
 

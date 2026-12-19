@@ -12,15 +12,28 @@ import (
 
 type boundAgg struct {
 	plan.Agg
-	col schema.Column
-	out schema.ColumnType
+	// col is the column aggregated; for an expression, it names the
+	// expression and has the type of its values.
+	col  schema.Column
+	out  schema.ColumnType
+	expr *argExpr
 }
 
 func bindAggs(s *schema.Schema, aggs []plan.Agg) ([]boundAgg, error) {
 	out := make([]boundAgg, len(aggs))
 	for i, a := range aggs {
 		b := boundAgg{Agg: a, out: schema.TypeInt64}
-		if a.Fn != plan.AggCountAll {
+		if a.Arg != nil {
+			e, err := compileArg(s, a)
+			if err != nil {
+				return nil, err
+			}
+			b.expr = e
+			b.col = schema.Column{Name: a.Name(), Type: e.typ()}
+			if err := b.setOutputType(); err != nil {
+				return nil, err
+			}
+		} else if a.Fn != plan.AggCountAll {
 			c, ok := s.Lookup(a.Column)
 			if !ok {
 				return nil, fmt.Errorf("%w: %s", plan.ErrUnknownColumn, a.Name())
