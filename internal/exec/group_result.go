@@ -1,7 +1,6 @@
 package exec
 
 import (
-	"bytes"
 	"cmp"
 	"fmt"
 	"math"
@@ -213,11 +212,21 @@ func topRows(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *
 		return nil, nil
 	}
 	var cmps []func(a, b int) int
+	// Consecutive key columns compare in one comparator, which reads
+	// each group's key once.
+	var byKeys []keyOrder
+	flush := func() {
+		if len(byKeys) > 0 {
+			cmps = append(cmps, keyComparator(workers, gp, byKeys))
+			byKeys = nil
+		}
+	}
 	for _, o := range top.order {
 		if o.col < len(keys) {
-			cmps = append(cmps, keyComparator(workers, gp, o.col, o.dir))
+			byKeys = append(byKeys, keyOrder{o.col, o.dir})
 			continue
 		}
+		flush()
 		v, err := aggValues(&aggs[o.col-len(keys)], o.col-len(keys), gp)
 		if err != nil {
 			return nil, err
@@ -225,8 +234,9 @@ func topRows(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *
 		cmps = append(cmps, columnComparator(columnOrder{v, o.dir}))
 	}
 	for c := range keys {
-		cmps = append(cmps, keyComparator(workers, gp, c, direction{}))
+		byKeys = append(byKeys, keyOrder{c, direction{}})
 	}
+	flush()
 	if err := checkSums(aggs, gp); err != nil {
 		return nil, err
 	}
@@ -276,31 +286,51 @@ func checkSums(aggs []boundAgg, gp *groupPartition) error {
 	return nil
 }
 
-// keyComparator orders rows of gp by key column c as columnComparator
-// orders the column built from it, reading the keys where the workers
-// hold them.
-func keyComparator(workers []*groupWorker, gp *groupPartition, c int, dir direction) func(a, b int) int {
+// keyOrder sorts by group key column col.
+type keyOrder struct {
+	col int
+	dir direction
+}
+
+// keyComparator orders rows of gp by the key columns of order in turn, as
+// columnComparator orders the columns built from them, reading the keys
+// where the workers hold them.
+func keyComparator(workers []*groupWorker, gp *groupPartition, order []keyOrder) func(a, b int) int {
 	width := workers[0].width
 	bufA, bufB := make([]uint64, width), make([]uint64, width)
 	return func(a, b int) int {
 		ra, rb := gp.refs[a], gp.refs[b]
 		wa, wb := workers[ra.w], workers[rb.w]
 		ka, kb := wa.groupKey(ra.k, bufA), wb.groupKey(rb.k, bufB)
-		na, nb := wa.isNullKey(ka, c), wb.isNullKey(kb, c)
-		if na || nb {
-			return dir.compareNulls(na, nb)
+		for _, o := range order {
+			na, nb := wa.isNullKey(ka, o.col), wb.isNullKey(kb, o.col)
+			if na || nb {
+				if c := o.dir.compareNulls(na, nb); c != 0 {
+					return c
+				}
+				continue
+			}
+			if c := compareKeyValues(wa, ka, wb, kb, o.col); c != 0 {
+				return o.dir.orient(c)
+			}
 		}
-		x, y := ka[c], kb[c]
-		switch wa.keys[c].col.Type {
-		case schema.TypeInt64, schema.TypeTimestamp:
-			return dir.orient(cmp.Compare(int64(x), int64(y)))
-		case schema.TypeFloat64:
-			return dir.orient(compareFloats(math.Float64frombits(x), math.Float64frombits(y)))
-		case schema.TypeString:
-			return dir.orient(bytes.Compare(wa.strs.bytes(uint32(x)), wb.strs.bytes(uint32(y))))
-		}
-		return dir.orient(cmp.Compare(x, y))
+		return 0
 	}
+}
+
+// compareKeyValues compares the values of column c, null in neither, of
+// key ka of wa and kb of wb, ascending.
+func compareKeyValues(wa *groupWorker, ka []uint64, wb *groupWorker, kb []uint64, c int) int {
+	x, y := ka[c], kb[c]
+	switch wa.keys[c].col.Type {
+	case schema.TypeInt64, schema.TypeTimestamp:
+		return cmp.Compare(int64(x), int64(y))
+	case schema.TypeFloat64:
+		return compareFloats(math.Float64frombits(x), math.Float64frombits(y))
+	case schema.TypeString:
+		return compareStrings(&wa.strs, uint32(x), &wb.strs, uint32(y))
+	}
+	return cmp.Compare(x, y)
 }
 
 func btoi(b bool) int {

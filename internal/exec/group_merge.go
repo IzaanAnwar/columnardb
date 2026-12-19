@@ -1,7 +1,6 @@
 package exec
 
 import (
-	"bytes"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -298,7 +297,7 @@ func sameKey(workers []*groupWorker, a, b groupRef, bufA, bufB []uint64) bool {
 			if ka[c] != kb[c] {
 				return false
 			}
-		} else if !bytes.Equal(wa.strs.bytes(uint32(ka[c])), wb.strs.bytes(uint32(kb[c]))) {
+		} else if !equalStrings(&wa.strs, uint32(ka[c]), &wb.strs, uint32(kb[c])) {
 			return false
 		}
 	}

@@ -101,6 +101,11 @@ func TestGroupBuffers_ReuseLeaksNothing(t *testing.T) {
 		if n := b.retainedBytes(); n > maxRetainedBytes {
 			t.Fatalf("a pooled worker keeps %d bytes, more than %d", n, maxRetainedBytes)
 		}
+		for _, d := range b.strs.dicts[:cap(b.strs.dicts)] {
+			if d != nil {
+				t.Fatal("a pooled interner keeps a segment's dictionary")
+			}
+		}
 		held = append(held, b)
 	}
 	for _, b := range held {

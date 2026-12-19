@@ -28,15 +28,15 @@ func TestPackedLimits_StayWithinBudget(t *testing.T) {
 							}
 						}
 					}
-					share := segmentShare(l.perWorker)
+					share := newSegmentShare(l.perWorker, 1<<30, workers)
 					codes := 0
 					for _, n := range dicts {
 						if share.takeCodes(n) {
 							codes += 4 * n
 						}
 					}
-					if share < 0 {
-						t.Fatalf("share went negative: %d", share)
+					if share.bytes < 0 {
+						t.Fatalf("share went negative: %d", share.bytes)
 					}
 					if b, ok := share.bits(); ok {
 						codes += 4 << b
@@ -62,6 +62,14 @@ func TestPackedLimits_DirectCountsTheBitmap(t *testing.T) {
 // memSource holds rows as one in-memory segment.
 func memSource(t *testing.T, s *schema.Schema, blockRows int, rows []map[string]any) Source {
 	t.Helper()
+	part, err := memPart(s, blockRows, rows)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Source{Schema: s, Parts: []format.Part{part}}
+}
+
+func memPart(s *schema.Schema, blockRows int, rows []map[string]any) (format.Part, error) {
 	specs := make([]format.ColumnSpec, len(s.Columns))
 	vecs := make([]*vector.Vector, len(s.Columns))
 	for i, c := range s.Columns {
@@ -69,15 +77,12 @@ func memSource(t *testing.T, s *schema.Schema, blockRows int, rows []map[string]
 		vecs[i] = vector.New(c.Type, len(rows))
 		for _, r := range rows {
 			if err := vecs[i].AppendAny(r[c.Name]); err != nil {
-				t.Fatal(err)
+				return format.Part{}, err
 			}
 		}
 	}
 	seg, err := format.InMemory(specs, vecs, blockRows)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return Source{Schema: s, Parts: []format.Part{{Seg: seg}}}
+	return format.Part{Seg: seg}, err
 }
 
 func TestPlanGroupBy_ChargesOnlyWorkersThatRun(t *testing.T) {
