@@ -48,25 +48,34 @@ func ByteWidth(r uint64) uint8 {
 }
 
 func encodeIntChunk(rw *regionWriter, k *Chunk, vals []int64, valid bitset.Bits) {
-	var lo, hi int64
+	var lo, hi, prev int64
+	runs := 0
 	for i, x := range vals {
 		if !isValidAt(valid, i) {
 			continue
 		}
 		if !k.HasStats {
-			lo, hi, k.HasStats = x, x, true
+			lo, hi, prev, runs, k.HasStats = x, x, x, 1, true
 			continue
 		}
 		lo = min(lo, x)
 		hi = max(hi, x)
+		if x != prev {
+			prev = x
+			runs++
+		}
 	}
 	k.Min, k.Max, k.Base = uint64(lo), uint64(hi), lo
 	if !k.HasStats || lo == hi {
 		k.Enc = EncConst
 		return
 	}
-	k.Enc = EncFOR
 	k.Width = ByteWidth(uint64(hi) - uint64(lo))
+	if rleWins(len(vals), runs, k.Width) {
+		encodeRuns(rw, k, vals, valid, runs)
+		return
+	}
+	k.Enc = EncFOR
 	w := int(k.Width)
 	buf := rw.buffer(len(vals) * w)
 	for i, x := range vals {
