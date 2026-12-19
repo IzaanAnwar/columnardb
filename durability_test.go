@@ -429,7 +429,7 @@ func TestOpen_OrdersTheLogDirectoryItAppendsTo(t *testing.T) {
 	old := fsutil.Barrier
 	t.Cleanup(func() { fsutil.Barrier = old })
 	fsutil.Barrier = func(f *os.File) error {
-		if filepath.Clean(f.Name()) == filepath.Clean(logDir) {
+		if filepath.Clean(f.Name()) == filepath.Clean(logDir) && allExist(next) {
 			return syscall.EIO
 		}
 		return old(f)

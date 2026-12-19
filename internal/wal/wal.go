@@ -78,7 +78,9 @@ func Create(dir string, seq uint64) (*Writer, error) {
 }
 
 // OpenAppend reopens log seq after replay, cutting it at validBytes so a
-// torn tail is dropped before new records follow it.
+// torn tail is dropped before new records follow it. Like Create it puts a
+// barrier after the log's directory entry: whoever created the log may
+// have failed before doing so.
 func OpenAppend(dir string, seq uint64, validBytes int64) (*Writer, error) {
 	path := Path(dir, seq)
 	if err := os.Truncate(path, validBytes); err != nil {
@@ -86,6 +88,10 @@ func OpenAppend(dir string, seq uint64, validBytes int64) (*Writer, error) {
 	}
 	f, err := os.OpenFile(path, os.O_WRONLY, 0o644)
 	if err != nil {
+		return nil, fmt.Errorf("wal: open: %w", err)
+	}
+	if err := fsutil.OrderDir(dir); err != nil {
+		_ = f.Close()
 		return nil, fmt.Errorf("wal: open: %w", err)
 	}
 	return &Writer{f: f, seq: seq, size: validBytes}, nil
