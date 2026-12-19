@@ -13,7 +13,7 @@ import (
 
 // recover brings a writer to the committed state after a crash: it removes
 // files the manifest does not name (an interrupted flush or compaction)
-// and replays write-ahead logs whose rows are not yet in segments.
+// and flushes the rows of write-ahead logs not yet in segments.
 func (db *DB) recover() error {
 	// A crash may have left the manifest renamed into place but not yet
 	// durable; cleaning up after it would then lose what the old one names.
@@ -47,8 +47,7 @@ func (db *DB) recover() error {
 			}
 			continue
 		}
-		path := wal.Path(dir, seq)
-		valid, err := wal.Replay(path, func(payload []byte) error {
+		valid, err := wal.Replay(wal.Path(dir, seq), func(payload []byte) error {
 			vecs, err := wal.DecodeBatch(payload, types)
 			if err != nil {
 				return err
@@ -59,13 +58,6 @@ func (db *DB) recover() error {
 		if err != nil {
 			return fmt.Errorf("columnardb: replay log %d: %w", seq, err)
 		}
-		// Rows written without a sync may still be in the page cache only,
-		// and Sync syncs no log but the one appended to.
-		if valid > 0 {
-			if err := fsutil.SyncFile(path); err != nil {
-				return fmt.Errorf("columnardb: %w", err)
-			}
-		}
 		last, lastValid = seq, valid
 	}
 	if last == 0 {
@@ -75,6 +67,14 @@ func (db *DB) recover() error {
 	}
 	if err != nil {
 		return fmt.Errorf("columnardb: %w", err)
+	}
+	// Replayed rows may be in the page cache only, and syncing the logs
+	// cannot be trusted: after a failed writeback the pages may be clean,
+	// and a later sync succeeds without them. A new segment, committed, is
+	// durable, and retires the logs.
+	if err := db.flushLocked(); err != nil {
+		_ = db.log.Close()
+		return err
 	}
 	return nil
 }

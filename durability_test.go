@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 
@@ -282,8 +283,12 @@ func TestOpen_MakesTheManifestDurableBeforeCleanup(t *testing.T) {
 
 // After a crash between creating the next log and publishing the manifest
 // that retires the current one, recovery replays the current log but
-// appends to the next: Sync would never sync the rows it replayed.
-func TestOpen_SyncsTheLogsItReplays(t *testing.T) {
+// appends to the next, so Sync would never sync the rows it replayed. A
+// sync at recovery cannot be trusted either: after a failed writeback the
+// cached pages may be clean, and a later sync succeeds without them. So
+// recovery writes the rows to a new segment and commits it before Open
+// returns, and Open fails if it cannot.
+func TestOpen_FlushesTheRowsItReplays(t *testing.T) {
 	dir := t.TempDir()
 	db, err := Create(dir, tinySchema, WithDurability(DurabilityProcess))
 	if err != nil {
@@ -294,6 +299,7 @@ func TestOpen_SyncsTheLogsItReplays(t *testing.T) {
 	}
 	logDir := filepath.Join(dir, walDir)
 	replayed := db.log.Seq()
+	replayedPath := wal.Path(logDir, replayed)
 	crash(t, db)
 	next, err := wal.Create(logDir, replayed+1)
 	if err != nil {
@@ -302,20 +308,44 @@ func TestOpen_SyncsTheLogsItReplays(t *testing.T) {
 	if err := next.Close(); err != nil {
 		t.Fatal(err)
 	}
+
+	old := fsutil.Barrier
+	t.Cleanup(func() { fsutil.Barrier = old })
+	fsutil.Barrier = func(f *os.File) error {
+		if strings.HasSuffix(f.Name(), ".seg.tmp") {
+			return syscall.EIO
+		}
+		return old(f)
+	}
+	if db, err := Open(dir, WithDurability(DurabilityProcess)); err == nil {
+		db.Close()
+		t.Fatal("Open succeeded although it could not flush the rows it replayed")
+	}
+	fsutil.Barrier = old
+	if !allExist(replayedPath) {
+		t.Fatal("the failed Open removed the log it replayed")
+	}
+
 	got := recordSyncs(t, dir, func() error {
 		db, err = Open(dir, WithDurability(DurabilityProcess))
 		return err
 	})
 	defer db.Close()
-	if db.log.Seq() != replayed+1 {
-		t.Fatalf("recovery appends to log %d, want %d", db.log.Seq(), replayed+1)
+	var rows uint64
+	for _, s := range db.man.Segments {
+		rows += s.Rows
 	}
-	rel, err := filepath.Rel(dir, wal.Path(logDir, replayed))
-	if err != nil {
-		t.Fatal(err)
+	if rows != 1 || db.mem.rows != 0 {
+		t.Fatalf("after Open: %d rows in segments and %d buffered, want 1 and 0", rows, db.mem.rows)
 	}
-	if want := "full " + filepath.ToSlash(rel); !slices.Contains(got, want) {
-		t.Fatalf("Open issued %q, want %q", got, want)
+	if db.man.WALFlushed < replayed {
+		t.Fatalf("manifest retires logs up to %d, want the replayed log %d retired", db.man.WALFlushed, replayed)
+	}
+	seg := slices.IndexFunc(got, func(e string) bool {
+		return strings.HasPrefix(e, "barrier segments/") && strings.HasSuffix(e, ".seg.tmp")
+	})
+	if seg < 0 || !slices.Contains(got[seg:], "full .") {
+		t.Fatalf("Open issued %q, want a segment written and its commit synced", got)
 	}
 }
 

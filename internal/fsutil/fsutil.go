@@ -25,23 +25,6 @@ var (
 	Rename = rename
 )
 
-// SyncFile makes the writes to the file at path durable, whoever made
-// them. It opens the file for writing: Windows flushes no read-only handle.
-func SyncFile(path string) error {
-	f, err := os.OpenFile(path, os.O_WRONLY, 0)
-	if err != nil {
-		return fmt.Errorf("open for sync: %w", err)
-	}
-	err = Full(f)
-	if cerr := f.Close(); err == nil {
-		err = cerr
-	}
-	if err != nil {
-		return fmt.Errorf("sync %s: %w", path, err)
-	}
-	return nil
-}
-
 // SyncDir fsyncs a directory so that entries created, renamed or removed
 // in it survive a crash. It reports whether the directory was synced: a
 // Unix file system that cannot sync directories is no error, but leaves
