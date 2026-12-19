@@ -156,8 +156,8 @@ func (s *radixSort) pass(shift uint) {
 
 // orderWords sets each entry's word to its row's value in col as an
 // unsigned word that orders as compareFloats or cmp.Compare do in col's
-// direction. A null slot holds the zero value, so the null rows share a
-// word and tie, as they do in the column.
+// direction. Null rows get the word 0 whatever their slot holds, so they
+// tie, as rowComparator ties them.
 func orderWords(col columnOrder, es []radixEntry) {
 	v := col.vec
 	switch v.Type {
@@ -172,6 +172,13 @@ func orderWords(col columnOrder, es []radixEntry) {
 	case schema.TypeBool:
 		for i := range es {
 			es[i].word = uint64(btoi(v.Bools.Get(int(es[i].row))))
+		}
+	}
+	if valid := v.Valid; valid != nil {
+		for i := range es {
+			if !valid.Get(int(es[i].row)) {
+				es[i].word = 0
+			}
 		}
 	}
 	if col.dir.desc {

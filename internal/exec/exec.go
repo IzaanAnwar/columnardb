@@ -186,11 +186,13 @@ const minSpanRows = 16 << 10
 // on 10 workers leave most of them idle for the last block's time. Only
 // a block whose statistics alone select every row, none of them deleted,
 // is cut, so that its spans need no filter, which is evaluated per block.
-// The visitor must read only rows [from, to) of a task without a bitmap.
-func (sc *scan) splitBlocks() {
+// The visitor must read only rows [from, to) of a task. It returns a copy
+// of sc, which keeps its whole blocks for visitors that count a task's
+// rows as its block's.
+func (sc *scan) splitBlocks() *scan {
 	want := tasksPerWorker * sc.parallelism
 	if len(sc.tasks) == 0 || len(sc.tasks) >= want {
-		return
+		return sc
 	}
 	pieces := (want + len(sc.tasks) - 1) / len(sc.tasks)
 	tasks := make([]blockTask, 0, pieces*len(sc.tasks))
@@ -207,7 +209,9 @@ func (sc *scan) splitBlocks() {
 			tasks = append(tasks, t)
 		}
 	}
-	sc.tasks = tasks
+	split := *sc
+	split.tasks = tasks
+	return &split
 }
 
 // selectsAll reports whether the filter selects every row of t's block

@@ -2,6 +2,7 @@ package exec
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"unsafe"
@@ -249,7 +250,7 @@ func (g *grouped) release() {
 // groups; a single worker's groups need no merge. The caller releases the
 // result.
 func groupRows(ctx context.Context, sc *scan, keys []groupKey, aggs []boundAgg) (*grouped, error) {
-	sc.splitBlocks()
+	sc = sc.splitBlocks()
 	plan := planGroupBy(sc, keys, newGroupStates(aggs).bytesPerGroup())
 	g := &grouped{workers: make([]*groupWorker, plan.workers)}
 	for i := range g.workers {
@@ -301,12 +302,14 @@ func (w *groupWorker) consume(s *blockSel) error {
 	return nil
 }
 
-// selected lists the selected rows of s, read-only: every unfiltered
-// span within DefaultBlockRows rows shares ascendingRows.
+// selected lists the selected rows of s within its span, read-only:
+// every unfiltered span within DefaultBlockRows rows shares ascendingRows.
 func (b *groupBuffers) selected(s *blockSel) []int32 {
 	if s.bits != nil {
 		b.rows = selectedRows(s.bits, s.rows, b.rows)
-		return b.rows
+		lo, _ := slices.BinarySearch(b.rows, int32(s.from))
+		hi, _ := slices.BinarySearch(b.rows, int32(s.to))
+		return b.rows[lo:hi]
 	}
 	all := ascendingRows()
 	if s.to > len(all) {
