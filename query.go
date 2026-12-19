@@ -19,12 +19,16 @@ type Query struct {
 }
 
 // Order sorts by one column, of the table or of an aggregate's output.
+// Nulls come after every value, in either direction, unless NullsFirst;
+// NaN, which only arithmetic produces, is above every other number. This
+// is DuckDB's order.
 type Order struct {
-	Column string
-	IsDesc bool
+	Column     string
+	IsDesc     bool
+	NullsFirst bool
 }
 
-// Asc orders by column, smallest first, nulls first.
+// Asc orders by column, smallest first, nulls last.
 func Asc(column string) Order { return Order{Column: column} }
 
 // Desc orders by column, largest first, nulls last.
@@ -89,7 +93,7 @@ func (q *Query) clone() *Query {
 //	SELECT * | expr [AS name], ...
 //	FROM anything
 //	[WHERE filter] [GROUP BY expr, ...] [HAVING condition]
-//	[ORDER BY expr [ASC|DESC], ...] [LIMIT n] [OFFSET m]
+//	[ORDER BY expr [ASC|DESC] [NULLS FIRST|LAST], ...] [LIMIT n] [OFFSET m]
 //
 // Filters support =, !=, <>, <, <=, >, >=, [NOT] BETWEEN, [NOT] IN,
 // IS [NOT] NULL, [NOT] LIKE with a pattern of the form 'abc', 'abc%' or

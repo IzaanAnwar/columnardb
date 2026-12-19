@@ -35,8 +35,7 @@ func TestLock_ReleasedWhenTheHolderDies(t *testing.T) {
 		}
 		os.Exit(0)
 	}
-	// Not parallel: between fork and exec the child shares every open lock,
-	// which would make another test's Unlock look ineffective.
+	t.Parallel()
 	path := filepath.Join(t.TempDir(), "LOCK")
 	cmd := exec.Command(os.Args[0], "-test.run=^TestLock_ReleasedWhenTheHolderDies$")
 	cmd.Env = append(os.Environ(), "FSUTIL_HOLD_LOCK="+path)

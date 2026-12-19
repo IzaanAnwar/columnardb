@@ -3,7 +3,7 @@ package plan
 import "errors"
 
 // ErrUnknownColumn means a name matches no column of the schema.
-var ErrUnknownColumn = errors.New("columnardb: unknown column")
+var ErrUnknownColumn = errors.New("unknown column")
 
 // Query describes a read: filter, then either project rows or aggregate
 // them, then order and limit.
@@ -37,9 +37,11 @@ type Projection struct {
 }
 
 // Order sorts by one column, of the table or of an aggregate's output.
+// Nulls come after every value, in either direction, unless NullsFirst.
 type Order struct {
-	Column string
-	IsDesc bool
+	Column     string
+	IsDesc     bool
+	NullsFirst bool
 }
 
 func (q *Query) IsAggregate() bool {

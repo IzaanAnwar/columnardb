@@ -113,18 +113,11 @@ type sortKey struct {
 	s      string
 }
 
-func compareKeys(t schema.ColumnType, a, b sortKey) int {
-	switch {
-	case a.isNull && b.isNull:
-		return 0
-	case a.isNull:
-		return -1
-	case b.isNull:
-		return 1
-	}
+// compareKeys orders two values that are not null ascending.
+func compareKeys(t schema.ColumnType, a, b *sortKey) int {
 	switch t {
 	case schema.TypeFloat64:
-		return cmp.Compare(a.f, b.f)
+		return compareFloats(a.f, b.f)
 	case schema.TypeString:
 		return cmp.Compare(a.s, b.s)
 	}

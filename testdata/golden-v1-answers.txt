@@ -11,22 +11,22 @@ SELECT SUM(price), MIN(price), MAX(price), COUNT(price), MIN(ratio), MAX(ratio) 
 24702.99 1 10.99 4282 0 68.25686778632608
 
 SELECT city, COUNT(*), SUM(small), MAX(price) FROM t GROUP BY city ORDER BY city
-<nil> 274 748 10.95
 baku 873 2384 10.99
 kyiv 873 2384 10.97
 lima 873 2382 10.95
 oslo 874 2377 10.96
 rome 873 2381 10.98
+<nil> 274 748 10.95
 
 SELECT flag, always, COUNT(*) FROM t GROUP BY flag, always ORDER BY flag, always
 false true 3093
 true true 1547
 
 SELECT note, COUNT(*) FROM t GROUP BY note ORDER BY note
-<nil> 4440
 n0 67
 n1 66
 n2 67
+<nil> 4440
 
 SELECT COUNT(*) FROM t WHERE small IS NULL OR price IS NULL OR city IS NULL
 976

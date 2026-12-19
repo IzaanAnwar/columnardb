@@ -359,36 +359,11 @@ func (q *exprQuery) expect(o *oracle) ([][]any, error) {
 func (q *exprQuery) compareRows(a, b []any) int {
 	for _, o := range q.order {
 		i := max(o, -o) - 1
-		c := compareNullsFirst(a[i], b[i])
-		if o < 0 {
-			c = -c
-		}
-		if c != 0 {
+		if c := orderValuesBy(a[i], b[i], o < 0, false); c != 0 {
 			return c
 		}
 	}
 	return 0
-}
-
-func compareNullsFirst(a, b any) int {
-	switch {
-	case a == nil && b == nil:
-		return 0
-	case a == nil:
-		return -1
-	case b == nil:
-		return 1
-	}
-	if x, ok := a.(float64); ok && math.IsNaN(x) {
-		if y, ok := b.(float64); ok && math.IsNaN(y) {
-			return 0
-		}
-		return -1
-	}
-	if y, ok := b.(float64); ok && math.IsNaN(y) {
-		return 1
-	}
-	return cmpAny(a, b)
 }
 
 func sameValue(a, b any) bool {

@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"math"
 	"math/rand/v2"
 	"testing"
 
@@ -35,6 +36,8 @@ func TestArithSpan(t *testing.T) {
 		{"%", span{-30, 50}, span{7, 7}, span{-6, 6}, true},
 		{"%", span{0, 3}, span{-7, 7}, span{0, 3}, true},
 		{"%", span{-2, 0}, span{100, 200}, span{-2, 0}, true},
+		{"%", span{math.MaxInt64, math.MaxInt64}, span{math.MinInt64, math.MinInt64}, span{0, math.MaxInt64}, true},
+		{"%", span{math.MinInt64, 0}, span{math.MinInt64, -1}, span{-math.MaxInt64, 0}, true},
 		{"+", span{0, 1 << 62}, span{0, 1 << 62}, span{}, false},
 		{"*", span{-1 << 62, 1}, span{-4, 1}, span{}, false},
 		{"/", span{1, 2}, span{1, 2}, span{}, false},
