@@ -125,3 +125,18 @@ func runDateQueries(t *testing.T, db *DB, tests []struct{ query, want, wantErr s
 		}
 	}
 }
+
+// An INTERVAL whose amount or result date is out of range is an error, as
+// in DuckDB, not a date wrapped around.
+func TestSQL_IntervalOutOfRange(t *testing.T) {
+	t.Parallel()
+	db := newDateStore(t)
+	runDateQueries(t, db, []struct{ query, want, wantErr string }{
+		{query: "SELECT count(*) FROM t WHERE ts > DATE '2020-01-01' + INTERVAL '9223372036854775807' DAY", wantErr: "out of range"},
+		{query: "SELECT count(*) FROM t WHERE ts > DATE '2020-01-01' + INTERVAL '99999999999' YEAR", wantErr: "out of range"},
+		{query: "SELECT count(*) FROM t WHERE ts > DATE '2020-01-01' - INTERVAL '2020' YEAR", wantErr: "out of range"},
+		{query: "SELECT count(*) FROM t WHERE ts > DATE '9999-12-31' + INTERVAL '1' DAY", wantErr: "out of range"},
+		{query: "SELECT count(*) FROM t WHERE ts > DATE '2020-01-01' - INTERVAL '2019' YEAR", want: "[[5]]"},
+		{query: "SELECT count(*) FROM t WHERE ts < DATE '2020-01-01' + INTERVAL '7979' YEAR", want: "[[5]]"},
+	})
+}

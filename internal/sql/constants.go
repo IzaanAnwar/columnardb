@@ -1,6 +1,7 @@
 package sql
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"math/big"
@@ -87,6 +88,11 @@ var intervalUnits = map[string]interval{
 	"month": {months: 1}, "months": {months: 1}, "year": {months: 12}, "years": {months: 12},
 }
 
+// maxIntervalAmount bounds an INTERVAL's amount: more days than that
+// leave the years 1 to 9999 from any date in them, and a bound this far
+// below the int range keeps the amount times its unit exact.
+const maxIntervalAmount = 10_000 * 366
+
 // intervalLit parses the rest of INTERVAL 'n' unit [(precision)] or
 // INTERVAL 'n unit'.
 func (p *sqlParser) intervalLit() (interval, error) {
@@ -109,8 +115,11 @@ func (p *sqlParser) intervalLit() (interval, error) {
 		}
 	}
 	n, err := strconv.Atoi(amount)
-	if err != nil {
+	if err != nil && !errors.Is(err, strconv.ErrRange) {
 		return interval{}, fmt.Errorf("sql: bad INTERVAL %q", t.text)
+	}
+	if err != nil || n > maxIntervalAmount || n < -maxIntervalAmount {
+		return interval{}, fmt.Errorf("sql: INTERVAL %q is out of range", t.text)
 	}
 	u, ok := intervalUnits[strings.ToLower(strings.TrimSpace(unit))]
 	if !ok {
@@ -136,7 +145,11 @@ func foldInterval(op plan.ArithOp, l, r any) (any, error) {
 	if op == plan.ArithSub {
 		iv = interval{months: -iv.months, days: -iv.days}
 	}
-	return plan.Const{Value: addInterval(date, iv)}, nil
+	t := addInterval(date, iv)
+	if y := t.Year(); y < 1 || y > 9999 {
+		return nil, fmt.Errorf("sql: date %s with INTERVAL is out of range: years run from 1 to 9999", date.Format(time.DateOnly))
+	}
+	return plan.Const{Value: t}, nil
 }
 
 func timeConst(v any) (time.Time, bool) {
