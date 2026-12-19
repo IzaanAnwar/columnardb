@@ -28,7 +28,7 @@ func (db *DB) SQL(ctx context.Context, query string) (*Result, error) {
 	if err != nil {
 		return nil, err
 	}
-	return proj.apply(res)
+	return proj.apply(res), nil
 }
 
 // ParseFilter parses a WHERE clause on its own, such as "age > 30 AND

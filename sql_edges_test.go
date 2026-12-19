@@ -2,6 +2,8 @@ package columnardb
 
 import (
 	"context"
+	"fmt"
+	"strings"
 	"testing"
 )
 
@@ -30,11 +32,64 @@ func TestSQL_TruncatedStatementsError(t *testing.T) {
 	}
 }
 
-func TestSQL_DuplicateOutputNamesAreRejected(t *testing.T) {
+// TestSQL_DuplicateOutputNames checks that outputs sharing a name each keep
+// their own value, and that only a reference to such a name that could
+// mean different values is an error.
+func TestSQL_DuplicateOutputNames(t *testing.T) {
 	t.Parallel()
-	db := edgeDB(t, []any{1.0, int64(7)})
-	_, err := db.SQL(context.Background(), "SELECT sum(i) AS n, count(*) AS n FROM t")
-	if err == nil {
-		t.Fatal("two outputs named n accepted")
+	db := edgeDB(t, []any{1.0, int64(7)}, []any{2.0, int64(5)}, []any{2.0, int64(1)})
+	tests := []struct {
+		query   string
+		want    string
+		wantErr string
+	}{
+		{query: "SELECT COUNT(*), COUNT(*) FROM t", want: "[[3 3]]"},
+		{query: "SELECT SUM(i) AS x, COUNT(*) AS x FROM t", want: "[[13 3]]"},
+		{query: "SELECT COUNT(*) AS x, SUM(i) AS x FROM t", want: "[[3 13]]"},
+		{query: "SELECT f, SUM(i) AS f FROM t GROUP BY f", want: "[[1 7] [2 6]]"},
+		{query: "SELECT COUNT(*) AS f, f FROM t GROUP BY f", want: "[[1 1] [2 2]]"},
+		{query: "SELECT f, COUNT(*), COUNT(*) FROM t GROUP BY f ORDER BY count(*) DESC", want: "[[2 2 2] [1 1 1]]"},
+		{query: "SELECT SUM(i) AS x, COUNT(*) AS x FROM t ORDER BY x", wantErr: `order by "x" is ambiguous`},
+		{query: "SELECT f, SUM(i) AS f FROM t GROUP BY f ORDER BY f", wantErr: `order by "f" is ambiguous`},
+	}
+	for _, tt := range tests {
+		t.Run(tt.query, func(t *testing.T) {
+			t.Parallel()
+			res, err := db.SQL(context.Background(), tt.query)
+			if tt.wantErr != "" {
+				if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+					t.Fatalf("err = %v, want %q", err, tt.wantErr)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := fmt.Sprint(resultRows(res)); got != tt.want {
+				t.Fatalf("rows = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestQuery_DuplicateOutputNames(t *testing.T) {
+	t.Parallel()
+	db := edgeDB(t, []any{1.0, int64(7)}, []any{2.0, int64(5)}, []any{2.0, int64(1)})
+	res, err := db.Query().GroupBy("f").Aggregate(Sum("i").As("f"), CountAll().As("f")).Run(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(resultRows(res)); got != "[[1 7 1] [2 6 2]]" {
+		t.Fatalf("rows = %s", got)
+	}
+	if i := res.ColumnIndex("f"); i != 0 {
+		t.Fatalf("ColumnIndex = %d, want the first match, 0", i)
+	}
+	if m := res.Map(1); m["f"] != 2.0 {
+		t.Fatalf("Map = %v, want f from the first match, 2", m)
+	}
+	_, err = db.Query().GroupBy("f").Aggregate(Sum("i").As("f")).OrderBy(Desc("f")).Run(context.Background())
+	if err == nil || !strings.Contains(err.Error(), `order by "f" is ambiguous`) {
+		t.Fatalf("err = %v, want ambiguous", err)
 	}
 }

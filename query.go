@@ -108,9 +108,6 @@ func (q *Query) Run(ctx context.Context) (*Result, error) {
 	if q.limit < -1 || q.offset < 0 {
 		return nil, fmt.Errorf("columnardb: limit and offset cannot be negative")
 	}
-	if err := q.checkOutputNames(); err != nil {
-		return nil, err
-	}
 	snap, err := q.db.snapshot()
 	if err != nil {
 		return nil, err
@@ -134,26 +131,6 @@ func (q *Query) Run(ctx context.Context) (*Result, error) {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
 	return res, nil
-}
-
-// checkOutputNames rejects two aggregate outputs with one name: results
-// and ORDER BY address columns by name, so one would silently shadow the
-// other.
-func (q *Query) checkOutputNames() error {
-	if !q.isAggregate() {
-		return nil
-	}
-	seen := make(map[string]bool, len(q.groupBy)+len(q.aggs))
-	for _, name := range q.groupBy {
-		seen[name] = true
-	}
-	for _, a := range q.aggs {
-		if seen[a.Name()] {
-			return fmt.Errorf("columnardb: two outputs are named %q; give one an alias with As", a.Name())
-		}
-		seen[a.Name()] = true
-	}
-	return nil
 }
 
 // Count returns the number of rows the filter selects. Without a filter

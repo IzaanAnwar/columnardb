@@ -89,20 +89,15 @@ func aggResult(keys []schema.Column, aggs []boundAgg) *Result {
 // orderResult sorts and limits an aggregate result by its output columns.
 // Without OrderBy, groups come out ordered by their keys.
 func (q *Query) orderResult(res *Result) (*Result, error) {
-	order := q.order
-	if len(order) == 0 {
-		for _, g := range q.groupBy {
-			order = append(order, Asc(g))
-		}
-	}
-	idx := make([]int, len(order))
-	for i, o := range order {
-		if idx[i] = res.ColumnIndex(o.Column); idx[i] < 0 {
-			return nil, fmt.Errorf("%w: order by %q is not a group column or aggregate", ErrUnknownColumn, o.Column)
+	idx := make([]int, len(q.order))
+	for i, o := range q.order {
+		var err error
+		if idx[i], err = q.outputColumn(res, o.Column); err != nil {
+			return nil, err
 		}
 	}
 	compare := func(a, b int) int {
-		for i, o := range order {
+		for i, o := range q.order {
 			c := compareValues(res.vecs[idx[i]], a, b)
 			if o.IsDesc {
 				c = -c
@@ -131,4 +126,34 @@ func (q *Query) orderResult(res *Result) (*Result, error) {
 		out.vecs[i] = v.Permute(perm)
 	}
 	return out, nil
+}
+
+// outputColumn finds the output column an ORDER BY name refers to. Outputs
+// may share a name; referring to it is an error only when they differ.
+func (q *Query) outputColumn(res *Result, name string) (int, error) {
+	found := -1
+	for i, c := range res.Columns {
+		switch {
+		case c.Name != name:
+		case found < 0:
+			found = i
+		case q.outputSource(i) != q.outputSource(found):
+			return -1, fmt.Errorf("order by %q is ambiguous: more than one output column has that name", name)
+		}
+	}
+	if found < 0 {
+		return -1, fmt.Errorf("%w: order by %q is not a group column or aggregate", ErrUnknownColumn, name)
+	}
+	return found, nil
+}
+
+// outputSource identifies what output column i computes: the group
+// columns come first, then the aggregates, whose aliases do not matter.
+func (q *Query) outputSource(i int) any {
+	if i < len(q.groupBy) {
+		return q.groupBy[i]
+	}
+	a := q.aggs[i-len(q.groupBy)]
+	a.alias = ""
+	return a
 }

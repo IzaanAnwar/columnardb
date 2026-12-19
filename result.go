@@ -28,7 +28,9 @@ func (r *Result) Len() int {
 	return r.vecs[0].N
 }
 
-// ColumnIndex returns the position of the named column, or -1.
+// ColumnIndex returns the position of the first column with the given
+// name, or -1. Columns may share a name, as two aggregates given one alias
+// do; address those by position.
 func (r *Result) ColumnIndex(name string) int {
 	for i, c := range r.Columns {
 		if c.Name == name {
@@ -110,11 +112,14 @@ func (r *Result) Rows() iter.Seq2[int, []any] {
 	}
 }
 
-// Map returns row i as a map from column name to value.
+// Map returns row i as a map from column name to value. A name that
+// several columns share maps to the first one's value, as in ColumnIndex.
 func (r *Result) Map(i int) map[string]any {
 	out := make(map[string]any, len(r.vecs))
 	for c, col := range r.Columns {
-		out[col.Name] = r.vecs[c].Value(i)
+		if _, ok := out[col.Name]; !ok {
+			out[col.Name] = r.vecs[c].Value(i)
+		}
 	}
 	return out
 }

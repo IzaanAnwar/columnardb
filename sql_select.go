@@ -2,29 +2,34 @@ package columnardb
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 )
 
 // sqlProjection reorders an aggregate result to the SELECT list's order:
-// the engine returns group columns first, then aggregates.
+// the engine returns group columns first, then aggregates. It works by
+// position, since outputs may share a name.
 type sqlProjection struct {
-	names []string
+	cols []int
 }
 
-func (pr sqlProjection) apply(res *Result) (*Result, error) {
-	if pr.names == nil {
-		return res, nil
+func (pr sqlProjection) apply(res *Result) *Result {
+	if pr.cols == nil {
+		return res
 	}
 	out := &Result{}
-	for _, n := range pr.names {
-		i := res.ColumnIndex(n)
-		if i < 0 {
-			return nil, fmt.Errorf("columnardb: sql: %q is neither grouped nor aggregated", n)
-		}
+	for _, i := range pr.cols {
 		out.Columns = append(out.Columns, res.Columns[i])
 		out.vecs = append(out.vecs, res.vecs[i])
 	}
-	return out, nil
+	return out
+}
+
+// selectItem is one entry of a SELECT list: a column, or with agg >= 0
+// the aggregate of that index.
+type selectItem struct {
+	col string
+	agg int
 }
 
 var sqlAggs = map[string]func(string) Agg{"SUM": Sum, "AVG": Avg, "MIN": Min, "MAX": Max, "COUNT": Count}
@@ -47,7 +52,7 @@ func (p *sqlParser) selectStatement(q *Query) (*Query, sqlProjection, error) {
 	if err := p.expectKeyword("SELECT"); err != nil {
 		return nil, proj, err
 	}
-	cols, aggs, names, err := p.selectList()
+	cols, aggs, items, err := p.selectList()
 	if err != nil {
 		return nil, proj, err
 	}
@@ -72,7 +77,15 @@ func (p *sqlParser) selectStatement(q *Query) (*Query, sqlProjection, error) {
 	}
 	if len(aggs) > 0 || len(groupBy) > 0 {
 		q = q.GroupBy(groupBy...).Aggregate(aggs...)
-		proj.names = names
+		for _, it := range items {
+			i := len(groupBy) + it.agg
+			if it.agg < 0 {
+				if i = slices.Index(groupBy, it.col); i < 0 {
+					return nil, proj, fmt.Errorf("sql: %q is neither grouped nor aggregated", it.col)
+				}
+			}
+			proj.cols = append(proj.cols, i)
+		}
 	} else if cols != nil {
 		q = q.Select(cols...)
 	}
@@ -86,7 +99,7 @@ func (p *sqlParser) selectStatement(q *Query) (*Query, sqlProjection, error) {
 	return q, proj, nil
 }
 
-func (p *sqlParser) selectList() (cols []string, aggs []Agg, names []string, err error) {
+func (p *sqlParser) selectList() (cols []string, aggs []Agg, items []selectItem, err error) {
 	if p.acceptSymbol("*") {
 		return nil, nil, nil, nil
 	}
@@ -96,18 +109,18 @@ func (p *sqlParser) selectList() (cols []string, aggs []Agg, names []string, err
 			if err != nil {
 				return nil, nil, nil, err
 			}
+			items = append(items, selectItem{agg: len(aggs)})
 			aggs = append(aggs, a)
-			names = append(names, a.Name())
 		} else {
 			c, err := p.ident()
 			if err != nil {
 				return nil, nil, nil, err
 			}
 			cols = append(cols, c)
-			names = append(names, c)
+			items = append(items, selectItem{col: c, agg: -1})
 		}
 		if !p.acceptSymbol(",") {
-			return cols, aggs, names, nil
+			return cols, aggs, items, nil
 		}
 	}
 }
