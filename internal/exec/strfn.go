@@ -245,13 +245,13 @@ func (r runeCounts) count(t *codeTable, code int64) int64 {
 }
 
 // evalStringCall applies a string function to the strings of v, after
-// aggregation.
-func evalStringCall(c plan.Call, v *vector.Vector) (*vector.Vector, error) {
+// aggregation; argIsNull says that v is null whatever the data.
+func evalStringCall(c plan.Call, v *vector.Vector, argIsNull bool) (*vector.Vector, error) {
 	sc, err := bindStringCall(c)
 	if err != nil {
 		return nil, err
 	}
-	isNull := sc.isNull || v.Valid != nil && v.Valid.Count() == 0
+	isNull := sc.isNull || argIsNull
 	if v.Type != schema.TypeString && !isNull {
 		return nil, fmt.Errorf("%s: %s needs a string, not a %s value", plan.Name(c, nil), c.Fn, v.Type)
 	}

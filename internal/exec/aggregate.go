@@ -25,7 +25,7 @@ func runAggregate(ctx context.Context, sc *scan, q *plan.Query) (*Table, error) 
 	if err != nil {
 		return nil, err
 	}
-	if err := checkPostCalls(q); err != nil {
+	if err := checkPost(q, ap, keys, isHashed); err != nil {
 		return nil, err
 	}
 	// With nothing to hash, every row falls in one group, and no row in
@@ -198,6 +198,41 @@ func bindGroupKeys(s *schema.Schema, groupBy []plan.Scalar) ([]groupKey, []bool,
 		isHashed[i] = true
 	}
 	return keys, isHashed, nil
+}
+
+// checkPost runs what follows aggregation over no groups, so that an
+// expression of the wrong types, or a bad call, fails before the scan and
+// whatever the data, as the scan's own expressions do.
+func checkPost(q *plan.Query, ap aggPlan, keys []groupKey, isHashed []bool) error {
+	if q.Post == nil && q.Having == nil && len(keys) == len(q.GroupBy) {
+		return nil
+	}
+	res := &Table{}
+	add := func(c schema.Column) {
+		res.Columns = append(res.Columns, c)
+		res.Vecs = append(res.Vecs, vector.New(c.Type, 0))
+	}
+	for _, k := range keys {
+		add(k.Column)
+	}
+	for _, a := range ap.run {
+		add(schema.Column{Name: a.Name(), Type: a.out})
+	}
+	var err error
+	if ap.derive != nil {
+		if res, err = ap.assemble(res, len(keys)); err != nil {
+			return err
+		}
+	}
+	if len(keys) < len(q.GroupBy) {
+		if res, err = computeKeys(q, isHashed, res); err != nil {
+			return err
+		}
+	}
+	if q.Post != nil || q.Having != nil {
+		_, err = postAggregate(q, res)
+	}
+	return err
 }
 
 // dropEmptyGroup removes the hidden count, last of res's columns, and the

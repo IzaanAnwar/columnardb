@@ -430,8 +430,10 @@ func (p *sqlParser) primary() (any, error) {
 		p.i++
 		next := p.peek()
 		switch {
-		case strings.EqualFold(t.text, "case") && strings.EqualFold(next.text, "when"):
-			return nil, fmt.Errorf("sql: %s is not supported yet", strings.ToUpper(t.text))
+		case strings.EqualFold(t.text, "case") && p.isWord("when"):
+			return p.caseExpr()
+		case strings.EqualFold(t.text, "case") && next.kind != tokEOF && isWordToken(p.toks[p.i+1], "when"):
+			return nil, p.errorf("CASE x WHEN ... is not supported; write CASE WHEN x = ... THEN")
 		case strings.EqualFold(t.text, "extract") && p.acceptSymbol("("):
 			return p.extract()
 		case p.acceptSymbol("("):
@@ -440,6 +442,60 @@ func (p *sqlParser) primary() (any, error) {
 		return plan.ColRef{Name: t.text}, nil
 	}
 	return nil, p.errorf("expected a value")
+}
+
+// isWord reports whether the next token is word, which CASE reads in
+// context rather than reserving it: a column may be named end.
+func (p *sqlParser) isWord(word string) bool { return isWordToken(p.peek(), word) }
+
+func isWordToken(t token, word string) bool {
+	return (t.kind == tokIdent || t.kind == tokKeyword) && strings.EqualFold(t.text, word)
+}
+
+// acceptWord consumes the next token if it is word, in any case.
+func (p *sqlParser) acceptWord(word string) bool {
+	if p.isWord(word) {
+		p.i++
+		return true
+	}
+	return false
+}
+
+// caseExpr parses the rest of CASE WHEN c THEN x [WHEN ...] [ELSE y] END.
+// A condition that compares a column with constants is lowered to the
+// filter the scan evaluates a block at a time.
+func (p *sqlParser) caseExpr() (plan.Scalar, error) {
+	var c plan.Case
+	for p.acceptWord("WHEN") {
+		cond, err := p.condition()
+		if err != nil {
+			return nil, err
+		}
+		if lowered, err := lowerFilter(cond); err == nil {
+			cond = lowered
+		}
+		if !p.acceptWord("THEN") {
+			return nil, p.errorf("expected THEN")
+		}
+		v, err := p.value()
+		if err != nil {
+			return nil, err
+		}
+		c.Whens = append(c.Whens, plan.When{Cond: cond, Then: v})
+	}
+	if p.acceptWord("ELSE") {
+		v, err := p.value()
+		if err != nil {
+			return nil, err
+		}
+		if k, ok := v.(plan.Const); !ok || k.Value != nil {
+			c.Else = v
+		}
+	}
+	if !p.acceptWord("END") {
+		return nil, p.errorf("expected WHEN, ELSE or END")
+	}
+	return c, nil
 }
 
 func (p *sqlParser) call(name string) (plan.Scalar, error) {
@@ -553,6 +609,13 @@ func hasAggregate(s plan.Scalar) bool {
 		return hasAggregate(x.X)
 	case plan.Call:
 		return slices.ContainsFunc(x.Args, hasAggregate)
+	case plan.Case:
+		for _, w := range x.Whens {
+			if exprHasAggregate(w.Cond) || hasAggregate(w.Then) {
+				return true
+			}
+		}
+		return x.Else != nil && hasAggregate(x.Else)
 	}
 	return false
 }

@@ -115,6 +115,11 @@ func TestSQL_AggregatesOfExpressionsMatchRowByRow(t *testing.T) {
 		"v + 0.5", "v - 2.0", "2.0 - v", "v + 9007199254740993",
 		"f + 1", "f - 3", "10 - f", "f + 0.5", "f + -0.0", "-0.0 - f", "f + 4503599627370496", "f + 9007199254740993",
 		"v * 3", "v * 9223372036854775807", "-v", "v % 7", "v % 0", "v / 0", "f / 2", "(v + 1) + 2", "v + NULL", "v * v",
+		"f + g", "g * v", "v - id",
+		"CASE WHEN g = 1 THEN v ELSE f END", "CASE WHEN v > 0 THEN v END", "CASE WHEN v IS NULL THEN 0 ELSE v END",
+		"CASE WHEN f > 0 THEN v % 0 ELSE 1 END", "CASE WHEN g = 0 THEN v * 9223372036854775807 ELSE 0 END",
+		"CASE WHEN id >= 2000 AND id < 2256 THEN 1 ELSE v * 9223372036854775807 END", "CASE WHEN g = 3 THEN NULL WHEN g < 3 THEN g ELSE id END",
+		"CASE WHEN g = 2 THEN CASE WHEN v < 0 THEN -v ELSE v END END + 1",
 	}
 	filters := []string{"", "WHERE id < 1000", "WHERE id >= 1000 AND id < 2000", "WHERE id >= 2000", "WHERE id >= 2000 AND id < 2256", "WHERE id >= 2256", "WHERE id >= 2256 AND id < 2512", "WHERE id >= 3300", "WHERE id < 768", "WHERE g = 2", "WHERE id < 0"}
 	for _, parallelism := range []int{1, 2, 8} {
@@ -340,6 +345,23 @@ func bruteEval(s plan.Scalar, row map[string]any) (any, error) {
 			return nil, err
 		}
 		return bruteArith(x.Op, l, r)
+	case plan.Case:
+		branch := x.Else
+		o := &oracle{}
+		for _, w := range x.Whens {
+			if ok, known := o.matches(w.Cond, row); ok && known {
+				branch = w.Then
+				break
+			}
+		}
+		if branch == nil {
+			return nil, nil
+		}
+		v, err := bruteEval(branch, row)
+		if n, ok := v.(int64); ok && bruteIsFloat(x) {
+			return float64(n), err
+		}
+		return v, err
 	case plan.Call:
 		if x.Fn == "strlen" || x.Fn == "length" || x.Fn == "regexp_replace" {
 			v, err := bruteEval(x.Args[0], row)
@@ -359,6 +381,32 @@ func bruteEval(s plan.Scalar, row map[string]any) (any, error) {
 		return bruteTimeCall(x, v.(int64)), nil
 	}
 	return nil, fmt.Errorf("cannot evaluate %T", s)
+}
+
+// bruteIsFloat reports whether s gives floats, in the tests' schemas,
+// where f is the one float column.
+func bruteIsFloat(s plan.Scalar) bool {
+	switch x := s.(type) {
+	case plan.ColRef:
+		return x.Name == "f"
+	case plan.Const:
+		_, ok := x.Value.(float64)
+		return ok
+	case plan.Neg:
+		return bruteIsFloat(x.X)
+	case plan.Arith:
+		return x.Op == plan.ArithDiv || bruteIsFloat(x.L) || bruteIsFloat(x.R)
+	case plan.Case:
+		if x.Else != nil && bruteIsFloat(x.Else) {
+			return true
+		}
+		for _, w := range x.Whens {
+			if bruteIsFloat(w.Then) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func bruteArith(op plan.ArithOp, l, r any) (any, error) {
@@ -410,7 +458,6 @@ func TestSQL_AggregatesOfExpressionsNotSupported(t *testing.T) {
 	tests := []struct{ query, wantErr string }{
 		{"SELECT AVG(length(f)) FROM t", "length(f): length needs a string, not a float64 value"},
 		{"SELECT AVG(lower(f)) FROM t", "function lower is not supported yet"},
-		{"SELECT SUM(v + f) FROM t", "sum((v + f)) is not supported yet"},
 		{"SELECT SUM(1) FROM t", "sum(1) is not supported yet"},
 		{"SELECT SUM(v + 'a') FROM t", "cannot apply + to a string value"},
 		{"SELECT MIN(nope + 1) FROM t", "unknown column"},

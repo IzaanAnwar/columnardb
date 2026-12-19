@@ -55,3 +55,36 @@ func TestName(t *testing.T) {
 		t.Errorf("name = %s", got)
 	}
 }
+
+func TestKey_Case(t *testing.T) {
+	t.Parallel()
+	when := func(cond Expr, then Scalar) When { return When{Cond: cond, Then: then} }
+	cond := And(Eq("a", int64(0)), Not(CompareScalar{Op: OpGt, Args: []Scalar{ColRef{"b"}, ColRef{"c"}}}))
+	c := Case{Whens: []When{when(cond, ColRef{"r"})}, Else: Const{""}}
+	if got := Name(c, nil); got != "CASE WHEN ((a = 0) AND (NOT (b > c))) THEN r ELSE '' END" {
+		t.Errorf("name = %s", got)
+	}
+	lowered := Case{Whens: []When{when(CompareScalar{Op: OpEq, Args: []Scalar{ColRef{"a"}, Const{int64(0)}}}, ColRef{"r"})}}
+	if Key(lowered) != Key(Case{Whens: []When{when(Eq("a", int64(0)), ColRef{"r"})}}) {
+		t.Error("a column compared with a constant has two forms but one key")
+	}
+	cases := []Scalar{
+		c, Case{Whens: c.Whens}, Case{Whens: []When{when(cond, ColRef{"r"})}, Else: Const{nil}},
+		Case{Whens: []When{when(Eq("a", int64(1)), ColRef{"r"})}},
+		Case{Whens: []When{when(Between("a", int64(1), int64(2)), ColRef{"r"})}},
+		Case{Whens: []When{when(In("a", int64(1), int64(2)), ColRef{"r"})}},
+		Case{Whens: []When{when(HasPrefix("s", "x"), ColRef{"r"})}},
+		Case{Whens: []When{when(Contains("s", "x"), ColRef{"r"})}},
+		Case{Whens: []When{when(IsNull("s"), ColRef{"r"})}},
+		Case{Whens: []When{when(Or(Eq("a", int64(0)), Eq("b", int64(0))), ColRef{"r"})}},
+		Case{Whens: []When{when(Eq("a", int64(0)), ColRef{"r"}), when(Eq("b", int64(0)), ColRef{"r"})}},
+	}
+	seen := map[string]int{}
+	for i, s := range cases {
+		k := Key(s)
+		if j, ok := seen[k]; ok {
+			t.Errorf("%#v and %#v share the key %s", cases[j], s, k)
+		}
+		seen[k] = i
+	}
+}
