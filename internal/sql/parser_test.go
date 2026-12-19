@@ -121,7 +121,13 @@ func TestParse_Errors(t *testing.T) {
 		{"SELECT EXTRACT(minute FROM x) FROM t", "expressions in a SELECT without aggregates or GROUP BY are not supported yet"},
 		{"SELECT EXTRACT(minute x) FROM t GROUP BY x", "expected FROM"},
 		{"SELECT EXTRACT(1 FROM x) FROM t GROUP BY x", "EXTRACT needs a field such as minute"},
-		{"SELECT CASE WHEN a = 1 THEN b END FROM t", "CASE is not supported yet"},
+		{"SELECT CASE WHEN a = 1 THEN b END FROM t", "expressions in a SELECT without aggregates or GROUP BY are not supported yet"},
+		{"SELECT CASE WHEN a = 1 b END AS k FROM t GROUP BY k", "expected THEN"},
+		{"SELECT CASE WHEN a = 1 THEN b AS k FROM t GROUP BY k", "expected WHEN, ELSE or END"},
+		{"SELECT CASE WHEN a THEN b END AS k FROM t GROUP BY k", `expected a comparison after "a"`},
+		{"SELECT CASE a WHEN 1 THEN b END AS k FROM t GROUP BY k", "CASE x WHEN ... is not supported"},
+		{"SELECT CASE WHEN a = 1 THEN b END AS k, COUNT(*) FROM t GROUP BY a", `"b" is neither grouped nor aggregated`},
+		{"SELECT CASE WHEN c = 1 THEN a END AS k, COUNT(*) FROM t GROUP BY a", `"c" is neither grouped nor aggregated`},
 		{"SELECT a FROM t WHERE x > -(-9223372036854775808)", "overflows int64"},
 	}
 	for _, tt := range tests {
@@ -268,5 +274,30 @@ func TestParse_StringFunctions(t *testing.T) {
 	}
 	if q.Aggs[0].Name() != "avg(strlen(URL))" {
 		t.Errorf("aggregate name %s", q.Aggs[0].Name())
+	}
+}
+
+func TestParse_Case(t *testing.T) {
+	t.Parallel()
+	q := parse(t, "SELECT a, CASE WHEN (b = 0 AND c = 0) THEN URL ELSE '' END AS Src, case when b > c then 1 when NULL IS NULL then 2 else null end, COUNT(*) FROM t GROUP BY a, Src, 3 ORDER BY Src")
+	want := plan.Case{
+		Whens: []plan.When{{Cond: plan.And(plan.Eq("b", int64(0)), plan.Eq("c", int64(0))), Then: plan.ColRef{Name: "URL"}}},
+		Else:  plan.Const{Value: ""},
+	}
+	if len(q.GroupBy) != 3 || !reflect.DeepEqual(q.GroupBy[1], want) {
+		t.Fatalf("group by %#v, want %#v second", q.GroupBy, want)
+	}
+	third, ok := q.GroupBy[2].(plan.Case)
+	if !ok || third.Else != nil || len(third.Whens) != 2 {
+		t.Fatalf("third key %#v: want two WHENs and no ELSE", q.GroupBy[2])
+	}
+	if _, lowered := third.Whens[0].Cond.(plan.CompareScalar); !lowered {
+		t.Errorf("b > c is no column-constant filter, so it stays a comparison of scalars: %#v", third.Whens[0].Cond)
+	}
+	if !reflect.DeepEqual(q.OrderAt, []int{5}) {
+		t.Errorf("order at %v, want the SELECT item Src", q.OrderAt)
+	}
+	if q.Post[1].Name != "Src" || q.Post[2].Name != "CASE WHEN (b > c) THEN 1 WHEN (NULL IS NULL) THEN 2 END" {
+		t.Errorf("names %q, %q", q.Post[1].Name, q.Post[2].Name)
 	}
 }

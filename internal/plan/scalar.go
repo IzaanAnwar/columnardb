@@ -55,12 +55,26 @@ type Call struct {
 // AggRef is the value of the aggregate Aggs[Index], after aggregation.
 type AggRef struct{ Index int }
 
+// Case is the Then of its first When whose Cond is true, else Else, which
+// is nil for NULL.
+type Case struct {
+	Whens []When
+	Else  Scalar
+}
+
+// When is one branch of a Case. A condition that is null is not true.
+type When struct {
+	Cond Expr
+	Then Scalar
+}
+
 func (ColRef) scalarNode() {}
 func (Const) scalarNode()  {}
 func (Arith) scalarNode()  {}
 func (Neg) scalarNode()    {}
 func (Call) scalarNode()   {}
 func (AggRef) scalarNode() {}
+func (Case) scalarNode()   {}
 
 // CompareScalar is a condition over scalars, for what CompareExpr, which
 // compares a column with constants, cannot express. Args holds the
@@ -133,6 +147,19 @@ func writeScalar(b *strings.Builder, s Scalar, aggs []Agg, quote bool) {
 			writeScalar(b, a, aggs, quote)
 		}
 		b.WriteByte(')')
+	case Case:
+		b.WriteString("CASE")
+		for _, w := range x.Whens {
+			b.WriteString(" WHEN ")
+			writeExpr(b, w.Cond, aggs, quote)
+			b.WriteString(" THEN ")
+			writeScalar(b, w.Then, aggs, quote)
+		}
+		if x.Else != nil {
+			b.WriteString(" ELSE ")
+			writeScalar(b, x.Else, aggs, quote)
+		}
+		b.WriteString(" END")
 	case AggRef:
 		if x.Index < len(aggs) {
 			b.WriteString(aggs[x.Index].Unaliased().Name())
@@ -142,6 +169,86 @@ func writeScalar(b *strings.Builder, s Scalar, aggs []Agg, quote bool) {
 	default:
 		b.WriteString("?")
 	}
+}
+
+var opSymbols = map[Op]string{OpEq: "=", OpNe: "<>", OpLt: "<", OpLe: "<=", OpGt: ">", OpGe: ">="}
+
+// writeExpr writes a condition: a column compared with constants and a
+// comparison of scalars that compute the same read alike.
+func writeExpr(b *strings.Builder, e Expr, aggs []Agg, quote bool) {
+	switch x := e.(type) {
+	case CompareExpr:
+		args := []Scalar{ColRef{x.Column}}
+		for _, v := range x.Values {
+			args = append(args, Const{v})
+		}
+		writeCompare(b, x.Op, args, aggs, quote)
+	case CompareScalar:
+		writeCompare(b, x.Op, x.Args, aggs, quote)
+	case AndExpr:
+		writeJunction(b, " AND ", x.Terms, aggs, quote)
+	case OrExpr:
+		writeJunction(b, " OR ", x.Terms, aggs, quote)
+	case NotExpr:
+		b.WriteString("(NOT ")
+		writeExpr(b, x.Term, aggs, quote)
+		b.WriteByte(')')
+	default:
+		b.WriteString("?")
+	}
+}
+
+func writeJunction(b *strings.Builder, word string, terms []Expr, aggs []Agg, quote bool) {
+	b.WriteByte('(')
+	for i, t := range terms {
+		if i > 0 {
+			b.WriteString(word)
+		}
+		writeExpr(b, t, aggs, quote)
+	}
+	b.WriteByte(')')
+}
+
+func writeCompare(b *strings.Builder, op Op, args []Scalar, aggs []Agg, quote bool) {
+	if len(args) == 0 {
+		b.WriteString("?")
+		return
+	}
+	b.WriteByte('(')
+	writeScalar(b, args[0], aggs, quote)
+	rest := args[1:]
+	switch {
+	case op == OpIsNull:
+		b.WriteString(" IS NULL")
+	case op == OpBetween && len(rest) == 2:
+		b.WriteString(" BETWEEN ")
+		writeScalar(b, rest[0], aggs, quote)
+		b.WriteString(" AND ")
+		writeScalar(b, rest[1], aggs, quote)
+	case op == OpIn:
+		b.WriteString(" IN (")
+		for i, a := range rest {
+			if i > 0 {
+				b.WriteString(", ")
+			}
+			writeScalar(b, a, aggs, quote)
+		}
+		b.WriteByte(')')
+	case (op == OpPrefix || op == OpContains) && len(rest) == 1:
+		b.WriteString(" LIKE ")
+		c, _ := rest[0].(Const)
+		s, _ := c.Value.(string)
+		if op == OpContains {
+			s = "%" + s
+		}
+		b.WriteString(constText(s + "%"))
+	case opSymbols[op] != "" && len(rest) == 1:
+		b.WriteString(" " + opSymbols[op] + " ")
+		writeScalar(b, rest[0], aggs, quote)
+	default:
+		b.WriteString(" ?")
+	}
+	b.WriteByte(')')
 }
 
 func constText(v any) string {

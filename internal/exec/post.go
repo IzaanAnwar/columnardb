@@ -71,8 +71,68 @@ func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 			return nil, err
 		}
 		return evalTimeCall(fn, unit, v, plan.Name(s, e.aggDefs))
+	case plan.Case:
+		return e.evalCase(x)
 	}
 	return nil, fmt.Errorf("unsupported expression %T", s)
+}
+
+// evalCase evaluates a CASE per group: every branch over every group, each
+// group then taking its chosen branch's value.
+func (e *groupEnv) evalCase(c plan.Case) (*vector.Vector, error) {
+	name := plan.Name(c, e.aggDefs)
+	left := bitset.Ones(e.n)
+	chosen := make([]int, e.n)
+	for i := range chosen {
+		chosen[i] = -1
+	}
+	var vals []*vector.Vector
+	branches := make([]plan.Scalar, 0, len(c.Whens)+1)
+	for _, w := range c.Whens {
+		t, err := e.cond(w.Cond)
+		if err != nil {
+			return nil, err
+		}
+		take := t.isTrue.Clone()
+		take.And(left)
+		left.AndNot(take)
+		take.ForEach(func(i int) { chosen[i] = len(branches) })
+		branches = append(branches, w.Then)
+	}
+	if c.Else != nil {
+		left.ForEach(func(i int) { chosen[i] = len(branches) })
+		branches = append(branches, c.Else)
+	}
+	for _, b := range branches {
+		v, err := e.eval(b)
+		if err != nil {
+			return nil, err
+		}
+		vals = append(vals, v)
+	}
+	typ, err := caseType(name, len(branches), func(i int) (schema.ColumnType, bool) {
+		k, isConst := branches[i].(plan.Const)
+		return vals[i].Type, isConst && k.Value == nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	if typ == "" {
+		return constVector(nil, e.n), nil
+	}
+	out := vector.New(typ, e.n)
+	for i, b := range chosen {
+		if b < 0 || vals[b].IsNull(i) {
+			out.AppendNull()
+			continue
+		}
+		if v := vals[b]; typ == schema.TypeFloat64 && v.Type != schema.TypeFloat64 {
+			out.AppendFloat(float64(v.Ints[i]))
+		} else {
+			out.AppendFrom(v, i)
+		}
+	}
+	return out, nil
 }
 
 // checkPostCalls binds the calls of the expressions computed after
@@ -131,6 +191,18 @@ func checkCalls(s plan.Scalar) error {
 			if err := checkCalls(a); err != nil {
 				return err
 			}
+		}
+	case plan.Case:
+		for _, w := range x.Whens {
+			if err := checkConditionCalls(w.Cond); err != nil {
+				return err
+			}
+			if err := checkCalls(w.Then); err != nil {
+				return err
+			}
+		}
+		if x.Else != nil {
+			return checkCalls(x.Else)
 		}
 	}
 	return nil

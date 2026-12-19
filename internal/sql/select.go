@@ -212,5 +212,11 @@ func walkConditions(e plan.Expr, fn func(plan.CompareScalar)) {
 		walkConditions(x.Term, fn)
 	case plan.CompareScalar:
 		fn(x)
+	case plan.CompareExpr:
+		args := []plan.Scalar{plan.ColRef{Name: x.Column}}
+		for _, v := range x.Values {
+			args = append(args, plan.Const{Value: v})
+		}
+		fn(plan.CompareScalar{Op: x.Op, Args: args})
 	}
 }

@@ -76,6 +76,8 @@ func (e *batchExpr) nodeSpan(nd *exprNode, stats func(schema.Column) (span, bool
 		return stats(e.cols[nd.col])
 	case nd.isConst:
 		return span{nd.ci, nd.ci}, false, true
+	case nd.whens != nil:
+		return e.caseSpan(nd, stats)
 	}
 	x, xNull, ok := e.nodeSpan(nd.x, stats)
 	if !ok || xNull {

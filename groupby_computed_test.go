@@ -142,6 +142,17 @@ var computedKeySets = [][]string{
 	{"extract(minute FROM ts)", "extract(minute FROM ts)"},
 	{"i", "i + extract(minute FROM ts)"},
 	{"i - NULL"},
+	{"CASE WHEN b = TRUE THEN s ELSE 'x' END"},
+	{"CASE WHEN i > 0 THEN i WHEN i < -5 THEN -1 END", "b"},
+	{"CASE WHEN ts IS NULL THEN 0 ELSE extract(hour FROM ts) END"},
+	{"CASE WHEN s = 's1' THEN f ELSE i END"},
+	{"CASE WHEN id < 1500 THEN date_trunc('day', ts) ELSE ts2 END"},
+	{"CASE WHEN i > 0 THEN CASE WHEN b = TRUE THEN 1 ELSE 2 END ELSE 3 END", "s"},
+	{"CASE WHEN i >= 9223372036854775805 THEN NULL ELSE i + 2 END"},
+	{"CASE WHEN i > 9223372036854775805 THEN i + 1 END"},
+	{"i", "CASE WHEN i > 0 THEN 'pos' WHEN i IS NULL THEN 'none' END"},
+	{"CASE WHEN s IN ('s1', 's2') AND NOT (b = FALSE) THEN regexp_replace(s, 's', 'S') END", "id % 3"},
+	{"CASE WHEN f BETWEEN -1 AND 1 THEN s WHEN s LIKE 's%' THEN 'other' END"},
 }
 
 var computedKeyFilters = []string{"", "WHERE id < 1500", "WHERE id >= 1520", "WHERE id >= 2800 AND id < 3500", "WHERE b = TRUE AND id >= 1600", "WHERE id < 0"}
