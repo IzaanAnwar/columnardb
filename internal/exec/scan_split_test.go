@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"sync"
 	"testing"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
@@ -39,7 +40,7 @@ func TestSplitBlocks_SpansOnlyWholeBlocks(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sc.splitBlocks()
+	sc = sc.splitBlocks()
 	type span struct{ blk, from, to int }
 	want := []span{{0, 0, blockRows}, {1, 0, blockRows / 2}, {1, blockRows / 2, blockRows}, {2, 0, blockRows}}
 	if len(sc.tasks) != len(want) {
@@ -66,5 +67,145 @@ func TestSplitBlocks_SpansOnlyWholeBlocks(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkGroups(t, fmt.Sprintf("parallelism %d", par), res, rows, keys)
+	}
+}
+
+// TestGroupRows_LeavesScanWhole groups a scan that splitBlocks cuts, then
+// sums a column over it with the global aggregate, which takes a task
+// without a bitmap as its whole block: the sum is wrong if grouping left
+// the scan cut into spans.
+func TestGroupRows_LeavesScanWhole(t *testing.T) {
+	t.Parallel()
+	const rows = 4 * minSpanRows
+	recs := make([]map[string]any, rows)
+	var sum int64
+	for i := range recs {
+		recs[i] = map[string]any{"id": int64(i), "dense": int64(i % 5)}
+		sum += int64(i % 5)
+	}
+	src := memSource(t, groupTestSchema, rows, recs)
+	root, err := bindFilter(src.Schema, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sc, err := newScan(src, root, 4)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keys, _, err := bindGroupKeys(src.Schema, []plan.Scalar{plan.ColRef{Name: "dense"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	g, err := groupRows(context.Background(), sc, keys, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	g.release()
+	aggs, err := bindAggs(src.Schema, []plan.Agg{{Fn: plan.AggSum, Column: "dense"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := runGlobalAggregate(context.Background(), sc, aggs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := res.Vecs[0].Ints[0]; got != sum {
+		t.Fatalf("sum after a group-by on the same scan = %d, want %d", got, sum)
+	}
+}
+
+// TestRun_SpansSelectOnlyTheirRows cuts every block into spans by hand,
+// filtered or not and with a deleted row, so that some spans carry a
+// bitmap, over a column of long runs among others. runSpans must hand
+// each span only its own selected rows, and run must give every span a
+// bitmap of them, which the global aggregate, reading a selection as its
+// whole block's, then sums correctly.
+func TestRun_SpansSelectOnlyTheirRows(t *testing.T) {
+	t.Parallel()
+	const blockRows, blocks, cuts = 8192, 2, 4
+	rng := rand.New(rand.NewPCG(4, 5))
+	recs := make([]map[string]any, blockRows*blocks)
+	for i := range recs {
+		recs[i] = map[string]any{"id": int64(i), "dense": rng.Int64N(1000), "sparse": int64(i / 700), "name": fmt.Sprintf("n%d", rng.IntN(300))}
+		if rng.IntN(10) == 0 {
+			recs[i]["dense"] = nil
+		}
+		if i/700%5 == 0 {
+			recs[i]["sparse"] = nil
+		}
+	}
+	deleted := blockRows + 3*blockRows/cuts + 5
+	filters := []plan.Expr{nil, plan.CompareExpr{Column: "id", Op: plan.OpGe, Values: []any{int64(3000)}}}
+	aggs := []plan.Agg{{Fn: plan.AggCountAll}, {Fn: plan.AggCount, Column: "dense"}, {Fn: plan.AggSum, Column: "dense"},
+		{Fn: plan.AggMin, Column: "dense"}, {Fn: plan.AggMax, Column: "dense"}, {Fn: plan.AggMin, Column: "name"},
+		{Fn: plan.AggCount, Column: "sparse"}, {Fn: plan.AggSum, Column: "sparse"}, {Fn: plan.AggMin, Column: "sparse"}, {Fn: plan.AggMax, Column: "sparse"}}
+	for fi, filter := range filters {
+		src := memSource(t, groupTestSchema, blockRows, recs)
+		src.Parts[0].Deleted = bitset.New(len(recs))
+		src.Parts[0].Deleted.Set(deleted)
+		root, err := bindFilter(src.Schema, filter)
+		if err != nil {
+			t.Fatal(err)
+		}
+		whole, err := newScan(src, root, 3)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := map[int]bool{}
+		for i := range recs {
+			if i != deleted && (filter == nil || i >= 3000) {
+				want[i] = true
+			}
+		}
+		cut := *whole
+		cut.tasks = nil
+		for _, task := range whole.tasks {
+			for k := range cuts {
+				task.index, task.from, task.to = len(cut.tasks), blockRows*k/cuts, blockRows*(k+1)/cuts
+				cut.tasks = append(cut.tasks, task)
+			}
+		}
+
+		var mu sync.Mutex
+		got := map[int]bool{}
+		err = cut.runSpans(context.Background(), func(_ int, s *blockSel) error {
+			rows := new(groupBuffers).selected(s)
+			mu.Lock()
+			defer mu.Unlock()
+			if len(rows) != s.count {
+				t.Errorf("filter %d: span [%d, %d) of block %d lists %d rows, counts %d", fi, s.from, s.to, s.blk, len(rows), s.count)
+			}
+			for _, r := range rows {
+				if int(r) < s.from || int(r) >= s.to || got[s.blk*blockRows+int(r)] {
+					t.Errorf("filter %d: span [%d, %d) of block %d lists row %d", fi, s.from, s.to, s.blk, r)
+				}
+				got[s.blk*blockRows+int(r)] = true
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(got) != len(want) {
+			t.Fatalf("filter %d: spans list %d rows, want %d", fi, len(got), len(want))
+		}
+
+		bound, err := bindAggs(src.Schema, aggs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wantRes, err := runGlobalAggregate(context.Background(), whole, bound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		gotRes, err := runGlobalAggregate(context.Background(), &cut, bound)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range aggs {
+			if g, w := fmt.Sprint(gotRes.Vecs[i].Value(0)), fmt.Sprint(wantRes.Vecs[i].Value(0)); g != w {
+				t.Errorf("filter %d: %s over spans = %s, over whole blocks %s", fi, bound[i].Name(), g, w)
+			}
+		}
 	}
 }

@@ -75,6 +75,16 @@ func (b Bits) MaskTail(n int) {
 	}
 }
 
+// KeepRange clears every bit outside [from, to).
+func (b Bits) KeepRange(from, to int) {
+	b.MaskTail(to)
+	w := min(from>>6, len(b))
+	clear(b[:w])
+	if r := uint(from) & 63; r != 0 && w < len(b) {
+		b[w] &^= (1 << r) - 1
+	}
+}
+
 func (b Bits) Count() int {
 	n := 0
 	for _, w := range b {

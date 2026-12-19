@@ -250,13 +250,13 @@ func (g *grouped) release() {
 // groups; a single worker's groups need no merge. The caller releases the
 // result.
 func groupRows(ctx context.Context, sc *scan, keys []groupKey, aggs []boundAgg) (*grouped, error) {
-	sc.splitBlocks()
+	sc = sc.splitBlocks()
 	plan := planGroupBy(sc, keys, newGroupStates(aggs).bytesPerGroup())
 	g := &grouped{workers: make([]*groupWorker, plan.workers)}
 	for i := range g.workers {
 		g.workers[i] = newGroupWorker(keys, newGroupStates(aggs), &plan)
 	}
-	err := sc.run(ctx, func(w int, s *blockSel) error { return g.workers[w].consume(s) }, nil)
+	err := sc.runSpans(ctx, func(w int, s *blockSel) error { return g.workers[w].consume(s) })
 	if err == nil {
 		err = ctx.Err()
 	}
