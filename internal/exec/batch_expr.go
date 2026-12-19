@@ -234,7 +234,9 @@ func timeCall(c plan.Call) (callFn, timeUnit, error) {
 }
 
 // finish folds n when its operands are constants, and gives it registers
-// otherwise. Null in gives null out, whatever the operation.
+// otherwise. Null in gives null out, whatever the operation. A fold that
+// fails, as 7 % 0 does, is left to fail on the rows that use its value:
+// in a CASE branch no row chooses, or over no rows, it does not fail.
 func (e *batchExpr) finish(n *exprNode, fold func() (*vector.Vector, error)) (*exprNode, error) {
 	if n.x.isNull() || n.y != nil && n.y.isNull() {
 		return &exprNode{isConst: true, col: -1}, nil
@@ -243,11 +245,9 @@ func (e *batchExpr) finish(n *exprNode, fold func() (*vector.Vector, error)) (*e
 		return nil, fmt.Errorf("%s: cannot negate a %s value", n.name, n.typ)
 	}
 	if fold != nil && n.x.isConst && (n.y == nil || n.y.isConst) {
-		v, err := fold()
-		if err != nil {
-			return nil, err
+		if v, err := fold(); err == nil {
+			return e.constNode(v.Value(0))
 		}
-		return e.constNode(v.Value(0))
 	}
 	n.reg = e.regs
 	n.conv = e.regs + 1

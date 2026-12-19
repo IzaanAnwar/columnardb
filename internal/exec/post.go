@@ -19,22 +19,49 @@ type groupEnv struct {
 	keys    map[string]*vector.Vector
 	aggs    []*vector.Vector
 	aggDefs []plan.Agg
+	// mask, when not nil, marks the groups whose values are used, as by a
+	// CASE branch or a later term of AND or OR: values elsewhere read as
+	// null, so that no operation fails on a group that does not use it.
+	mask bitset.Bits
+}
+
+// within returns e restricted to the groups of mask.
+func (e *groupEnv) within(mask bitset.Bits) *groupEnv {
+	sub := *e
+	sub.mask = mask.Clone()
+	if e.mask != nil {
+		sub.mask.And(e.mask)
+	}
+	return &sub
+}
+
+// masked returns v as e sees it: null outside e's groups.
+func (e *groupEnv) masked(v *vector.Vector) *vector.Vector {
+	if e.mask == nil {
+		return v
+	}
+	c := *v
+	c.Valid = e.mask.Clone()
+	if v.Valid != nil {
+		c.Valid.And(v.Valid)
+	}
+	return &c
 }
 
 func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 	if v, ok := e.keys[plan.Key(s)]; ok {
-		return v, nil
+		return e.masked(v), nil
 	}
 	switch x := s.(type) {
 	case plan.ColRef:
 		return nil, fmt.Errorf("%q is neither grouped nor aggregated", x.Name)
 	case plan.Const:
-		return constVector(x.Value, e.n), nil
+		return e.masked(constVector(x.Value, e.n)), nil
 	case plan.AggRef:
 		if x.Index < 0 || x.Index >= len(e.aggs) {
 			return nil, fmt.Errorf("aggregate #%d does not exist", x.Index)
 		}
-		return e.aggs[x.Index], nil
+		return e.masked(e.aggs[x.Index]), nil
 	case plan.Neg:
 		v, err := e.eval(x.X)
 		if err != nil {
@@ -77,8 +104,8 @@ func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 	return nil, fmt.Errorf("unsupported expression %T", s)
 }
 
-// evalCase evaluates a CASE per group: every branch over every group, each
-// group then taking its chosen branch's value.
+// evalCase evaluates a CASE per group: each condition over the groups no
+// earlier one chose, and each branch over the groups that chose it.
 func (e *groupEnv) evalCase(c plan.Case) (*vector.Vector, error) {
 	name := plan.Name(c, e.aggDefs)
 	left := bitset.Ones(e.n)
@@ -86,10 +113,10 @@ func (e *groupEnv) evalCase(c plan.Case) (*vector.Vector, error) {
 	for i := range chosen {
 		chosen[i] = -1
 	}
-	var vals []*vector.Vector
+	var takes []bitset.Bits
 	branches := make([]plan.Scalar, 0, len(c.Whens)+1)
 	for _, w := range c.Whens {
-		t, err := e.cond(w.Cond)
+		t, err := e.within(left).cond(w.Cond)
 		if err != nil {
 			return nil, err
 		}
@@ -98,17 +125,20 @@ func (e *groupEnv) evalCase(c plan.Case) (*vector.Vector, error) {
 		left.AndNot(take)
 		take.ForEach(func(i int) { chosen[i] = len(branches) })
 		branches = append(branches, w.Then)
+		takes = append(takes, take)
 	}
 	if c.Else != nil {
 		left.ForEach(func(i int) { chosen[i] = len(branches) })
 		branches = append(branches, c.Else)
+		takes = append(takes, left)
 	}
-	for _, b := range branches {
-		v, err := e.eval(b)
+	vals := make([]*vector.Vector, len(branches))
+	for i, b := range branches {
+		v, err := e.within(takes[i]).eval(b)
 		if err != nil {
 			return nil, err
 		}
-		vals = append(vals, v)
+		vals[i] = v
 	}
 	typ, err := caseType(name, len(branches), func(i int) (schema.ColumnType, bool) {
 		k, isConst := branches[i].(plan.Const)
@@ -254,17 +284,22 @@ func (e *groupEnv) cond(x plan.Expr) (truth, error) {
 		} else {
 			out.isFalse.SetAll(e.n)
 		}
+		// A term is evaluated only for the groups the terms before it
+		// left undecided.
+		open := bitset.Ones(e.n)
 		for _, t := range terms {
-			v, err := e.cond(t)
+			v, err := e.within(open).cond(t)
 			if err != nil {
 				return truth{}, err
 			}
 			if isAnd {
 				out.isTrue.And(v.isTrue)
 				out.isFalse.Or(v.isFalse)
+				open.AndNot(out.isFalse)
 			} else {
 				out.isTrue.Or(v.isTrue)
 				out.isFalse.And(v.isFalse)
+				open.AndNot(out.isTrue)
 			}
 		}
 		return out, nil

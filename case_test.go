@@ -81,3 +81,77 @@ func TestSQL_CaseErrors(t *testing.T) {
 		}
 	}
 }
+
+// A CASE evaluates a branch, and AND and OR a later term, only for the
+// groups that use it, so an error elsewhere does not fail the query.
+func TestSQL_CaseBranchesOnlyForChosenGroups(t *testing.T) {
+	t.Parallel()
+	db, err := Create(t.TempDir(), &Schema{Version: 1, Columns: []Column{
+		{Name: "id", Type: Int64}, {Name: "g", Type: Int64, Nullable: true},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for r := range int64(500) {
+		var g any = r % 3
+		if r%7 == 0 {
+			g = nil
+		}
+		if err := db.InsertRow(r, g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	// The answers are DuckDB's.
+	tests := []struct{ query, want string }{
+		{"SELECT g, CASE WHEN g = 0 THEN 0 ELSE 7 % g END AS k, COUNT(*) FROM t GROUP BY g, k ORDER BY g",
+			"[[<nil> <nil> 72] [0 0 143] [1 0 143] [2 1 142]]"},
+		{"SELECT g, CASE WHEN g = 0 THEN 0 ELSE 7 % g END AS k FROM t GROUP BY g ORDER BY g",
+			"[[<nil> <nil>] [0 0] [1 0] [2 1]]"},
+		{"SELECT CASE WHEN g = 0 THEN 0 ELSE 7 % g END AS k, COUNT(*) FROM t GROUP BY k ORDER BY k",
+			"[[<nil> 72] [0 286] [1 142]]"},
+		{"SELECT g, CASE WHEN MAX(id) < 1000 THEN 0 ELSE MAX(id) * 9223372036854775807 END FROM t GROUP BY g ORDER BY g",
+			"[[<nil> 0] [0 0] [1 0] [2 0]]"},
+		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING CASE WHEN MAX(id) < 1000 THEN 1 ELSE MAX(id) * 9223372036854775807 END > 0 ORDER BY g",
+			"[[<nil> 72] [0 143] [1 143] [2 142]]"},
+		{"SELECT g, CASE WHEN g IS NULL THEN -1 ELSE CASE WHEN g = 0 THEN 0 ELSE 7 % g END END AS k FROM t GROUP BY g ORDER BY g",
+			"[[<nil> -1] [0 0] [1 0] [2 1]]"},
+		{"SELECT g, CASE WHEN g = 0 THEN 0 WHEN 7 % g > 1 THEN 1 END AS k FROM t GROUP BY g ORDER BY g",
+			"[[<nil> <nil>] [0 0] [1 <nil>] [2 <nil>]]"},
+		{"SELECT g, SUM(CASE WHEN g = 0 THEN 0 ELSE 7 % g END) FROM t GROUP BY g ORDER BY g",
+			"[[<nil> <nil>] [0 0] [1 0] [2 142]]"},
+		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING g <> 0 AND 7 % g > 0 ORDER BY g", "[[2 142]]"},
+		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING g = 0 OR 7 % g > 0 ORDER BY g", "[[0 143] [2 142]]"},
+		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING g IS NULL OR (g <> 0 AND 7 % g = 0) ORDER BY g", "[[<nil> 72] [1 143]]"},
+		// Constants fold only where that does not fail.
+		{"SELECT CASE WHEN g = 5 THEN 7 % 0 ELSE 1 END AS k, COUNT(*) FROM t GROUP BY k", "[[1 500]]"},
+		{"SELECT CASE WHEN g = 5 THEN 9223372036854775807 + 1 ELSE g END AS k, COUNT(*) FROM t GROUP BY k ORDER BY k",
+			"[[<nil> 72] [0 143] [1 143] [2 142]]"},
+		{"SELECT SUM(CASE WHEN g = 5 THEN 7 % 0 ELSE g END), SUM(id + 7 % 0) FROM t WHERE id > 1000", "[[<nil> <nil>]]"},
+		{"SELECT SUM(CASE WHEN g = 5 THEN 7 % 0 ELSE g END) FROM t", "[[427]]"},
+		{"SELECT g, CASE WHEN g = 5 THEN 7 % 0 ELSE 1 END AS k FROM t GROUP BY g ORDER BY g", "[[<nil> 1] [0 1] [1 1] [2 1]]"},
+	}
+	for _, tt := range tests {
+		res, err := db.SQL(context.Background(), tt.query)
+		if err != nil {
+			t.Errorf("%s: %v", tt.query, err)
+			continue
+		}
+		if got := fmt.Sprint(resultRows(res)); got != tt.want {
+			t.Errorf("%s:\n got %s\nwant %s", tt.query, got, tt.want)
+		}
+	}
+	// A value that is used still fails.
+	for _, q := range []string{
+		"SELECT g, CASE WHEN g = 1 THEN 0 ELSE 7 % g END AS k FROM t GROUP BY g",
+		"SELECT CASE WHEN g = 1 THEN 7 % 0 ELSE 1 END AS k, COUNT(*) FROM t GROUP BY k",
+		"SELECT SUM(id + 7 % 0) FROM t",
+	} {
+		if _, err := db.SQL(context.Background(), q); err == nil || !strings.Contains(err.Error(), "division by zero") {
+			t.Errorf("%s: err = %v, want division by zero", q, err)
+		}
+	}
+}
