@@ -42,7 +42,7 @@ func newGuesses(cols []columnGuess, n int) []columnGuess {
 }
 
 func (g *columnGuess) observe(c cell) {
-	if c.isNull || c.text == "" {
+	if c.isNull || c.kind == kindText && c.text == "" {
 		return
 	}
 	g.nonNull++

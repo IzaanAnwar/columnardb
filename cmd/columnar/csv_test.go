@@ -322,3 +322,30 @@ func TestImport_QuotedEmptyNumberIsNoValue(t *testing.T) {
 		t.Fatalf("got\n%s\nwant n inferred as a number with one missing value: 2,5", got)
 	}
 }
+
+// Only CSV has quoting: in TSV "" is still no value, and a JSONL "" string
+// is a value that inference and loading keep.
+func TestImport_EmptyFieldsOutsideCSVKeepTheirMeaning(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ name, file, in, query, want string }{
+		{"tsv quoted empty", "a.tsv", "id\ts\n1\t\"\"\n2\t\n3\tx\n", "SELECT COUNT(*) FROM t WHERE s IS NULL", "\n2"},
+		{"jsonl empty string beside a number", "b.jsonl", `{"n":""}` + "\n" + `{"n":5}` + "\n", "SELECT COUNT(*) FROM t WHERE n = ''", "\n1"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			dir := filepath.Join(tmp, "db")
+			if _, err := runCLI(t, "", "import", dir, writeFile(t, tmp, tt.file, tt.in)); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runCLI(t, "", "query", dir, tt.query, "-o", "csv")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(out); !strings.HasSuffix(got, tt.want) {
+				t.Fatalf("got\n%s\nwant it to end %q", got, tt.want)
+			}
+		})
+	}
+}
