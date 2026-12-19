@@ -188,11 +188,13 @@ type argValues struct {
 
 // argScratch holds the registers of an evaluation.
 type argScratch struct {
-	rows   []int32
-	offs   []uint64
-	in     argValues
-	ints   [][]int64
-	floats [][]float64
+	rows     []int32
+	offs     []uint64
+	inInts   []int64
+	inFloats []float64
+	in       argValues
+	ints     [][]int64
+	floats   [][]float64
 }
 
 var argScratchPool = sync.Pool{New: func() any { return new(argScratch) }}
@@ -222,16 +224,18 @@ func (e *argExpr) typ() schema.ColumnType {
 func (e *argExpr) eval(cv format.ChunkView, rows []int32, sc *argScratch) (argValues, error) {
 	n := len(rows)
 	if e.src.Type == schema.TypeFloat64 {
-		sc.in = argValues{floats: resize(sc.in.floats, n)}
-		format.GatherFloats(cv, rows, sc.in.floats)
+		sc.inFloats = resize(sc.inFloats, n)
+		format.GatherFloats(cv, rows, sc.inFloats)
+		sc.in = argValues{floats: sc.inFloats}
 	} else {
 		sc.offs = resize(sc.offs, n)
 		gatherOffsets(cv, rows, sc.offs)
-		sc.in = argValues{ints: resize(sc.in.ints, n)}
+		sc.inInts = resize(sc.inInts, n)
 		base := uint64(cv.Base)
 		for i, off := range sc.offs {
-			sc.in.ints[i] = int64(base + off)
+			sc.inInts[i] = int64(base + off)
 		}
+		sc.in = argValues{ints: sc.inInts}
 	}
 	return e.evalNode(e.root, n, sc)
 }
