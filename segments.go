@@ -1,7 +1,6 @@
 package columnardb
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -149,15 +148,21 @@ func (db *DB) refreshLocked() error {
 	if err != nil {
 		return fmt.Errorf("columnardb: stat manifest: %w", err)
 	}
-	if db.manInfo != nil && os.SameFile(info, db.manInfo) && info.ModTime().Equal(db.manInfo.ModTime()) && info.Size() == db.manInfo.Size() {
+	if db.manInfo != nil && sameManifest(info, db.manInfo) {
 		return nil
 	}
 	return db.loadCommitted()
 }
 
+func sameManifest(a, b os.FileInfo) bool {
+	return os.SameFile(a, b) && a.ModTime().Equal(b.ModTime()) && a.Size() == b.Size()
+}
+
 // loadCommitted loads the manifest and opens its segments. The writer may
-// delete a segment between our reading the manifest and opening that
-// segment; the manifest has moved on by then, so it retries.
+// remove a segment between our reading the manifest and opening that
+// segment, and Windows may then refuse it as pending deletion rather than
+// report it missing: whatever the error, if the manifest has moved on by
+// then, it retries.
 func (db *DB) loadCommitted() error {
 	const attempts = 5
 	for i := 0; ; i++ {
@@ -166,7 +171,10 @@ func (db *DB) loadCommitted() error {
 			return fmt.Errorf("columnardb: %w", err)
 		}
 		err = db.applyManifest(m, info)
-		if err == nil || i == attempts-1 || !errors.Is(err, os.ErrNotExist) {
+		if err == nil || i == attempts-1 {
+			return err
+		}
+		if now, serr := os.Stat(filepath.Join(db.dir, manifest.FileName)); serr != nil || sameManifest(now, info) {
 			return err
 		}
 	}
