@@ -370,16 +370,24 @@ func TestImport_EmptyFieldsOutsideCSVKeepTheirMeaning(t *testing.T) {
 // kept, as RFC 4180 has it, not rewritten to LF as encoding/csv does.
 func TestImport_QuotedCRLFIsKept(t *testing.T) {
 	t.Parallel()
-	tmp := t.TempDir()
-	dir := filepath.Join(tmp, "db")
-	if _, err := runCLI(t, "", "import", dir, writeFile(t, tmp, "in.csv", "id,s\r\n1,\"a\r\nb\"\r\n2,\"c\nd\"\r\n")); err != nil {
-		t.Fatal(err)
-	}
-	out, err := runCLI(t, "", "query", dir, "SELECT COUNT(*) FROM t WHERE s = 'a\r\nb' OR s = 'c\nd'", "-o", "csv")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got := strings.TrimSpace(out); !strings.HasSuffix(got, "\n2") {
-		t.Fatalf("got\n%s\nwant both rows found by their own line breaks", got)
+	for _, in := range []struct{ file, text string }{
+		{"in.csv", "id,s\r\n1,\"a\r\nb\"\r\n2,\"c\nd\"\r\n"},
+		{"in.tsv", "id\ts\r\n1\t\"a\r\nb\"\r\n2\t\"c\nd\"\r\n"},
+	} {
+		t.Run(in.file, func(t *testing.T) {
+			t.Parallel()
+			tmp := t.TempDir()
+			dir := filepath.Join(tmp, "db")
+			if _, err := runCLI(t, "", "import", dir, writeFile(t, tmp, in.file, in.text)); err != nil {
+				t.Fatal(err)
+			}
+			out, err := runCLI(t, "", "query", dir, "SELECT COUNT(*) FROM t WHERE s = 'a\r\nb' OR s = 'c\nd'", "-o", "csv")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.TrimSpace(out); !strings.HasSuffix(got, "\n2") {
+				t.Fatalf("got\n%s\nwant both rows found by their own line breaks", got)
+			}
+		})
 	}
 }

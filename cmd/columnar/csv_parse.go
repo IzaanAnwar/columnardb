@@ -14,7 +14,7 @@ var (
 
 // csvParser splits RFC 4180 records held in a string. Fields are substrings
 // of the input, so a record costs no allocation unless a quoted field
-// holds an escaped quote or a CRLF line break. Lenient mode, used for TSV,
+// holds an escaped quote. Lenient mode, used for TSV,
 // takes stray quotes literally as encoding/csv's LazyQuotes does.
 type csvParser struct {
 	comma   byte
