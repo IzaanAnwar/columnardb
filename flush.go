@@ -36,11 +36,10 @@ func (db *DB) flushRows() error {
 	if err != nil {
 		return err
 	}
-	if db.log.Size() == 0 && db.log.Err() == nil {
+	if db.log.Size() == 0 {
 		// The buffer holds no row of the current log, only rows replayed
 		// from earlier ones or, without a log, inserted unlogged: retiring
-		// the earlier logs suffices, and the empty one stays in use. A log
-		// that failed an append may hold a partial record, so it rotates.
+		// the earlier logs suffices, and the empty one stays in use.
 		m.WALFlushed = db.log.Seq() - 1
 		if _, err := db.commitManifest(m, written); err != nil {
 			return err
