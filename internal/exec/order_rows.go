@@ -2,6 +2,18 @@ package exec
 
 import "slices"
 
+// orderRows returns the first k rows of cols' vectors, of n rows, in the
+// order of rowComparator(cols). A sort of every row goes by radix where
+// the columns allow it.
+func orderRows(cols []columnOrder, n, k, parallelism int) []int {
+	if 4*k >= n && n >= radixMinRows {
+		if perm := radixRows(cols, n, parallelism); perm != nil {
+			return perm[:k]
+		}
+	}
+	return firstRows(n, k, rowComparator(cols), parallelism)
+}
+
 // firstRows returns the first k of the rows 0..n-1 in the order of
 // compare, which must be a total order. A small k is selected with a heap
 // in O(n log k) instead of sorting every row: ORDER BY ... LIMIT over many
