@@ -100,12 +100,30 @@ func IntReader(cv ChunkView) func(i int) int64 {
 
 // FloatReader returns a function reading row i of a float chunk.
 func FloatReader(cv ChunkView) func(i int) float64 {
-	if cv.Enc == EncConst {
+	switch cv.Enc {
+	case EncConst:
 		c := math.Float64frombits(uint64(cv.Base))
 		return func(int) float64 { return c }
+	case EncDecimal:
+		return decimalReader(cv)
 	}
 	d := View[float64](cv.Data)
 	return func(i int) float64 { return d[i] }
+}
+
+func decimalReader(cv ChunkView) func(i int) float64 {
+	switch cv.Width {
+	case 1:
+		return decimalReaderOf(View[uint8](cv.Data), cv.Base, pow10[cv.Exp])
+	case 2:
+		return decimalReaderOf(View[uint16](cv.Data), cv.Base, pow10[cv.Exp])
+	default:
+		return decimalReaderOf(View[uint32](cv.Data), cv.Base, pow10[cv.Exp])
+	}
+}
+
+func decimalReaderOf[T Unsigned](d []T, base int64, p float64) func(i int) float64 {
+	return func(i int) float64 { return decodeDecimal(base+int64(d[i]), p) }
 }
 
 // BoolReader returns a function reading row i of a bool chunk.

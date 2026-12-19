@@ -87,8 +87,11 @@ func addColumnStats(cs *ColumnStats, c *format.Column, seg *format.Segment) {
 		k := &c.Chunks[b]
 		cs.Bytes += int64(k.Data.Len + k.Valid.Len + k.Aux.Len)
 		name := encodingNames[k.Enc]
-		if k.Enc == format.EncFOR {
+		switch k.Enc {
+		case format.EncFOR:
 			name = fmt.Sprintf("for%d", int(k.Width)*8)
+		case format.EncDecimal:
+			name = fmt.Sprintf("dec%d", int(k.Width)*8)
 		}
 		if c.StrKind == format.StrDict && k.Enc != format.EncPlain {
 			name = "dict+" + name
