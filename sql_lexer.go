@@ -78,7 +78,7 @@ func lexSQL(src string) ([]token, error) {
 				j += n
 			}
 			word := src[i:j]
-			if up := strings.ToUpper(word); sqlKeywords[up] {
+			if up, ok := keyword(word); ok {
 				toks = append(toks, token{tokKeyword, up, i})
 			} else {
 				toks = append(toks, token{tokIdent, word, i})
@@ -100,6 +100,23 @@ func lexSQL(src string) ([]token, error) {
 }
 
 func isDigit(b byte) bool { return b >= '0' && b <= '9' }
+
+// keyword returns word upper-cased if it is a keyword. Keywords fold in
+// ASCII only: Unicode case rules would read ſum (long s) as SUM.
+func keyword(word string) (string, bool) {
+	up := make([]byte, len(word))
+	for i := range len(word) {
+		c := word[i]
+		if c >= utf8.RuneSelf {
+			return "", false
+		}
+		if 'a' <= c && c <= 'z' {
+			c -= 'a' - 'A'
+		}
+		up[i] = c
+	}
+	return string(up), sqlKeywords[string(up)]
+}
 
 // errInvalidIdent rejects an identifier that is not valid UTF-8: as a
 // column name or alias it would reach output that must be text.

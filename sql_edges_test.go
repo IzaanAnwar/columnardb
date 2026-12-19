@@ -32,6 +32,31 @@ func TestSQL_TruncatedStatementsError(t *testing.T) {
 	}
 }
 
+// TestSQL_KeywordsFoldOnlyASCII checks that a word with a non-ASCII letter
+// that Unicode case rules map onto a keyword, such as ſum (long s) or Key
+// with a Kelvin sign, stays an identifier, while keywords match in any
+// ASCII case.
+func TestSQL_KeywordsFoldOnlyASCII(t *testing.T) {
+	t.Parallel()
+	db := edgeDB(t, []any{1.0, int64(7)}, []any{2.0, int64(5)})
+	for _, alias := range []string{"ſum", "\u212Aey", "\u212Ay", "ſelect", "nuſl"} {
+		res, err := db.SQL(context.Background(), "SELECT COUNT(*) AS "+alias+" FROM t")
+		if err != nil {
+			t.Fatalf("alias %q: %v", alias, err)
+		}
+		if res.Columns[0].Name != alias || res.Value(0, 0) != int64(2) {
+			t.Fatalf("alias %q: column %q = %v, want 2", alias, res.Columns[0].Name, res.Value(0, 0))
+		}
+	}
+	res, err := db.SQL(context.Background(), "sElEcT cOuNt(*) As n, Sum(i) aS s FrOm t WhErE i iS nOt NuLl OrDeR bY n DeSc LiMiT 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(resultRows(res)); got != "[[2 12]]" {
+		t.Fatalf("mixed-case keywords: rows = %s", got)
+	}
+}
+
 func TestSQL_IdentifiersMustBeValidUTF8(t *testing.T) {
 	t.Parallel()
 	db := edgeDB(t, []any{1.0, int64(7)})
