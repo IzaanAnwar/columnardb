@@ -144,6 +144,29 @@ func TestSQL_CaseBranchesOnlyForChosenGroups(t *testing.T) {
 			t.Errorf("%s:\n got %s\nwant %s", tt.query, got, tt.want)
 		}
 	}
+	// Types are checked before any group is evaluated, whatever the data.
+	for _, tt := range []struct{ query, want string }{
+		{"SELECT g, CASE WHEN COUNT(*) > 100000 THEN length(MAX(id)) ELSE 0 END FROM t GROUP BY g", "length needs a string, not a int64 value"},
+		{"SELECT g, CASE WHEN COUNT(*) > 1 THEN length(MAX(id)) ELSE 0 END FROM t GROUP BY g", "length needs a string, not a int64 value"},
+		{"SELECT g, CASE WHEN COUNT(*) > 100000 THEN date_trunc('day', MAX(id)) END FROM t GROUP BY g", "needs a timestamp, not a int64 value"},
+		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING g = 5 AND length(g) > 0", "length needs a string, not a int64 value"},
+		{"SELECT g, COUNT(*) FROM t GROUP BY g HAVING g >= 0 OR length(g) > 0", "length needs a string, not a int64 value"},
+		{"SELECT g, COUNT(*) FROM t WHERE id > 1000 GROUP BY g HAVING MAX(id) = 'a'", "cannot compare a int64 value with a string value"},
+		{"SELECT g, CASE WHEN COUNT(*) > 100000 THEN MAX(id) ELSE 'a' END FROM t WHERE id > 1000 GROUP BY g", "the branches of a CASE must have one type"},
+		{"SELECT g, regexp_replace(CASE WHEN COUNT(*) > 100000 THEN 'a' END, '(', '') FROM t GROUP BY g", "invalid pattern"},
+	} {
+		if _, err := db.SQL(context.Background(), tt.query); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want %q", tt.query, err, tt.want)
+		}
+	}
+	// A NULL literal fits any function.
+	for _, q := range []string{
+		"SELECT g, length(NULL), date_trunc('day', NULL + 1), length(CASE WHEN COUNT(*) > 0 THEN NULL END) FROM t GROUP BY g",
+	} {
+		if _, err := db.SQL(context.Background(), q); err != nil {
+			t.Errorf("%s: %v", q, err)
+		}
+	}
 	// A value that is used still fails.
 	for _, q := range []string{
 		"SELECT g, CASE WHEN g = 1 THEN 0 ELSE 7 % g END AS k FROM t GROUP BY g",

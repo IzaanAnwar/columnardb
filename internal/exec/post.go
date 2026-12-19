@@ -87,7 +87,7 @@ func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 			if err != nil {
 				return nil, err
 			}
-			return evalStringCall(x, v)
+			return evalStringCall(x, v, isNullScalar(x.Args[0]))
 		}
 		fn, unit, err := timeCall(x)
 		if err != nil {
@@ -97,7 +97,7 @@ func (e *groupEnv) eval(s plan.Scalar) (*vector.Vector, error) {
 		if err != nil {
 			return nil, err
 		}
-		return evalTimeCall(fn, unit, v, plan.Name(s, e.aggDefs))
+		return evalTimeCall(fn, unit, v, isNullScalar(x.Args[1]), plan.Name(s, e.aggDefs))
 	case plan.Case:
 		return e.evalCase(x)
 	}
@@ -165,77 +165,31 @@ func (e *groupEnv) evalCase(c plan.Case) (*vector.Vector, error) {
 	return out, nil
 }
 
-// checkPostCalls binds the calls of the expressions computed after
-// aggregation, so that a bad one, such as an invalid pattern, fails before
-// the scan.
-func checkPostCalls(q *plan.Query) error {
-	for _, p := range q.Post {
-		if err := checkCalls(p.Value); err != nil {
-			return err
-		}
-	}
-	return checkConditionCalls(q.Having)
-}
-
-func checkConditionCalls(x plan.Expr) error {
-	switch c := x.(type) {
-	case plan.AndExpr, plan.OrExpr:
-		terms, _ := junctionTerms(c)
-		for _, t := range terms {
-			if err := checkConditionCalls(t); err != nil {
-				return err
-			}
-		}
-	case plan.NotExpr:
-		return checkConditionCalls(c.Term)
-	case plan.CompareScalar:
-		for _, a := range c.Args {
-			if err := checkCalls(a); err != nil {
-				return err
-			}
-		}
-	}
-	return nil
-}
-
-func checkCalls(s plan.Scalar) error {
+// isNullScalar reports whether s is null whatever the data: NULL, or an
+// operation or CASE of nothing else, as batchExpr folds them.
+func isNullScalar(s plan.Scalar) bool {
 	switch x := s.(type) {
-	case plan.Arith:
-		if err := checkCalls(x.L); err != nil {
-			return err
-		}
-		return checkCalls(x.R)
+	case plan.Const:
+		return x.Value == nil
 	case plan.Neg:
-		return checkCalls(x.X)
+		return isNullScalar(x.X)
+	case plan.Arith:
+		return isNullScalar(x.L) || isNullScalar(x.R)
 	case plan.Call:
-		var err error
+		at := 1
 		if isStringFn(x.Fn) {
-			_, err = bindStringCall(x)
-		} else {
-			_, _, err = timeCall(x)
+			at = 0
 		}
-		if err != nil {
-			return err
-		}
-		for _, a := range x.Args {
-			if err := checkCalls(a); err != nil {
-				return err
-			}
-		}
+		return len(x.Args) > at && isNullScalar(x.Args[at])
 	case plan.Case:
 		for _, w := range x.Whens {
-			if err := checkConditionCalls(w.Cond); err != nil {
-				return err
-			}
-			if err := checkCalls(w.Then); err != nil {
-				return err
+			if !isNullScalar(w.Then) {
+				return false
 			}
 		}
-		if x.Else != nil {
-			return checkCalls(x.Else)
-		}
+		return x.Else == nil || isNullScalar(x.Else)
 	}
-	return nil
+	return false
 }
 
 func constVector(value any, n int) *vector.Vector {
