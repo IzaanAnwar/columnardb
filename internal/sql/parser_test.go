@@ -251,3 +251,22 @@ func TestParse_OrderByResolution(t *testing.T) {
 		}
 	}
 }
+
+func TestParse_StringFunctions(t *testing.T) {
+	t.Parallel()
+	q := parse(t, `SELECT REGEXP_REPLACE(URL, '^https?://(?:www\.)?([^/]+)/.*$', '\1') AS k, AVG(STRLEN(URL)) AS l, length(url_x) FROM t GROUP BY k, Length(url_x) ORDER BY l DESC`)
+	wantKey := `regexp_replace("URL", '^https?://(?:www\.)?([^/]+)/.*$', '\1')`
+	if len(q.GroupBy) != 2 || plan.Key(q.GroupBy[0]) != wantKey || plan.Key(q.GroupBy[1]) != `length("url_x")` {
+		t.Fatalf("group by %v, want %s and length(\"url_x\")", q.GroupBy, wantKey)
+	}
+	want := plan.Agg{Fn: plan.AggAvg, Arg: plan.Call{Fn: "strlen", Args: []plan.Scalar{plan.ColRef{Name: "URL"}}}}
+	if len(q.Aggs) != 1 || !reflect.DeepEqual(q.Aggs[0], want) {
+		t.Errorf("aggs = %#v", q.Aggs)
+	}
+	if q.Post[0].Name != "k" || q.Post[1].Name != "l" || q.Post[2].Name != "length(url_x)" {
+		t.Errorf("names = %s, %s, %s", q.Post[0].Name, q.Post[1].Name, q.Post[2].Name)
+	}
+	if q.Aggs[0].Name() != "avg(strlen(URL))" {
+		t.Errorf("aggregate name %s", q.Aggs[0].Name())
+	}
+}

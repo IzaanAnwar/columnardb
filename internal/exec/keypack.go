@@ -92,9 +92,12 @@ func newKeyPacker(seg *format.Segment, keys []keyColumn, maxBits uint) *keyPacke
 		var base int64
 		n := uint64(1)
 		var ok bool
-		if k.expr != nil {
+		switch {
+		case k.expr != nil && k.col.Type == schema.TypeString:
+			width, base, ok = computedCodeWidth(seg, k.expr)
+		case k.expr != nil:
 			width, base, n, ok = computedWidth(k.expr, []*format.Segment{seg})
-		} else {
+		default:
 			width, base, ok = packedWidth(seg, seg.ColumnIndex(k.col.Name), k.col.Type)
 		}
 		if !ok || !l.add(width, base, n, maxBits) {
@@ -113,6 +116,17 @@ func (l *keyLayout) packer(seg *format.Segment, keys []keyColumn) *keyPacker {
 		}
 	}
 	return p
+}
+
+// computedCodeWidth lays out a computed string whose values are codes of
+// a column's dictionary as that column, by code: rows of one code have
+// one value, though rows of several codes may share one.
+func computedCodeWidth(seg *format.Segment, e *batchExpr) (width uint, base int64, ok bool) {
+	c := e.codeInput()
+	if c < 0 {
+		return 0, 0, false
+	}
+	return packedWidth(seg, seg.ColumnIndex(e.cols[c].Name), schema.TypeString)
 }
 
 func packedWidth(seg *format.Segment, col int, t schema.ColumnType) (width uint, base int64, ok bool) {

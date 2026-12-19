@@ -28,6 +28,9 @@ func bindAggs(s *schema.Schema, aggs []plan.Agg) ([]boundAgg, error) {
 			if err != nil {
 				return nil, err
 			}
+			if e.typ() == schema.TypeString {
+				return nil, fmt.Errorf("%s is not supported yet: an aggregate of a string expression", a.Name())
+			}
 			b.expr = e
 			b.col = schema.Column{Name: a.Name(), Type: e.typ()}
 			if err := b.setOutputType(); err != nil {
