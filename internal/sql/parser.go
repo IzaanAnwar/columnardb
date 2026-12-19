@@ -430,9 +430,10 @@ func (p *sqlParser) primary() (any, error) {
 		p.i++
 		next := p.peek()
 		switch {
-		case strings.EqualFold(t.text, "extract") && next.text == "(",
-			strings.EqualFold(t.text, "case") && strings.EqualFold(next.text, "when"):
+		case strings.EqualFold(t.text, "case") && strings.EqualFold(next.text, "when"):
 			return nil, fmt.Errorf("sql: %s is not supported yet", strings.ToUpper(t.text))
+		case strings.EqualFold(t.text, "extract") && p.acceptSymbol("("):
+			return p.extract()
 		case p.acceptSymbol("("):
 			return p.call(t.text)
 		}
@@ -453,9 +454,42 @@ func (p *sqlParser) call(name string) (plan.Scalar, error) {
 		}
 		c.Args = append(c.Args, a)
 		if !p.acceptSymbol(",") {
-			return c, p.expectSymbol(")")
+			break
 		}
 	}
+	if c.Fn == "date_trunc" {
+		c.Args[0] = lowerUnit(c.Args[0])
+	}
+	return c, p.expectSymbol(")")
+}
+
+// extract parses the rest of EXTRACT(field FROM value) into the call
+// extract('field', value).
+func (p *sqlParser) extract() (plan.Scalar, error) {
+	t := p.peek()
+	if t.kind != tokIdent && t.kind != tokString {
+		return nil, p.errorf("EXTRACT needs a field such as minute")
+	}
+	p.i++
+	if err := p.expectKeyword("FROM"); err != nil {
+		return nil, err
+	}
+	x, err := p.value()
+	if err != nil {
+		return nil, err
+	}
+	return plan.Call{Fn: "extract", Args: []plan.Scalar{lowerUnit(plan.Const{Value: t.text}), x}}, p.expectSymbol(")")
+}
+
+// lowerUnit spells a time unit in lower case, so that the calls that
+// differ only in its case have one key.
+func lowerUnit(s plan.Scalar) plan.Scalar {
+	if c, ok := s.(plan.Const); ok {
+		if u, ok := c.Value.(string); ok {
+			return plan.Const{Value: strings.ToLower(u)}
+		}
+	}
+	return s
 }
 
 var sqlAggs = map[string]plan.AggFunc{"SUM": plan.AggSum, "AVG": plan.AggAvg, "MIN": plan.AggMin, "MAX": plan.AggMax, "COUNT": plan.AggCount}
