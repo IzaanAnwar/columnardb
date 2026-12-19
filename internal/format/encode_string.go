@@ -58,8 +58,8 @@ func writeStrings(rw *regionWriter, strs []string, valid bitset.Bits) (offs, dat
 			total += len(s)
 		}
 	}
-	if total > math.MaxUint32 {
-		rw.fail(fmt.Errorf("format: %d bytes of strings in one block or dictionary, at most %d fit", total, math.MaxUint32))
+	if uint64(total) > math.MaxUint32 {
+		rw.fail(fmt.Errorf("format: %d bytes of strings in one block or dictionary, at most %d fit", total, uint64(math.MaxUint32)))
 		return Region{}, Region{}
 	}
 	offBuf := make([]byte, 4*(len(strs)+1))

@@ -1,6 +1,7 @@
 package format
 
 import (
+	"fmt"
 	"math"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
@@ -11,6 +12,9 @@ import (
 // AppendBlock appends the rows of block blk selected by sel (nil selects
 // every row) from column col to dst.
 func (s *Segment) AppendBlock(dst *vector.Vector, col, blk int, sel bitset.Bits) error {
+	if c := &s.Footer.Columns[col]; c.Type != dst.Type {
+		return fmt.Errorf("%w: column %q holds %s, not %s", ErrCorrupt, c.Name, c.Type, dst.Type)
+	}
 	cv, err := s.Chunk(col, blk)
 	if err != nil {
 		return err
@@ -100,12 +104,64 @@ func IntReader(cv ChunkView) func(i int) int64 {
 
 // FloatReader returns a function reading row i of a float chunk.
 func FloatReader(cv ChunkView) func(i int) float64 {
-	if cv.Enc == EncConst {
+	switch cv.Enc {
+	case EncConst:
 		c := math.Float64frombits(uint64(cv.Base))
 		return func(int) float64 { return c }
+	case EncDecimal:
+		return decimalReader(cv)
 	}
 	d := View[float64](cv.Data)
 	return func(i int) float64 { return d[i] }
+}
+
+// GatherFloats sets dst[i] to row rows[i] of a float chunk, decoded as
+// FloatReader decodes it.
+func GatherFloats(cv ChunkView, rows []int32, dst []float64) {
+	dst = dst[:len(rows)]
+	switch cv.Enc {
+	case EncConst:
+		x := math.Float64frombits(uint64(cv.Base))
+		for i := range dst {
+			dst[i] = x
+		}
+	case EncDecimal:
+		p := pow10[cv.Exp]
+		switch cv.Width {
+		case 1:
+			gatherDecimals(View[uint8](cv.Data), cv.Base, p, rows, dst)
+		case 2:
+			gatherDecimals(View[uint16](cv.Data), cv.Base, p, rows, dst)
+		default:
+			gatherDecimals(View[uint32](cv.Data), cv.Base, p, rows, dst)
+		}
+	default:
+		d := View[float64](cv.Data)
+		for i, r := range rows {
+			dst[i] = d[r]
+		}
+	}
+}
+
+func gatherDecimals[T Unsigned](d []T, base int64, p float64, rows []int32, dst []float64) {
+	for i, r := range rows {
+		dst[i] = decodeDecimal(base+int64(d[r]), p)
+	}
+}
+
+func decimalReader(cv ChunkView) func(i int) float64 {
+	switch cv.Width {
+	case 1:
+		return decimalReaderOf(View[uint8](cv.Data), cv.Base, pow10[cv.Exp])
+	case 2:
+		return decimalReaderOf(View[uint16](cv.Data), cv.Base, pow10[cv.Exp])
+	default:
+		return decimalReaderOf(View[uint32](cv.Data), cv.Base, pow10[cv.Exp])
+	}
+}
+
+func decimalReaderOf[T Unsigned](d []T, base int64, p float64) func(i int) float64 {
+	return func(i int) float64 { return decodeDecimal(base+int64(d[i]), p) }
 }
 
 // BoolReader returns a function reading row i of a bool chunk.

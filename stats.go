@@ -87,8 +87,11 @@ func addColumnStats(cs *ColumnStats, c *format.Column, seg *format.Segment) {
 		k := &c.Chunks[b]
 		cs.Bytes += int64(k.Data.Len + k.Valid.Len + k.Aux.Len)
 		name := encodingNames[k.Enc]
-		if k.Enc == format.EncFOR {
+		switch k.Enc {
+		case format.EncFOR:
 			name = fmt.Sprintf("for%d", int(k.Width)*8)
+		case format.EncDecimal:
+			name = fmt.Sprintf("dec%d", int(k.Width)*8)
 		}
 		if c.StrKind == format.StrDict && k.Enc != format.EncPlain {
 			name = "dict+" + name
@@ -131,10 +134,8 @@ func (db *DB) Verify(ctx context.Context) error {
 		if err := p.seg.Verify(); err != nil {
 			return fmt.Errorf("columnardb: segment %d of the snapshot: %w", i, err)
 		}
-		for _, c := range snap.schema.Columns {
-			if idx := p.seg.ColumnIndex(c.Name); idx >= 0 && p.seg.Footer.Columns[idx].Type != c.Type {
-				return fmt.Errorf("columnardb: segment %d stores %q as %s, schema says %s: %w", i, c.Name, p.seg.Footer.Columns[idx].Type, c.Type, ErrCorrupt)
-			}
+		if err := checkSegmentTypes(p.seg, snap.schema); err != nil {
+			return fmt.Errorf("columnardb: segment %d of the snapshot: %w", i, err)
 		}
 	}
 	return nil

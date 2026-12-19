@@ -3,6 +3,7 @@ package format
 import (
 	"encoding/binary"
 	"fmt"
+	"math"
 
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
@@ -53,7 +54,7 @@ func encodeFooter(f *Footer) []byte {
 		for j := range c.Chunks {
 			k := &c.Chunks[j]
 			e.u8(k.Enc)
-			e.u8(k.Width)
+			e.u8(packWidth(k))
 			e.sv(k.Base)
 			e.uv(uint64(k.Rows))
 			e.uv(uint64(k.Nulls))
@@ -161,17 +162,26 @@ func (d *dec) count(minBytesEach int) int {
 	return int(n)
 }
 
+// The fewest bytes a column or chunk record takes in the footer: counts are
+// bounded by them, so a footer cannot ask for more records than it holds.
+// A sort key names a column, so each one also stands for a column record.
+const (
+	minColumnBytes  = 38
+	minChunkBytes   = 40
+	minSortKeyBytes = 1 + minColumnBytes
+)
+
 func decodeFooter(b []byte) (*Footer, error) {
 	d := &dec{b: b}
 	f := &Footer{}
 	f.Version = uint32(d.uv())
 	f.Rows = d.uv()
 	f.BlockRows = uint32(d.uv())
-	ns := d.count(1)
+	ns := d.count(minSortKeyBytes)
 	for i := 0; i < ns; i++ {
 		f.SortedBy = append(f.SortedBy, d.str())
 	}
-	nc := d.count(4)
+	nc := d.count(minColumnBytes)
 	f.Columns = make([]Column, nc)
 	for i := 0; i < nc && d.err == nil; i++ {
 		c := &f.Columns[i]
@@ -188,12 +198,12 @@ func decodeFooter(b []byte) (*Footer, error) {
 		c.DictLen = uint32(d.uv())
 		c.DictOffs = d.region()
 		c.DictData = d.region()
-		nk := d.count(20)
+		nk := d.count(minChunkBytes)
 		c.Chunks = make([]Chunk, nk)
 		for j := 0; j < nk && d.err == nil; j++ {
 			k := &c.Chunks[j]
 			k.Enc = d.u8()
-			k.Width = d.u8()
+			unpackWidth(k, d.u8())
 			k.Base = d.sv()
 			k.Rows = uint32(d.uv())
 			k.Nulls = uint32(d.uv())
@@ -211,8 +221,11 @@ func decodeFooter(b []byte) (*Footer, error) {
 	if f.Version != FormatVersion {
 		return nil, fmt.Errorf("unsupported segment format version %d", f.Version)
 	}
-	if f.BlockRows == 0 || f.BlockRows%64 != 0 {
-		return nil, fmt.Errorf("%w: block size %d is not a positive multiple of 64", ErrCorrupt, f.BlockRows)
+	if f.BlockRows == 0 || f.BlockRows%64 != 0 || f.BlockRows > MaxBlockRows {
+		return nil, fmt.Errorf("%w: block size %d is not a multiple of 64 from 64 to %d", ErrCorrupt, f.BlockRows, MaxBlockRows)
+	}
+	if f.Rows > math.MaxInt || (f.Rows > 0 && len(f.Columns) == 0) {
+		return nil, fmt.Errorf("%w: %d rows in %d columns", ErrCorrupt, f.Rows, len(f.Columns))
 	}
 	nb := f.NumBlocks()
 	for i := range f.Columns {
@@ -226,4 +239,21 @@ func decodeFooter(b []byte) (*Footer, error) {
 		}
 	}
 	return f, nil
+}
+
+// packWidth stores a decimal chunk's exponent in the high nibble of its
+// width byte, so the footer layout stays the same for every encoding and
+// older readers fail on the unknown encoding rather than misparse.
+func packWidth(k *Chunk) uint8 {
+	if k.Enc == EncDecimal {
+		return k.Width | k.Exp<<4
+	}
+	return k.Width
+}
+
+func unpackWidth(k *Chunk, b uint8) {
+	k.Width = b
+	if k.Enc == EncDecimal {
+		k.Width, k.Exp = b&0x0f, b>>4
+	}
 }

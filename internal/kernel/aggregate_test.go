@@ -116,3 +116,57 @@ func TestFloat2_Overflow(t *testing.T) {
 		})
 	}
 }
+
+func TestFloat2_MergeInfinite(t *testing.T) {
+	t.Parallel()
+	inf := math.Inf(1)
+	tests := []struct {
+		name     string
+		partials []float64
+		want     float64
+	}{
+		{name: "into zero", partials: []float64{inf}, want: inf},
+		{name: "then finite", partials: []float64{inf, 1}, want: inf},
+		{name: "after rescaled", partials: []float64{math.MaxFloat64, math.MaxFloat64, -inf}, want: -inf},
+		{name: "opposite infinities", partials: []float64{inf, -inf}, want: math.NaN()},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var sum Float2
+			for _, x := range tt.partials {
+				var one Float2
+				one.Add(x)
+				sum.Merge(one)
+			}
+			if got := sum.Value(); got != tt.want && !(math.IsNaN(got) && math.IsNaN(tt.want)) {
+				t.Fatalf("Value() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestFloat2_AddMulInfinite(t *testing.T) {
+	t.Parallel()
+	inf := math.Inf(1)
+	tests := []struct {
+		name string
+		x    float64
+		n    int64
+		want float64
+	}{
+		{name: "positive", x: inf, n: 3, want: inf},
+		{name: "negative", x: -inf, n: 1, want: -inf},
+		{name: "finite overflow", x: math.MaxFloat64, n: 2, want: inf},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			var f Float2
+			f.AddMul(tt.x, tt.n)
+			if got := f.Value(); got != tt.want {
+				t.Fatalf("Value() = %v, want %v", got, tt.want)
+			}
+		})
+	}
+}

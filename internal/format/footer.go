@@ -56,6 +56,11 @@ const (
 	EncPlain uint8 = 2
 	// EncBitmap: bools as an LSB-first bitmap of uint64 words.
 	EncBitmap uint8 = 3
+	// EncDecimal: float64 values that are all decimals with at most Exp
+	// fractional digits. Value = float64(Base + offset) / 10^Exp, with
+	// offsets stored as in EncFOR. The footer packs Exp into the high
+	// nibble of the width byte.
+	EncDecimal uint8 = 4
 )
 
 // String column kinds.
@@ -76,6 +81,7 @@ type Region struct {
 type Chunk struct {
 	Enc      uint8
 	Width    uint8
+	Exp      uint8 // decimal exponent of EncDecimal chunks
 	Base     int64
 	Rows     uint32
 	Nulls    uint32

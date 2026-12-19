@@ -17,6 +17,10 @@ import (
 // is 512 KiB and its selection bitmap is 8 KiB: both stay in L2 cache.
 const DefaultBlockRows = 64 * 1024
 
+// MaxBlockRows bounds a block, and with it every per-block allocation a
+// reader makes, whatever a footer claims.
+const MaxBlockRows = 1 << 20
+
 const regionAlign = 8
 
 // ColumnSpec names and types one column to encode.
@@ -86,8 +90,8 @@ func write(w io.Writer, cols []ColumnSpec, vecs []*vector.Vector, opts WriteOpti
 	if opts.BlockRows == 0 {
 		opts.BlockRows = DefaultBlockRows
 	}
-	if opts.BlockRows <= 0 || opts.BlockRows%64 != 0 {
-		return nil, 0, fmt.Errorf("format: block size %d is not a positive multiple of 64", opts.BlockRows)
+	if opts.BlockRows <= 0 || opts.BlockRows%64 != 0 || opts.BlockRows > MaxBlockRows {
+		return nil, 0, fmt.Errorf("format: block size %d is not a multiple of 64 from 64 to %d", opts.BlockRows, MaxBlockRows)
 	}
 	rows := 0
 	if len(vecs) > 0 {
