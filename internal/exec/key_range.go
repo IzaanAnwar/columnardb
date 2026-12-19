@@ -12,10 +12,11 @@ func (r span) union(o span) span { return span{min(r.lo, o.lo), max(r.hi, o.hi)}
 
 // computedWidth lays out a computed integer key like a column (see
 // packedWidth): by the bounds of its values over the rows of segs, which
-// interval arithmetic derives from their columns' statistics.
-func computedWidth(e *batchExpr, segs []*format.Segment) (width uint, base int64, ok bool) {
+// interval arithmetic derives from their columns' statistics, in steps
+// of n.
+func computedWidth(e *batchExpr, segs []*format.Segment) (width uint, base int64, n uint64, ok bool) {
 	if e.isNull {
-		return 1, 0, true
+		return 1, 0, 1, true
 	}
 	var all span
 	seen := false
@@ -23,7 +24,7 @@ func computedWidth(e *batchExpr, segs []*format.Segment) (width uint, base int64
 		r, isNull, ok := e.spanIn(seg)
 		switch {
 		case !ok:
-			return 0, 0, false
+			return 0, 0, 0, false
 		case isNull:
 		case !seen:
 			all, seen = r, true
@@ -32,9 +33,20 @@ func computedWidth(e *batchExpr, segs []*format.Segment) (width uint, base int64
 		}
 	}
 	if !seen {
-		return 1, 0, true
+		return 1, 0, 1, true
 	}
-	return intWidth(all.lo, all.hi)
+	n = valueStep(e.root)
+	width, _, ok = intWidth(0, int64(uint64(all.hi-all.lo)/n))
+	return width, all.lo, n, ok
+}
+
+// valueStep returns n such that the values of nd differ by multiples of
+// n: date_trunc's are whole units, or whole days from month up.
+func valueStep(nd *exprNode) uint64 {
+	if nd.fn != fnTrunc {
+		return 1
+	}
+	return uint64(unitMillis[min(nd.unit, unitDay)])
 }
 
 // spanIn bounds the values of e over the rows of seg. It reports false

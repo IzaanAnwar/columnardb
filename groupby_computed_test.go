@@ -121,6 +121,7 @@ var computedKeySets = [][]string{
 	{"extract(minute FROM ts)"},
 	{"extract(hour FROM ts)", "s"},
 	{"date_trunc('minute', ts)"},
+	{"date_trunc('second', ts)", "extract(year FROM ts)"},
 	{"date_trunc('month', ts)", "b"},
 	{"date_trunc('year', ts)", "extract(day FROM ts)"},
 	{"i", "extract(second FROM ts)", "s"},
