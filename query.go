@@ -78,7 +78,7 @@ func (db *DB) Query() *Query { return &Query{db: db, spec: plan.Query{Limit: -1}
 func (q *Query) clone() *Query {
 	c := *q
 	c.spec.Columns = append([]string(nil), q.spec.Columns...)
-	c.spec.GroupBy = append([]string(nil), q.spec.GroupBy...)
+	c.spec.GroupBy = append([]plan.Scalar(nil), q.spec.GroupBy...)
 	c.spec.Aggs = append([]plan.Agg(nil), q.spec.Aggs...)
 	c.spec.Order = append([]plan.Order(nil), q.spec.Order...)
 	return &c
@@ -86,20 +86,30 @@ func (q *Query) clone() *Query {
 
 // SQL runs a single-table SELECT:
 //
-//	SELECT * | col, ... | agg(col) [AS name], ...
+//	SELECT * | expr [AS name], ...
 //	FROM anything
-//	[WHERE filter] [GROUP BY col, ...] [ORDER BY col [ASC|DESC], ...]
-//	[LIMIT n] [OFFSET m]
+//	[WHERE filter] [GROUP BY expr, ...] [HAVING condition]
+//	[ORDER BY expr [ASC|DESC], ...] [LIMIT n] [OFFSET m]
 //
 // Filters support =, !=, <>, <, <=, >, >=, [NOT] BETWEEN, [NOT] IN,
 // IS [NOT] NULL, [NOT] LIKE with a pattern of the form 'abc', 'abc%' or
-// '%abc%', and AND, OR, NOT and parentheses. Aggregates are COUNT(*),
-// COUNT, COUNT(DISTINCT col), SUM, AVG, MIN and MAX. There are no joins
-// or expressions: this is a front end for the query builder, not a
-// general SQL engine. As in SQL, a GROUP BY without ORDER BY returns its
-// groups in no particular order, which may differ from run to run.
+// '%abc%', and AND, OR, NOT and parentheses; WHERE compares a column with
+// constants. Aggregates are COUNT(*), COUNT, COUNT(DISTINCT col), SUM,
+// AVG, MIN and MAX, each of a column. In a query that aggregates, SELECT
+// items, HAVING and ORDER BY may use +, -, *, / and % over group columns,
+// aggregates and constants: integer +, - and * fail on overflow, / is
+// float division, and integer % 0 fails. GROUP BY and ORDER BY take a
+// SELECT item's position or alias, and GROUP BY may group by an expression
+// of other group columns, such as GROUP BY x, x - 1. As in SQL, a GROUP BY
+// without ORDER BY returns its groups in no particular order, which may
+// differ from run to run. There are no joins: this is a front end for the
+// query builder, not a general SQL engine.
 func (db *DB) SQL(ctx context.Context, query string) (*Result, error) {
-	spec, err := sql.Parse(query)
+	s := db.Schema()
+	spec, err := sql.Parse(query, func(name string) bool {
+		_, ok := s.Lookup(name)
+		return ok
+	})
 	if err != nil {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
@@ -143,7 +153,10 @@ func (q *Query) Select(columns ...string) *Query {
 // OrderBy to fix one.
 func (q *Query) GroupBy(columns ...string) *Query {
 	c := q.clone()
-	c.spec.GroupBy = append([]string(nil), columns...)
+	c.spec.GroupBy = make([]plan.Scalar, len(columns))
+	for i, name := range columns {
+		c.spec.GroupBy[i] = plan.ColRef{Name: name}
+	}
 	return c
 }
 
@@ -187,12 +200,12 @@ func (q *Query) Run(ctx context.Context) (*Result, error) {
 	if q.spec.Limit < -1 || q.spec.Offset < 0 {
 		return nil, fmt.Errorf("columnardb: limit and offset cannot be negative")
 	}
-	snap, err := q.db.snapshot()
+	snap, err := q.db.e.Snapshot()
 	if err != nil {
 		return nil, err
 	}
-	defer snap.release()
-	t, err := exec.Run(ctx, snap.source(), &q.spec, q.db.opts.parallelism)
+	defer snap.Release()
+	t, err := exec.Run(ctx, exec.Source{Schema: snap.Schema, Parts: snap.Parts}, &q.spec, q.db.parallelism)
 	if err != nil {
 		return nil, fmt.Errorf("columnardb: %w", err)
 	}
@@ -202,12 +215,12 @@ func (q *Query) Run(ctx context.Context) (*Result, error) {
 // Count returns the number of rows the filter selects. Without a filter
 // it reads only segment footers.
 func (q *Query) Count(ctx context.Context) (int64, error) {
-	snap, err := q.db.snapshot()
+	snap, err := q.db.e.Snapshot()
 	if err != nil {
 		return 0, err
 	}
-	defer snap.release()
-	n, err := exec.Count(ctx, snap.source(), q.spec.Filter, q.db.opts.parallelism)
+	defer snap.Release()
+	n, err := exec.Count(ctx, exec.Source{Schema: snap.Schema, Parts: snap.Parts}, q.spec.Filter, q.db.parallelism)
 	if err != nil {
 		return 0, fmt.Errorf("columnardb: %w", err)
 	}

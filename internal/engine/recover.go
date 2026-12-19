@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"fmt"
@@ -25,7 +25,7 @@ func (db *DB) recover() error {
 	if err := db.removeOrphans(synced); err != nil {
 		return err
 	}
-	db.mem = newMemtable(db.man.Schema, db.opts.segmentRows)
+	db.mem = newMemtable(db.man.Schema, db.opts.SegmentRows)
 	dir := filepath.Join(db.dir, walDir)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("columnardb: %w", err)

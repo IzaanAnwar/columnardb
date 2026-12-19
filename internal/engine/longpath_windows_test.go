@@ -1,6 +1,6 @@
 //go:build windows
 
-package columnardb
+package engine
 
 import (
 	"os"
@@ -17,17 +17,17 @@ func TestOpen_LongPath(t *testing.T) {
 	if err := os.MkdirAll(filepath.Dir(dir), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatalf("create at a path of %d characters: %v", len(dir), err)
 	}
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(dir)
+	db, err = Open(dir, Options{})
 	if err != nil {
 		t.Fatalf("open at a path of %d characters: %v", len(dir), err)
 	}
@@ -46,17 +46,17 @@ func TestCreate_ExtendedPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	dir := `\\?\` + filepath.Join(base, "db")
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatalf("create at %s: %v", dir, err)
 	}
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(dir)
+	db, err = Open(dir, Options{})
 	if err != nil {
 		t.Fatalf("open at %s: %v", dir, err)
 	}

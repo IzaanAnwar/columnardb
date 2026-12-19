@@ -4,7 +4,7 @@ import (
 	"fmt"
 	"runtime"
 
-	"github.com/IzaanAnwar/columnardb/internal/format"
+	"github.com/IzaanAnwar/columnardb/internal/engine"
 )
 
 // Durability says when an inserted row survives a crash.
@@ -23,27 +23,25 @@ const (
 	DurabilitySync
 )
 
-const (
-	defaultSegmentRows = 1 << 20
-	maxBlockRows       = 1 << 20
-)
+const maxBlockRows = 1 << 20
 
 type options struct {
-	isReadOnly    bool
-	skipChecksums bool
-	durability    Durability
-	blockRows     int
-	segmentRows   int
-	parallelism   int
+	engine      engine.Options
+	parallelism int
 }
 
 func defaultOptions() options {
-	return options{
-		durability:  DurabilityProcess,
-		blockRows:   format.DefaultBlockRows,
-		segmentRows: defaultSegmentRows,
-		parallelism: runtime.GOMAXPROCS(0),
+	return options{parallelism: runtime.GOMAXPROCS(0)}
+}
+
+func applyOptions(opts []Option) (options, error) {
+	o := defaultOptions()
+	for _, opt := range opts {
+		if err := opt(&o); err != nil {
+			return o, fmt.Errorf("columnardb: %w", err)
+		}
 	}
+	return o, nil
 }
 
 // Option configures Open and Create.
@@ -53,7 +51,7 @@ type Option func(*options) error
 // of read-only handles, in any number of processes, can read while one
 // writer writes; each query sees the latest committed state.
 func ReadOnly() Option {
-	return func(o *options) error { o.isReadOnly = true; return nil }
+	return func(o *options) error { o.engine.ReadOnly = true; return nil }
 }
 
 // WithDurability sets when inserted rows become crash safe. The default is
@@ -63,7 +61,7 @@ func WithDurability(d Durability) Option {
 		if d < DurabilityFlush || d > DurabilitySync {
 			return fmt.Errorf("unknown durability %d", d)
 		}
-		o.durability = d
+		o.engine.Durability = engine.Durability(d)
 		return nil
 	}
 }
@@ -76,7 +74,7 @@ func WithSegmentRows(n int) Option {
 		if n < 1 {
 			return fmt.Errorf("segment rows must be positive, got %d", n)
 		}
-		o.segmentRows = n
+		o.engine.SegmentRows = n
 		return nil
 	}
 }
@@ -88,7 +86,7 @@ func WithBlockRows(n int) Option {
 		if n < 64 || n%64 != 0 || n > maxBlockRows {
 			return fmt.Errorf("block rows must be a multiple of 64 between 64 and %d, got %d", maxBlockRows, n)
 		}
-		o.blockRows = n
+		o.engine.BlockRows = n
 		return nil
 	}
 }
@@ -109,5 +107,5 @@ func WithParallelism(n int) Option {
 // are still verified. Use it only when the storage already guarantees
 // integrity.
 func WithoutChecksums() Option {
-	return func(o *options) error { o.skipChecksums = true; return nil }
+	return func(o *options) error { o.engine.SkipChecksums = true; return nil }
 }

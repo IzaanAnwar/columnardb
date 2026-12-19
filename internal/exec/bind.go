@@ -90,6 +90,8 @@ func bindExpr(s *schema.Schema, e plan.Expr, negate bool) (*node, error) {
 		return bindJunction(s, x.Terms, negate, nodeAnd)
 	case plan.OrExpr:
 		return bindJunction(s, x.Terms, negate, nodeOr)
+	case plan.CompareScalar:
+		return nil, fmt.Errorf("a filter compares a column with constants; other expressions are not supported yet")
 	case nil:
 		return nil, fmt.Errorf("nil filter term")
 	}

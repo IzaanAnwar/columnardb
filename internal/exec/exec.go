@@ -21,13 +21,7 @@ import (
 // names bind to.
 type Source struct {
 	Schema *schema.Schema
-	Parts  []Part
-}
-
-// Part is one segment of a source: committed, or rows still in memory.
-type Part struct {
-	Seg     *format.Segment
-	Deleted bitset.Bits
+	Parts  []format.Part
 }
 
 func (src Source) rows() int {
@@ -109,7 +103,7 @@ func MatchRows(ctx context.Context, src Source, filter plan.Expr, parallelism in
 	if err != nil {
 		return nil, err
 	}
-	index := make(map[*Part]int, len(src.Parts))
+	index := make(map[*format.Part]int, len(src.Parts))
 	for i := range src.Parts {
 		index[&src.Parts[i]] = i
 	}
@@ -132,7 +126,7 @@ func MatchRows(ctx context.Context, src Source, filter plan.Expr, parallelism in
 // blockTask is one block of one part: the unit of parallel work.
 type blockTask struct {
 	index int
-	part  *Part
+	part  *format.Part
 	plan  *segPlan
 	blk   int
 	rows  int

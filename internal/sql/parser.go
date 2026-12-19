@@ -2,6 +2,8 @@ package sql
 
 import (
 	"fmt"
+	"math"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -14,20 +16,31 @@ func ParseFilter(text string) (plan.Expr, error) {
 	if err != nil {
 		return nil, err
 	}
-	p := &sqlParser{toks: toks}
-	e, err := p.expr()
+	p := newParser(toks)
+	e, err := p.condition()
 	if err == nil && p.peek().kind != tokEOF {
 		err = p.errorf("unexpected %q", p.peek().text)
 	}
 	if err != nil {
 		return nil, err
 	}
-	return e, nil
+	if len(p.aggs) > 0 {
+		return nil, fmt.Errorf("sql: a filter cannot contain aggregates")
+	}
+	return lowerFilter(e)
 }
 
 type sqlParser struct {
 	toks []token
 	i    int
+	// aggs holds every aggregate the statement uses, once each: an
+	// aggregate in an expression parses to an AggRef into it.
+	aggs   []plan.Agg
+	aggIdx map[string]int
+}
+
+func newParser(toks []token) *sqlParser {
+	return &sqlParser{toks: toks, aggIdx: map[string]int{}}
 }
 
 func (p *sqlParser) peek() token { return p.toks[p.i] }
@@ -101,62 +114,115 @@ func (p *sqlParser) ident() (string, error) {
 	return t.text, nil
 }
 
-func (p *sqlParser) expr() (plan.Expr, error) {
-	terms := []plan.Expr{}
-	for {
-		e, err := p.andExpr()
+// expr parses an expression: a plan.Scalar for a value, or a plan.Expr
+// for a condition. Precedence, loosest first: OR, AND, NOT, comparisons
+// (and IS, BETWEEN, IN, LIKE), + and -, * / and %, unary minus.
+func (p *sqlParser) expr() (any, error) {
+	return p.junction("OR", p.andExpr, plan.Or)
+}
+
+func (p *sqlParser) andExpr() (any, error) {
+	return p.junction("AND", p.notExpr, plan.And)
+}
+
+func (p *sqlParser) junction(word string, operand func() (any, error), build func(...plan.Expr) plan.Expr) (any, error) {
+	first, err := operand()
+	if err != nil || !p.isKeyword(word) {
+		return first, err
+	}
+	e, err := p.asCondition(first)
+	if err != nil {
+		return nil, err
+	}
+	terms := []plan.Expr{e}
+	for p.acceptKeyword(word) {
+		t, err := operand()
 		if err != nil {
+			return nil, err
+		}
+		if e, err = p.asCondition(t); err != nil {
 			return nil, err
 		}
 		terms = append(terms, e)
-		if !p.acceptKeyword("OR") {
-			break
-		}
 	}
-	if len(terms) == 1 {
-		return terms[0], nil
-	}
-	return plan.Or(terms...), nil
+	return build(terms...), nil
 }
 
-func (p *sqlParser) andExpr() (plan.Expr, error) {
-	terms := []plan.Expr{}
-	for {
-		e, err := p.notExpr()
+func (p *sqlParser) notExpr() (any, error) {
+	if !p.acceptKeyword("NOT") {
+		return p.predicate()
+	}
+	t, err := p.notExpr()
+	if err != nil {
+		return nil, err
+	}
+	e, err := p.asCondition(t)
+	if err != nil {
+		return nil, err
+	}
+	return plan.Not(e), nil
+}
+
+// condition parses an expression that must be a condition.
+func (p *sqlParser) condition() (plan.Expr, error) {
+	t, err := p.expr()
+	if err != nil {
+		return nil, err
+	}
+	return p.asCondition(t)
+}
+
+func (p *sqlParser) asCondition(t any) (plan.Expr, error) {
+	switch x := t.(type) {
+	case plan.Expr:
+		return x, nil
+	case plan.ColRef:
+		return nil, p.errorf("expected a comparison after %q", x.Name)
+	}
+	return nil, p.errorf("expected a comparison")
+}
+
+func (p *sqlParser) asValue(t any) (plan.Scalar, error) {
+	if s, ok := t.(plan.Scalar); ok {
+		return s, nil
+	}
+	return nil, p.errorf("expected a value, not a condition")
+}
+
+// value parses an expression that must be a value.
+func (p *sqlParser) value() (plan.Scalar, error) {
+	t, err := p.additive()
+	if err != nil {
+		return nil, err
+	}
+	return p.asValue(t)
+}
+
+var comparisons = map[string]plan.Op{
+	"=": plan.OpEq, "!=": plan.OpNe, "<>": plan.OpNe, "<": plan.OpLt, "<=": plan.OpLe, ">": plan.OpGt, ">=": plan.OpGe,
+}
+
+func (p *sqlParser) predicate() (any, error) {
+	l, err := p.additive()
+	if err != nil {
+		return nil, err
+	}
+	if t := p.peek(); t.kind == tokSymbol && comparisons[t.text] != plan.OpUnknown {
+		x, err := p.asValue(l)
 		if err != nil {
 			return nil, err
 		}
-		terms = append(terms, e)
-		if !p.acceptKeyword("AND") {
-			break
-		}
-	}
-	if len(terms) == 1 {
-		return terms[0], nil
-	}
-	return plan.And(terms...), nil
-}
-
-func (p *sqlParser) notExpr() (plan.Expr, error) {
-	if p.acceptKeyword("NOT") {
-		e, err := p.notExpr()
+		p.i++
+		y, err := p.value()
 		if err != nil {
 			return nil, err
 		}
-		return plan.Not(e), nil
+		return compare(comparisons[t.text], x, y)
 	}
-	if p.acceptSymbol("(") {
-		e, err := p.expr()
-		if err != nil {
-			return nil, err
-		}
-		return e, p.expectSymbol(")")
+	if !p.isKeyword("IS", "NOT", "BETWEEN", "IN", "LIKE") {
+		return l, nil
 	}
-	return p.predicate()
-}
-
-func (p *sqlParser) predicate() (plan.Expr, error) {
-	col, err := p.ident()
+	x, err := p.asValue(l)
 	if err != nil {
 		return nil, err
 	}
@@ -165,125 +231,295 @@ func (p *sqlParser) predicate() (plan.Expr, error) {
 		if err := p.expectKeyword("NULL"); err != nil {
 			return nil, err
 		}
+		var e plan.Expr = plan.CompareScalar{Op: plan.OpIsNull, Args: []plan.Scalar{x}}
 		if isNot {
-			return plan.NotNull(col), nil
-		}
-		return plan.IsNull(col), nil
-	}
-	isNot := p.acceptKeyword("NOT")
-	e, err := p.keywordPredicate(col)
-	if err != nil || e != nil {
-		if isNot && e != nil {
 			e = plan.Not(e)
 		}
-		return e, err
+		return e, nil
 	}
-	if isNot {
+	isNot := p.acceptKeyword("NOT")
+	e, err := p.keywordPredicate(x)
+	if err != nil {
+		return nil, err
+	}
+	if e == nil {
 		return nil, p.errorf("expected BETWEEN, IN or LIKE after NOT")
 	}
-	return p.comparison(col)
+	if isNot {
+		e = plan.Not(e)
+	}
+	return e, nil
 }
 
-func (p *sqlParser) keywordPredicate(col string) (plan.Expr, error) {
+func (p *sqlParser) keywordPredicate(x plan.Scalar) (plan.Expr, error) {
 	switch {
 	case p.acceptKeyword("BETWEEN"):
-		lo, err := p.literal()
+		lo, err := p.value()
 		if err != nil {
 			return nil, err
 		}
 		if err := p.expectKeyword("AND"); err != nil {
 			return nil, err
 		}
-		hi, err := p.literal()
+		hi, err := p.value()
 		if err != nil {
 			return nil, err
 		}
-		return plan.Between(col, lo, hi), nil
+		return compare(plan.OpBetween, x, lo, hi)
 	case p.acceptKeyword("IN"):
 		if err := p.expectSymbol("("); err != nil {
 			return nil, err
 		}
-		var vals []any
+		args := []plan.Scalar{x}
 		for {
-			v, err := p.literal()
+			v, err := p.value()
 			if err != nil {
 				return nil, err
 			}
-			vals = append(vals, v)
+			args = append(args, v)
 			if !p.acceptSymbol(",") {
 				break
 			}
 		}
-		return plan.In(col, vals...), p.expectSymbol(")")
+		if err := p.expectSymbol(")"); err != nil {
+			return nil, err
+		}
+		return compare(plan.OpIn, args...)
 	case p.acceptKeyword("LIKE"):
 		t := p.next()
 		if t.kind != tokString {
 			return nil, p.errorf("LIKE needs a string pattern")
 		}
-		return likeExpr(col, t.text)
+		return likeExpr(x, t.text)
 	}
 	return nil, nil
 }
 
+func compare(op plan.Op, args ...plan.Scalar) (plan.Expr, error) {
+	for _, a := range args {
+		if c, ok := a.(plan.Const); ok && c.Value == nil {
+			return nil, fmt.Errorf("sql: comparing with NULL is never true; use IS NULL")
+		}
+	}
+	return plan.CompareScalar{Op: op, Args: args}, nil
+}
+
 // likeExpr supports the patterns that map onto the engine's fast paths.
-func likeExpr(col, pattern string) (plan.Expr, error) {
+func likeExpr(x plan.Scalar, pattern string) (plan.Expr, error) {
 	inner := strings.Trim(pattern, "%")
 	if strings.ContainsAny(inner, "%_") {
 		return nil, fmt.Errorf("sql: LIKE supports 'abc', 'abc%%' and '%%abc%%' patterns only, got %q", pattern)
 	}
 	starts, ends := strings.HasPrefix(pattern, "%"), strings.HasSuffix(pattern, "%") && len(pattern) > 1
+	op := plan.OpEq
 	switch {
 	case starts && ends:
-		return plan.Contains(col, inner), nil
+		op = plan.OpContains
 	case ends:
-		return plan.HasPrefix(col, inner), nil
+		op = plan.OpPrefix
 	case starts:
 		return nil, fmt.Errorf("sql: LIKE '%%abc' (suffix) is not supported; use '%%abc%%'")
 	}
-	return plan.Eq(col, inner), nil
+	return compare(op, x, plan.Const{Value: inner})
 }
 
-var comparisons = map[string]func(string, any) plan.Expr{
-	"=": plan.Eq, "!=": plan.Ne, "<>": plan.Ne, "<": plan.Lt, "<=": plan.Le, ">": plan.Gt, ">=": plan.Ge,
+var arithOps = map[string]plan.ArithOp{"+": plan.ArithAdd, "-": plan.ArithSub, "*": plan.ArithMul, "/": plan.ArithDiv, "%": plan.ArithMod}
+
+func (p *sqlParser) additive() (any, error) {
+	return p.arith(p.multiplicative, "+", "-")
 }
 
-func (p *sqlParser) comparison(col string) (plan.Expr, error) {
-	t := p.peek()
-	build, ok := comparisons[t.text]
-	if t.kind != tokSymbol || !ok {
-		return nil, p.errorf("expected a comparison after %q", col)
-	}
-	p.i++
-	v, err := p.literal()
+func (p *sqlParser) multiplicative() (any, error) {
+	return p.arith(p.unary, "*", "/", "%")
+}
+
+func (p *sqlParser) arith(operand func() (any, error), symbols ...string) (any, error) {
+	l, err := operand()
 	if err != nil {
 		return nil, err
 	}
-	return build(col, v), nil
+	for {
+		t := p.peek()
+		if t.kind != tokSymbol || !slices.Contains(symbols, t.text) {
+			return l, nil
+		}
+		x, err := p.asValue(l)
+		if err != nil {
+			return nil, err
+		}
+		p.i++
+		r, err := operand()
+		if err != nil {
+			return nil, err
+		}
+		y, err := p.asValue(r)
+		if err != nil {
+			return nil, err
+		}
+		l = plan.Arith{Op: arithOps[t.text], L: x, R: y}
+	}
 }
 
-func (p *sqlParser) literal() (any, error) {
+func (p *sqlParser) unary() (any, error) {
+	if !p.acceptSymbol("-") {
+		return p.primary()
+	}
+	if t := p.peek(); t.kind == tokNumber {
+		// Negated as text, so -9223372036854775808 stays an integer.
+		p.i++
+		return number("-" + t.text)
+	}
+	t, err := p.unary()
+	if err != nil {
+		return nil, err
+	}
+	x, err := p.asValue(t)
+	if err != nil {
+		return nil, err
+	}
+	if c, ok := x.(plan.Const); ok {
+		switch v := c.Value.(type) {
+		case int64:
+			if v == math.MinInt64 {
+				return nil, fmt.Errorf("sql: -(%d) overflows int64", v)
+			}
+			return plan.Const{Value: -v}, nil
+		case float64:
+			return plan.Const{Value: -v}, nil
+		}
+	}
+	return plan.Neg{X: x}, nil
+}
+
+func number(text string) (plan.Const, error) {
+	if n, err := strconv.ParseInt(text, 10, 64); err == nil {
+		return plan.Const{Value: n}, nil
+	}
+	f, err := strconv.ParseFloat(text, 64)
+	if err != nil {
+		return plan.Const{}, fmt.Errorf("sql: bad number %q", text)
+	}
+	return plan.Const{Value: f}, nil
+}
+
+func (p *sqlParser) primary() (any, error) {
 	t := p.peek()
-	if t.kind == tokEOF {
-		return nil, p.errorf("expected a value")
-	}
-	p.i++
 	switch {
-	case t.kind == tokString:
-		return t.text, nil
 	case t.kind == tokNumber:
-		if n, err := strconv.ParseInt(t.text, 10, 64); err == nil {
-			return n, nil
-		}
-		f, err := strconv.ParseFloat(t.text, 64)
-		if err != nil {
-			return nil, fmt.Errorf("sql: bad number %q", t.text)
-		}
-		return f, nil
+		p.i++
+		return number(t.text)
+	case t.kind == tokString:
+		p.i++
+		return plan.Const{Value: t.text}, nil
 	case t.kind == tokKeyword && (t.text == "TRUE" || t.text == "FALSE"):
-		return t.text == "TRUE", nil
+		p.i++
+		return plan.Const{Value: t.text == "TRUE"}, nil
 	case t.kind == tokKeyword && t.text == "NULL":
-		return nil, fmt.Errorf("sql: comparing with NULL is never true; use IS NULL")
+		p.i++
+		return plan.Const{Value: nil}, nil
+	case p.isKeyword("COUNT", "SUM", "AVG", "MIN", "MAX"):
+		return p.aggregate()
+	case t.kind == tokSymbol && t.text == "(":
+		p.i++
+		e, err := p.expr()
+		if err != nil {
+			return nil, err
+		}
+		return e, p.expectSymbol(")")
+	case t.kind == tokIdent:
+		p.i++
+		next := p.peek()
+		switch {
+		case strings.EqualFold(t.text, "extract") && next.text == "(",
+			strings.EqualFold(t.text, "case") && strings.EqualFold(next.text, "when"):
+			return nil, fmt.Errorf("sql: %s is not supported yet", strings.ToUpper(t.text))
+		case p.acceptSymbol("("):
+			return p.call(t.text)
+		}
+		return plan.ColRef{Name: t.text}, nil
 	}
-	p.i--
 	return nil, p.errorf("expected a value")
+}
+
+func (p *sqlParser) call(name string) (plan.Scalar, error) {
+	c := plan.Call{Fn: strings.ToLower(name)}
+	if p.acceptSymbol(")") {
+		return c, nil
+	}
+	for {
+		a, err := p.value()
+		if err != nil {
+			return nil, err
+		}
+		c.Args = append(c.Args, a)
+		if !p.acceptSymbol(",") {
+			return c, p.expectSymbol(")")
+		}
+	}
+}
+
+var sqlAggs = map[string]plan.AggFunc{"SUM": plan.AggSum, "AVG": plan.AggAvg, "MIN": plan.AggMin, "MAX": plan.AggMax, "COUNT": plan.AggCount}
+
+// aggregate parses an aggregate call into a reference to p.aggs.
+func (p *sqlParser) aggregate() (plan.Scalar, error) {
+	fn := p.next().text
+	if err := p.expectSymbol("("); err != nil {
+		return nil, err
+	}
+	var a plan.Agg
+	switch {
+	case fn == "COUNT" && p.acceptSymbol("*"):
+		a = plan.Agg{Fn: plan.AggCountAll}
+	case p.isKeyword("DISTINCT"):
+		if fn != "COUNT" {
+			return nil, p.errorf("DISTINCT is supported only in COUNT")
+		}
+		p.i++
+		if t := p.peek(); t.kind == tokSymbol && t.text == "*" {
+			return nil, p.errorf("COUNT(DISTINCT *) is not supported; name a column")
+		}
+		col, err := p.ident()
+		if err != nil {
+			return nil, err
+		}
+		a = plan.Agg{Fn: plan.AggCountDistinct, Column: col}
+	default:
+		arg, err := p.value()
+		if err != nil {
+			return nil, err
+		}
+		col, ok := arg.(plan.ColRef)
+		switch {
+		case hasAggregate(arg):
+			return nil, fmt.Errorf("sql: aggregates cannot be nested")
+		case !ok:
+			return nil, fmt.Errorf("sql: %s of an expression is not supported yet", fn)
+		}
+		a = plan.Agg{Fn: sqlAggs[fn], Column: col.Name}
+	}
+	if err := p.expectSymbol(")"); err != nil {
+		return nil, err
+	}
+	key := plan.AggKey(a)
+	i, ok := p.aggIdx[key]
+	if !ok {
+		i = len(p.aggs)
+		p.aggIdx[key] = i
+		p.aggs = append(p.aggs, a)
+	}
+	return plan.AggRef{Index: i}, nil
+}
+
+func hasAggregate(s plan.Scalar) bool {
+	switch x := s.(type) {
+	case plan.AggRef:
+		return true
+	case plan.Arith:
+		return hasAggregate(x.L) || hasAggregate(x.R)
+	case plan.Neg:
+		return hasAggregate(x.X)
+	case plan.Call:
+		return slices.ContainsFunc(x.Args, hasAggregate)
+	}
+	return false
 }

@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"errors"
@@ -6,78 +6,53 @@ import (
 	"slices"
 
 	"github.com/IzaanAnwar/columnardb/internal/schema"
+	"github.com/IzaanAnwar/columnardb/internal/vector"
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
-// Insert appends rows given as maps from column name to value. Missing
-// columns are null. Rows are visible to queries on this DB as soon as
-// Insert returns; see Durability for when they survive a crash.
-func (db *DB) Insert(records ...map[string]any) error {
-	b := db.NewBatch()
-	for i, r := range records {
-		if err := b.AppendRecord(r); err != nil {
-			return fmt.Errorf("columnardb: record %d: %w", i, err)
-		}
-	}
-	return db.InsertBatch(b)
-}
-
-// InsertRow appends one row given in schema order.
-func (db *DB) InsertRow(values ...any) error {
-	b := db.NewBatch()
-	if err := b.AppendRow(values...); err != nil {
-		return fmt.Errorf("columnardb: %w", err)
-	}
-	return db.InsertBatch(b)
-}
-
-// InsertBatch appends every row of b atomically: all of them or none. The
-// batch can be reset and reused afterwards.
+// Insert appends vecs, one or more rows built for schema s, atomically:
+// all of them or none. The vectors must be of equal length and hold no
+// null in a column that is not nullable; Insert copies them.
 //
 // An error from writing the batch to the log wraps ErrBroken: the batch
 // may or may not be durable, even under DurabilitySync, and the DB takes no
 // more writes until reopened, which holds the batch if the log does. Once
 // broken, by this or a failed commit, every write returns ErrBroken. While
-// automatic flushes fail, InsertBatch refuses a batch that would buffer
-// more than four segments' rows, until a flush succeeds.
-func (db *DB) InsertBatch(b *Batch) error {
-	if err := b.validate(); err != nil {
-		return fmt.Errorf("columnardb: %w", err)
-	}
-	if b.Len() == 0 {
-		return nil
-	}
+// automatic flushes fail, Insert refuses a batch that would buffer more
+// than four segments' rows, until a flush succeeds.
+func (db *DB) Insert(s *schema.Schema, vecs []*vector.Vector) error {
+	rows := vecs[0].N
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if err := db.checkWritable(); err != nil {
 		return err
 	}
-	if b.schema.Version != db.man.Schema.Version {
-		return fmt.Errorf("columnardb: batch was built for schema version %d, the schema is now version %d", b.schema.Version, db.man.Schema.Version)
+	if s.Version != db.man.Schema.Version {
+		return fmt.Errorf("columnardb: batch was built for schema version %d, the schema is now version %d", s.Version, db.man.Schema.Version)
 	}
-	if !sameColumns(b.schema, db.man.Schema) {
+	if !sameColumns(s, db.man.Schema) {
 		return errors.New("columnardb: batch was built for another datastore's columns")
 	}
-	if db.flushErr != nil && db.mem.rows+b.Len() > maxBufferedSegments*db.opts.segmentRows {
-		return fmt.Errorf("columnardb: %d rows await a flush that failed, %d more would exceed the buffer: %w", db.mem.rows, b.Len(), db.flushErr)
+	if db.flushErr != nil && db.mem.rows+rows > maxBufferedSegments*db.opts.SegmentRows {
+		return fmt.Errorf("columnardb: %d rows await a flush that failed, %d more would exceed the buffer: %w", db.mem.rows, rows, db.flushErr)
 	}
-	if db.opts.durability != DurabilityFlush {
-		payload := wal.AppendBatch(nil, b.vecs)
+	if db.opts.Durability != DurabilityFlush {
+		payload := wal.AppendBatch(nil, vecs)
 		if len(payload) > wal.MaxRecord {
 			return fmt.Errorf("columnardb: batch takes %d bytes in the log, more than the %d a record holds; insert it in parts", len(payload), wal.MaxRecord)
 		}
-		if err := db.log.Append(payload, db.opts.durability == DurabilitySync); err != nil {
+		if err := db.log.Append(payload, db.opts.Durability == DurabilitySync); err != nil {
 			return db.breakLog(err)
 		}
 	}
-	db.mem.append(b.vecs)
-	if db.mem.rows >= max(db.opts.segmentRows, db.flushAt) {
+	db.mem.append(vecs)
+	if db.mem.rows >= max(db.opts.SegmentRows, db.flushAt) {
 		// The rows are inserted whatever happens here: an error would invite
 		// a retry that inserts them twice. Flush and Close retry a failed
 		// flush and report it; inserts retry after another segment's rows,
 		// and stop once the buffer holds too many.
 		if err := db.flushLocked(); err != nil {
-			db.flushAt = db.mem.rows + db.opts.segmentRows
+			db.flushAt = db.mem.rows + db.opts.SegmentRows
 			db.flushErr = err
 		}
 	}
@@ -105,7 +80,7 @@ func (db *DB) Sync() error {
 	if err := db.checkWritable(); err != nil {
 		return err
 	}
-	if db.opts.durability == DurabilityFlush {
+	if db.opts.Durability == DurabilityFlush {
 		return db.flushLocked()
 	}
 	if err := db.log.Sync(); err != nil {

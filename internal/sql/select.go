@@ -2,225 +2,180 @@ package sql
 
 import (
 	"fmt"
-	"slices"
 	"strconv"
 
 	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
 
-var sqlAggs = map[string]plan.AggFunc{"SUM": plan.AggSum, "AVG": plan.AggAvg, "MIN": plan.AggMin, "MAX": plan.AggMax, "COUNT": plan.AggCount}
-
-// Parse parses a single-table SELECT.
-func Parse(text string) (plan.Query, error) {
+// Parse parses a single-table SELECT. isColumn reports whether a name is
+// a column of the table: a name in GROUP BY or HAVING means the column
+// if there is one, else the SELECT item of that alias.
+func Parse(text string, isColumn func(name string) bool) (plan.Query, error) {
 	toks, err := lexSQL(text)
 	if err != nil {
 		return plan.Query{}, fmt.Errorf("sql: %w", err)
 	}
-	p := &sqlParser{toks: toks}
-	return p.selectStatement()
+	p := newParser(toks)
+	st, err := p.selectStatement()
+	if err != nil {
+		return plan.Query{}, err
+	}
+	b := &binder{statement: st, aggs: p.aggs, isColumn: isColumn}
+	return b.bind()
 }
 
-func (p *sqlParser) selectStatement() (plan.Query, error) {
-	q := plan.Query{Limit: -1}
+type selectItem struct {
+	value plan.Scalar
+	alias string
+}
+
+// clauseTerm is an expression of GROUP BY or ORDER BY, which, when it is a
+// single integer or name, may refer to a SELECT item.
+type clauseTerm struct {
+	value plan.Scalar
+	tok   token
+	alone bool
+	desc  bool
+}
+
+type statement struct {
+	star       bool
+	items      []selectItem
+	filter     plan.Expr
+	grouped    bool
+	groupTerms []clauseTerm
+	having     plan.Expr
+	isAgg      bool
+	orderTerms []clauseTerm
+	orderAggs  int
+	limit, off int
+}
+
+func (p *sqlParser) selectStatement() (*statement, error) {
+	st := &statement{limit: -1}
 	if err := p.expectKeyword("SELECT"); err != nil {
-		return q, err
-	}
-	cols, aggs, items, err := p.selectList()
-	if err != nil {
-		return q, err
-	}
-	if err := p.expectKeyword("FROM"); err != nil {
-		return q, err
-	}
-	if _, err := p.ident(); err != nil {
-		return q, p.errorf("expected a table name")
-	}
-	if p.acceptKeyword("WHERE") {
-		if q.Filter, err = p.expr(); err != nil {
-			return q, err
-		}
-	}
-	if p.acceptKeyword("GROUP") {
-		if q.GroupBy, err = p.byList(); err != nil {
-			return q, err
-		}
-	}
-	if len(aggs) > 0 || len(q.GroupBy) > 0 {
-		q.Aggs = aggs
-		for _, it := range items {
-			i := len(q.GroupBy) + it.Agg
-			if it.Agg < 0 {
-				if i = slices.Index(q.GroupBy, it.Column); i < 0 {
-					return q, fmt.Errorf("sql: %q is neither grouped nor aggregated", it.Column)
-				}
-			}
-			q.Output = append(q.Output, i)
-		}
-	} else {
-		q.Columns = cols
-	}
-	orders, err := p.tail(&q)
-	if err != nil {
-		return q, err
-	}
-	for _, o := range orders {
-		q.Order = append(q.Order, plan.Order{Column: o.Name, IsDesc: o.Desc})
-		if q.Output == nil {
-			if o.IsAgg {
-				return q, plan.AggNotSelected(o)
-			}
-			continue
-		}
-		c, err := plan.ResolveOrder(o, items, q.Output, aggs, q.GroupBy)
-		if err != nil {
-			return q, err
-		}
-		q.OrderAt = append(q.OrderAt, c)
-	}
-	p.acceptSymbol(";")
-	if p.peek().kind != tokEOF {
-		return q, p.errorf("unexpected %q", p.peek().text)
-	}
-	return q, nil
-}
-
-func (p *sqlParser) selectList() (cols []string, aggs []plan.Agg, items []plan.SelectItem, err error) {
-	if p.acceptSymbol("*") {
-		return nil, nil, nil, nil
-	}
-	if p.isKeyword("DISTINCT") {
-		return nil, nil, nil, p.errorf("SELECT DISTINCT is not supported")
-	}
-	for {
-		if p.isKeyword("COUNT", "SUM", "AVG", "MIN", "MAX") {
-			a, err := p.aggregate()
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			items = append(items, plan.SelectItem{Agg: len(aggs)})
-			aggs = append(aggs, a)
-		} else {
-			c, err := p.ident()
-			if err != nil {
-				return nil, nil, nil, err
-			}
-			cols = append(cols, c)
-			items = append(items, plan.SelectItem{Column: c, Agg: -1})
-		}
-		if !p.acceptSymbol(",") {
-			return cols, aggs, items, nil
-		}
-	}
-}
-
-func (p *sqlParser) aggregate() (plan.Agg, error) {
-	fn := p.next().text
-	if err := p.expectSymbol("("); err != nil {
-		return plan.Agg{}, err
-	}
-	var a plan.Agg
-	switch {
-	case fn == "COUNT" && p.acceptSymbol("*"):
-		a = plan.Agg{Fn: plan.AggCountAll}
-	case p.isKeyword("DISTINCT"):
-		if fn != "COUNT" {
-			return plan.Agg{}, p.errorf("DISTINCT is supported only in COUNT")
-		}
-		p.i++
-		if t := p.peek(); t.kind == tokSymbol && t.text == "*" {
-			return plan.Agg{}, p.errorf("COUNT(DISTINCT *) is not supported; name a column")
-		}
-		col, err := p.ident()
-		if err != nil {
-			return plan.Agg{}, err
-		}
-		a = plan.Agg{Fn: plan.AggCountDistinct, Column: col}
-	default:
-		col, err := p.ident()
-		if err != nil {
-			return plan.Agg{}, err
-		}
-		a = plan.Agg{Fn: sqlAggs[fn], Column: col}
-	}
-	if err := p.expectSymbol(")"); err != nil {
-		return plan.Agg{}, err
-	}
-	if p.acceptKeyword("AS") {
-		alias, err := p.ident()
-		if err != nil {
-			return plan.Agg{}, err
-		}
-		a.Alias = alias
-	}
-	return a, nil
-}
-
-func (p *sqlParser) byList() ([]string, error) {
-	if err := p.expectKeyword("BY"); err != nil {
 		return nil, err
 	}
-	var cols []string
-	for {
-		c, err := p.ident()
+	if err := p.selectList(st); err != nil {
+		return nil, err
+	}
+	if err := p.expectKeyword("FROM"); err != nil {
+		return nil, err
+	}
+	if _, err := p.ident(); err != nil {
+		return nil, p.errorf("expected a table name")
+	}
+	if p.acceptKeyword("WHERE") {
+		e, err := p.condition()
 		if err != nil {
 			return nil, err
 		}
-		cols = append(cols, c)
-		if !p.acceptSymbol(",") {
-			return cols, nil
+		if exprHasAggregate(e) {
+			return nil, fmt.Errorf("sql: WHERE cannot contain aggregates; use HAVING")
+		}
+		if st.filter, err = lowerFilter(e); err != nil {
+			return nil, err
 		}
 	}
-}
-
-func (p *sqlParser) tail(q *plan.Query) ([]plan.OrderTarget, error) {
-	var orders []plan.OrderTarget
+	if p.acceptKeyword("GROUP") {
+		if err := p.expectKeyword("BY"); err != nil {
+			return nil, err
+		}
+		st.grouped = true
+		var err error
+		if st.groupTerms, err = p.clauseTerms(false); err != nil {
+			return nil, err
+		}
+	}
+	if p.acceptKeyword("HAVING") {
+		var err error
+		if st.having, err = p.condition(); err != nil {
+			return nil, err
+		}
+	}
+	st.isAgg = len(p.aggs) > 0 || st.grouped || st.having != nil
+	st.orderAggs = len(p.aggs)
 	if p.acceptKeyword("ORDER") {
 		if err := p.expectKeyword("BY"); err != nil {
 			return nil, err
 		}
-		for {
-			o, err := p.orderTarget()
-			if err != nil {
-				return nil, err
+		var err error
+		if st.orderTerms, err = p.clauseTerms(true); err != nil {
+			return nil, err
+		}
+	}
+	if err := p.limits(st); err != nil {
+		return nil, err
+	}
+	p.acceptSymbol(";")
+	if p.peek().kind != tokEOF {
+		return nil, p.errorf("unexpected %q", p.peek().text)
+	}
+	return st, nil
+}
+
+func (p *sqlParser) selectList(st *statement) error {
+	if p.acceptSymbol("*") {
+		st.star = true
+		return nil
+	}
+	if p.isKeyword("DISTINCT") {
+		return p.errorf("SELECT DISTINCT is not supported")
+	}
+	for {
+		v, err := p.value()
+		if err != nil {
+			return err
+		}
+		it := selectItem{value: v}
+		if p.acceptKeyword("AS") {
+			if it.alias, err = p.ident(); err != nil {
+				return err
 			}
+		}
+		st.items = append(st.items, it)
+		if !p.acceptSymbol(",") {
+			return nil
+		}
+	}
+}
+
+func (p *sqlParser) clauseTerms(withDirection bool) ([]clauseTerm, error) {
+	var terms []clauseTerm
+	for {
+		start := p.i
+		v, err := p.value()
+		if err != nil {
+			return nil, err
+		}
+		t := clauseTerm{value: v, tok: p.toks[start], alone: p.i == start+1}
+		if withDirection {
 			if p.acceptKeyword("DESC") {
-				o.Desc = true
+				t.desc = true
 			} else {
 				p.acceptKeyword("ASC")
 			}
-			orders = append(orders, o)
-			if !p.acceptSymbol(",") {
-				break
-			}
+		}
+		terms = append(terms, t)
+		if !p.acceptSymbol(",") {
+			return terms, nil
 		}
 	}
-	if p.acceptKeyword("LIMIT") {
-		n, err := p.count()
-		if err != nil {
-			return nil, err
-		}
-		q.Limit = n
-	}
-	if p.acceptKeyword("OFFSET") {
-		n, err := p.count()
-		if err != nil {
-			return nil, err
-		}
-		q.Offset = n
-	}
-	return orders, nil
 }
 
-// orderTarget accepts a column, an alias, or an aggregate written out in
-// full, such as ORDER BY count(*) DESC.
-func (p *sqlParser) orderTarget() (plan.OrderTarget, error) {
-	if p.isKeyword("COUNT", "SUM", "AVG", "MIN", "MAX") {
-		a, err := p.aggregate()
-		a = a.Unaliased()
-		return plan.OrderTarget{Name: a.Name(), Agg: a, IsAgg: true}, err
+func (p *sqlParser) limits(st *statement) error {
+	var err error
+	if p.acceptKeyword("LIMIT") {
+		if st.limit, err = p.count(); err != nil {
+			return err
+		}
 	}
-	name, err := p.ident()
-	return plan.OrderTarget{Name: name}, err
+	if p.acceptKeyword("OFFSET") {
+		if st.off, err = p.count(); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func (p *sqlParser) count() (int, error) {
@@ -231,4 +186,31 @@ func (p *sqlParser) count() (int, error) {
 	}
 	p.i++
 	return n, nil
+}
+
+func exprHasAggregate(e plan.Expr) bool {
+	found := false
+	walkConditions(e, func(c plan.CompareScalar) {
+		for _, a := range c.Args {
+			found = found || hasAggregate(a)
+		}
+	})
+	return found
+}
+
+func walkConditions(e plan.Expr, fn func(plan.CompareScalar)) {
+	switch x := e.(type) {
+	case plan.AndExpr:
+		for _, t := range x.Terms {
+			walkConditions(t, fn)
+		}
+	case plan.OrExpr:
+		for _, t := range x.Terms {
+			walkConditions(t, fn)
+		}
+	case plan.NotExpr:
+		walkConditions(x.Term, fn)
+	case plan.CompareScalar:
+		fn(x)
+	}
 }

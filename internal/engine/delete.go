@@ -1,27 +1,25 @@
-package columnardb
+package engine
 
 import (
-	"context"
 	"fmt"
 	"os"
 	"slices"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
-	"github.com/IzaanAnwar/columnardb/internal/exec"
 	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
+	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
 
-// Delete removes the rows filter selects and returns how many it removed.
-// It never rewrites data: each affected segment gets a new deletion vector,
-// and the manifest switches to it atomically. Compact reclaims the space.
+// Delete removes rows and returns how many it removed. It flushes buffered
+// rows, then passes match the schema and the committed segments, and match
+// returns the rows of each to delete. It never rewrites data: each affected
+// segment gets a new deletion vector, and the manifest switches to it
+// atomically.
 //
-// Buffered rows are flushed first so they can be deleted too. Inserts wait
-// while a delete runs; queries keep using their snapshots.
-func (db *DB) Delete(ctx context.Context, filter Expr) (int64, error) {
-	if filter == nil {
-		return 0, fmt.Errorf("columnardb: Delete needs a filter; pass And() to delete every row")
-	}
+// Inserts wait while a delete runs, match included, so nothing commits
+// between the match and the delete; snapshots are unaffected.
+func (db *DB) Delete(match func(*schema.Schema, []format.Part) ([]bitset.Bits, error)) (int64, error) {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	if err := db.checkWritable(); err != nil {
@@ -30,20 +28,20 @@ func (db *DB) Delete(ctx context.Context, filter Expr) (int64, error) {
 	if err := db.flushLocked(); err != nil {
 		return 0, err
 	}
-	parts := make([]exec.Part, len(db.segs))
+	parts := make([]format.Part, len(db.segs))
 	for i, s := range db.segs {
-		parts[i] = exec.Part{Seg: s.mapped.seg, Deleted: s.deleted}
+		parts[i] = format.Part{Seg: s.mapped.seg, Deleted: s.deleted}
 	}
-	hits, err := exec.MatchRows(ctx, exec.Source{Schema: db.man.Schema, Parts: parts}, filter, db.opts.parallelism)
+	hits, err := match(db.man.Schema, parts)
 	if err != nil {
-		return 0, fmt.Errorf("columnardb: %w", err)
+		return 0, err
 	}
 	return db.commitDeletes(parts, hits)
 }
 
 // commitDeletes adds hits, the newly deleted rows of each committed
 // segment, to its deletion vector.
-func (db *DB) commitDeletes(parts []exec.Part, hits []bitset.Bits) (int64, error) {
+func (db *DB) commitDeletes(parts []format.Part, hits []bitset.Bits) (int64, error) {
 	if !slices.ContainsFunc(hits, func(h bitset.Bits) bool { return h != nil }) {
 		return 0, nil
 	}

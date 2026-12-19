@@ -75,7 +75,11 @@ func TestGroupBuffers_ReuseLeaksNothing(t *testing.T) {
 	for round := range 2 {
 		for _, keys := range keySets {
 			for _, par := range []int{1, 2, 8} {
-				q := &plan.Query{GroupBy: keys, Aggs: aggs, Limit: -1}
+				groupBy := make([]plan.Scalar, len(keys))
+				for i, k := range keys {
+					groupBy[i] = plan.ColRef{Name: k}
+				}
+				q := &plan.Query{GroupBy: groupBy, Aggs: aggs, Limit: -1}
 				before := groupBuffersInUse.Load()
 				if _, err := Run(newCancelAfter(3+round), src, q, par); !errors.Is(err, context.Canceled) {
 					t.Fatalf("keys %v parallelism %d: cancelled query: err = %v", keys, par, err)

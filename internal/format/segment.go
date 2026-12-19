@@ -11,6 +11,7 @@ import (
 	"sync/atomic"
 	"unsafe"
 
+	"github.com/IzaanAnwar/columnardb/internal/bitset"
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
 )
@@ -29,6 +30,13 @@ type Segment struct {
 	dicts      []*Dict
 	dictErrs   []error
 	skipChecks bool
+}
+
+// Part is a segment as a reader scans it: its rows less those its deletion
+// vector marks. Rows still in memory are parts with no deletions.
+type Part struct {
+	Seg     *Segment
+	Deleted bitset.Bits
 }
 
 // ChunkView is a chunk with its regions resolved to bytes.

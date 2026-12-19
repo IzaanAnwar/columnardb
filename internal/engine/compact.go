@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"context"
@@ -17,7 +17,8 @@ const (
 	deletedFractionLimit = 5
 )
 
-// CompactStats reports what Compact did.
+// CompactStats reports what Compact did. columnardb.CompactStats converts
+// from it.
 type CompactStats struct {
 	SegmentsBefore int
 	SegmentsAfter  int
@@ -57,7 +58,7 @@ func (db *DB) Compact(ctx context.Context) (CompactStats, error) {
 	}()
 
 	stats := CompactStats{SegmentsBefore: len(base.Segments)}
-	runs := planCompaction(base.Segments, db.opts.segmentRows)
+	runs := planCompaction(base.Segments, db.opts.SegmentRows)
 	if len(runs) == 0 {
 		stats.SegmentsAfter = stats.SegmentsBefore
 		return stats, nil
@@ -137,8 +138,8 @@ func (db *DB) rewriteRun(m *manifest.Manifest, run []*liveSegment) ([]manifest.S
 		}
 	}
 	var out []manifest.Segment
-	for from := 0; from < vecs[0].N; from += db.opts.segmentRows {
-		n := min(db.opts.segmentRows, vecs[0].N-from)
+	for from := 0; from < vecs[0].N; from += db.opts.SegmentRows {
+		n := min(db.opts.SegmentRows, vecs[0].N-from)
 		part := make([]*vector.Vector, len(vecs))
 		for i, v := range vecs {
 			part[i] = v.Slice(from, n)

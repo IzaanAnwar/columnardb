@@ -1,10 +1,10 @@
-// Package columnardb is an embedded, append-only, columnar store for
-// analytical queries over structured data, in pure Go.
+// Package engine stores a datastore: it opens, locks and recovers one,
+// logs and buffers inserts, flushes them to segments, deletes, compacts
+// and alters, and hands out snapshots for queries to read.
 //
-// Data lives in immutable segment files under one directory. A single
-// writer appends rows; any number of readers, in this process or others,
-// query consistent snapshots without ever blocking it or each other.
-package columnardb
+// It knows nothing of queries. Snapshots carry the parts a reader scans,
+// and Delete asks its caller which rows of them to delete.
+package engine
 
 import (
 	"errors"
@@ -15,6 +15,7 @@ import (
 	"sync"
 	"sync/atomic"
 
+	"github.com/IzaanAnwar/columnardb/internal/format"
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
 	"github.com/IzaanAnwar/columnardb/internal/schema"
@@ -27,12 +28,66 @@ const (
 	lockFile    = "LOCK"
 
 	maxBufferedSegments = 4
+
+	defaultSegmentRows = 1 << 20
 )
+
+// Errors columnardb exports and documents.
+var (
+	ErrClosed   = errors.New("columnardb: closed")
+	ErrReadOnly = errors.New("columnardb: read-only")
+	ErrExists   = errors.New("columnardb: datastore already exists")
+	ErrNotFound = errors.New("columnardb: no datastore")
+	ErrBroken   = errors.New("columnardb: the datastore handle can no longer write; reopen it")
+)
+
+// errEmptyPath keeps an empty path from meaning the working directory.
+var errEmptyPath = errors.New("columnardb: the datastore path is empty")
+
+// Durability says when an inserted row survives a crash.
+type Durability uint8
+
+// The values match columnardb.Durability's, which converts to this type.
+const (
+	durabilityUnknown Durability = iota
+	// DurabilityFlush keeps no log: rows are durable once a flush writes
+	// them to a segment.
+	DurabilityFlush
+	// DurabilityProcess writes every insert to the log before returning.
+	DurabilityProcess
+	// DurabilitySync fsyncs every insert to the log before returning.
+	DurabilitySync
+)
+
+// Options configures Open and Create. A zero field takes its default.
+type Options struct {
+	ReadOnly      bool
+	SkipChecksums bool
+	// Durability defaults to DurabilityProcess.
+	Durability Durability
+	// BlockRows defaults to format.DefaultBlockRows.
+	BlockRows int
+	// SegmentRows defaults to 1,048,576.
+	SegmentRows int
+}
+
+func (o Options) withDefaults() Options {
+	if o.Durability == durabilityUnknown {
+		o.Durability = DurabilityProcess
+	}
+	if o.BlockRows == 0 {
+		o.BlockRows = format.DefaultBlockRows
+	}
+	if o.SegmentRows == 0 {
+		o.SegmentRows = defaultSegmentRows
+	}
+	return o
+}
 
 // DB is an open datastore. It is safe for concurrent use.
 type DB struct {
 	dir  string
-	opts options
+	opts Options
 	lock *fsutil.Lock
 
 	// mu guards the fields below. Queries hold it only long enough to take
@@ -65,43 +120,14 @@ type DB struct {
 	isClosing   atomic.Bool
 }
 
-// Schema describes a datastore's columns.
-type Schema = schema.Schema
-
-// Column describes one column.
-type Column = schema.Column
-
-// ColumnType is a column's data type.
-type ColumnType = schema.ColumnType
-
-// Column types.
-const (
-	Int64     = schema.TypeInt64
-	Float64   = schema.TypeFloat64
-	Bool      = schema.TypeBool
-	String    = schema.TypeString
-	Timestamp = schema.TypeTimestamp
-)
-
-// errEmptyPath keeps an empty path from meaning the working directory.
-var errEmptyPath = errors.New("columnardb: the datastore path is empty")
-
-// Create makes a new datastore in dir and opens it for writing. It makes
-// dir itself, or takes it over if it is empty or holds only what a failed
-// Create left, but not the directories above it: if dir's parent does not
-// exist, it fails with ErrNotFound. It
-// syncs that parent, so the datastore survives a crash once Create returns
-// if the parent's own entry does; a caller that made the parent makes it
-// durable.
-func Create(dir string, s *Schema, opts ...Option) (*DB, error) {
+// Create makes a new datastore in dir, but not the directories above it,
+// and opens it for writing.
+func Create(dir string, s *schema.Schema, o Options) (*DB, error) {
 	if dir == "" {
 		return nil, errEmptyPath
 	}
-	o, err := applyOptions(opts)
-	if err != nil {
-		return nil, err
-	}
-	if o.isReadOnly {
+	o = o.withDefaults()
+	if o.ReadOnly {
 		return nil, fmt.Errorf("columnardb: cannot create a datastore read-only")
 	}
 	s = s.Clone()
@@ -189,23 +215,18 @@ func checkLeftovers(dir string) error {
 }
 
 // Open opens an existing datastore. Without ReadOnly it takes the writer
-// lock and fails with ErrLocked if another process holds it. It fails with
-// ErrNotFound if dir holds no datastore, ErrCorrupt if the datastore fails
-// a checksum or structural check, and ErrUnsupportedFormat if a newer
-// release wrote it.
-func Open(dir string, opts ...Option) (*DB, error) {
+// lock.
+func Open(dir string, o Options) (*DB, error) {
 	if dir == "" {
 		return nil, errEmptyPath
 	}
-	o, err := applyOptions(opts)
-	if err != nil {
-		return nil, err
-	}
+	o = o.withDefaults()
 	if _, err := os.Stat(filepath.Join(dir, manifest.FileName)); errors.Is(err, os.ErrNotExist) {
 		return nil, ErrNotFound
 	}
 	var lock *fsutil.Lock
-	if !o.isReadOnly {
+	if !o.ReadOnly {
+		var err error
 		if lock, err = fsutil.TryLock(filepath.Join(dir, lockFile)); err != nil {
 			return nil, fmt.Errorf("columnardb: %w", err)
 		}
@@ -213,17 +234,7 @@ func Open(dir string, opts ...Option) (*DB, error) {
 	return open(dir, o, lock)
 }
 
-func applyOptions(opts []Option) (options, error) {
-	o := defaultOptions()
-	for _, opt := range opts {
-		if err := opt(&o); err != nil {
-			return o, fmt.Errorf("columnardb: %w", err)
-		}
-	}
-	return o, nil
-}
-
-func open(dir string, o options, lock *fsutil.Lock) (*DB, error) {
+func open(dir string, o Options, lock *fsutil.Lock) (*DB, error) {
 	db := &DB{dir: dir, opts: o, lock: lock}
 	fail := func(err error) (*DB, error) {
 		db.releaseSegments()
@@ -239,7 +250,7 @@ func open(dir string, o options, lock *fsutil.Lock) (*DB, error) {
 		return fail(err)
 	}
 	db.nextSegID.Store(db.man.NextSegmentID)
-	if !o.isReadOnly {
+	if !o.ReadOnly {
 		if err := db.recover(); err != nil {
 			return fail(err)
 		}
@@ -248,7 +259,7 @@ func open(dir string, o options, lock *fsutil.Lock) (*DB, error) {
 }
 
 // Schema returns a copy of the current schema.
-func (db *DB) Schema() *Schema {
+func (db *DB) Schema() *schema.Schema {
 	db.mu.Lock()
 	defer db.mu.Unlock()
 	return db.man.Schema.Clone()
@@ -258,12 +269,9 @@ func (db *DB) Schema() *Schema {
 func (db *DB) Dir() string { return db.dir }
 
 // Close flushes buffered rows, releases the writer lock and closes every
-// segment. Queries still running keep their snapshot until they finish. A
-// writer broken by a failed commit or log write flushes nothing and
-// returns that error, which wraps ErrBroken; under DurabilitySync the
-// outcome of the batch that failed is unknown until the datastore is
-// reopened. A Close that finds another under way waits for it and returns
-// its result.
+// segment; snapshots still held keep theirs. A broken writer flushes
+// nothing and returns why it broke. A Close that finds another under way
+// waits for it and returns its result.
 func (db *DB) Close() error {
 	db.mu.Lock()
 	if db.isClosed {
@@ -274,7 +282,7 @@ func (db *DB) Close() error {
 	}
 	defer db.mu.Unlock()
 	var errs []error
-	if !db.opts.isReadOnly {
+	if !db.opts.ReadOnly {
 		if db.broken == nil {
 			errs = append(errs, db.flushLocked())
 		} else {
@@ -303,7 +311,7 @@ func (db *DB) checkWritable() error {
 	if db.isClosed {
 		return ErrClosed
 	}
-	if db.opts.isReadOnly {
+	if db.opts.ReadOnly {
 		return ErrReadOnly
 	}
 	return db.broken

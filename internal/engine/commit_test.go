@@ -1,4 +1,4 @@
-package columnardb
+package engine
 
 import (
 	"context"
@@ -14,6 +14,7 @@ import (
 
 	"github.com/IzaanAnwar/columnardb/internal/fsutil"
 	"github.com/IzaanAnwar/columnardb/internal/manifest"
+	"github.com/IzaanAnwar/columnardb/internal/schema"
 	"github.com/IzaanAnwar/columnardb/internal/wal"
 )
 
@@ -75,12 +76,12 @@ func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
 		name := map[bool]string{true: "directory sync fails", false: "manifest fails to load"}[unsynced]
 		t.Run(name, func(t *testing.T) {
 			dir := t.TempDir()
-			db, err := Create(dir, tinySchema)
+			db, err := Create(dir, tinySchema, Options{})
 			if err != nil {
 				t.Fatal(err)
 			}
 			for i := 0; i < 100; i++ {
-				if err := db.InsertRow(int64(i), "x"); err != nil {
+				if err := insertRow(db, int64(i), "x"); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -96,7 +97,7 @@ func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
 			if err := db.Close(); !errors.Is(err, flushErr) {
 				t.Fatalf("close of the broken writer: %v, want the commit's error %v", err, flushErr)
 			}
-			db, err = Open(dir)
+			db, err = Open(dir, Options{})
 			if err != nil {
 				t.Fatalf("reopen after a failed commit: %v", err)
 			}
@@ -113,11 +114,11 @@ func TestCommit_FailureAfterPublishKeepsFiles(t *testing.T) {
 // Close reports why the writer broke.
 func TestClose_BrokenWriterClosesItsLog(t *testing.T) {
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	restore := failAfterPublish(t, dir, false)
@@ -134,7 +135,7 @@ func TestClose_BrokenWriterClosesItsLog(t *testing.T) {
 	if err := log.Sync(); !errors.Is(err, os.ErrClosed) {
 		t.Errorf("log after close: %v, want it closed", err)
 	}
-	db, err = Open(dir)
+	db, err = Open(dir, Options{})
 	if err != nil {
 		t.Fatalf("reopen in the same process: %v", err)
 	}
@@ -151,12 +152,12 @@ func TestClose_BrokenWriterClosesItsLog(t *testing.T) {
 // inserts: a reopen would discard them with it.
 func TestCommit_ErrorAfterPublishBreaksTheWriter(t *testing.T) {
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	db, err := Create(dir, tinySchema, Options{Durability: DurabilitySync})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	old := fsutil.Full
@@ -176,7 +177,7 @@ func TestCommit_ErrorAfterPublishBreaksTheWriter(t *testing.T) {
 		t.Fatal("flush succeeded although its segment could not be loaded")
 	}
 	fsutil.Full = old
-	if err := db.InsertRow(int64(2), "y"); err == nil {
+	if err := insertRow(db, int64(2), "y"); err == nil {
 		t.Fatal("insert accepted after a commit failed past publication")
 	}
 }
@@ -185,11 +186,11 @@ func TestCommit_FailedLogRotationLosesNoAcknowledgedInsert(t *testing.T) {
 	t.Parallel()
 	skipWithoutPermissions(t)
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.InsertRow(int64(1), "before"); err != nil {
+	if err := insertRow(db, int64(1), "before"); err != nil {
 		t.Fatal(err)
 	}
 	walPath := filepath.Join(dir, walDir)
@@ -197,11 +198,11 @@ func TestCommit_FailedLogRotationLosesNoAcknowledgedInsert(t *testing.T) {
 	_ = db.Flush()
 	chmod(t, walPath, 0o755)
 	acknowledged := int64(1)
-	if err := db.InsertRow(int64(2), "after"); err == nil {
+	if err := insertRow(db, int64(2), "after"); err == nil {
 		acknowledged++
 	}
 	crash(t, db)
-	db, err = Open(dir)
+	db, err = Open(dir, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -215,24 +216,24 @@ func TestInsert_FailedAutoFlushDoesNotInviteDuplicates(t *testing.T) {
 	t.Parallel()
 	skipWithoutPermissions(t)
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithSegmentRows(1))
+	db, err := Create(dir, tinySchema, Options{SegmentRows: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	segs := filepath.Join(dir, segmentsDir)
 	chmod(t, segs, 0o500)
-	err = db.InsertRow(int64(7), "once")
+	err = insertRow(db, int64(7), "once")
 	chmod(t, segs, 0o755)
 	if err != nil {
-		if err := db.InsertRow(int64(7), "once"); err != nil {
+		if err := insertRow(db, int64(7), "once"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := db.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	if n := countRows(t, db, Eq("id", 7)); n != 1 {
+	if n := countRows(t, db, idIs(7)); n != 1 {
 		t.Fatalf("rows with id 7 = %d, want 1 (an accepted insert reported an error and was retried)", n)
 	}
 }
@@ -243,7 +244,7 @@ func TestInsert_PersistentFlushFailureStopsInserts(t *testing.T) {
 	t.Parallel()
 	skipWithoutPermissions(t)
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithSegmentRows(1))
+	db, err := Create(dir, tinySchema, Options{SegmentRows: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -251,11 +252,11 @@ func TestInsert_PersistentFlushFailureStopsInserts(t *testing.T) {
 	segs := filepath.Join(dir, segmentsDir)
 	chmod(t, segs, 0o500)
 	for i := 0; i < 4; i++ {
-		if err := db.InsertRow(int64(i), "accepted"); err != nil {
+		if err := insertRow(db, int64(i), "accepted"); err != nil {
 			t.Fatalf("insert %d: %v", i, err)
 		}
 	}
-	err = db.InsertRow(int64(4), "refused")
+	err = insertRow(db, int64(4), "refused")
 	chmod(t, segs, 0o755)
 	if !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("insert past four segments' rows: %v, want the flush's error", err)
@@ -263,7 +264,7 @@ func TestInsert_PersistentFlushFailureStopsInserts(t *testing.T) {
 	if err := db.Flush(); err != nil {
 		t.Fatal(err)
 	}
-	if err := db.InsertRow(int64(4), "after the flush"); err != nil {
+	if err := insertRow(db, int64(4), "after the flush"); err != nil {
 		t.Fatalf("insert after a successful flush: %v", err)
 	}
 	if n := countRows(t, db); n != 5 {
@@ -279,7 +280,7 @@ func TestInsert_PersistentFlushFailureRefusesALargeBatch(t *testing.T) {
 	t.Parallel()
 	skipWithoutPermissions(t)
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithSegmentRows(1), WithDurability(DurabilityFlush))
+	db, err := Create(dir, tinySchema, Options{SegmentRows: 1, Durability: DurabilityFlush})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -287,16 +288,14 @@ func TestInsert_PersistentFlushFailureRefusesALargeBatch(t *testing.T) {
 	segs := filepath.Join(dir, segmentsDir)
 	chmod(t, segs, 0o500)
 	defer chmod(t, segs, 0o755)
-	if err := db.InsertRow(int64(0), "accepted"); err != nil {
+	if err := insertRow(db, int64(0), "accepted"); err != nil {
 		t.Fatal(err)
 	}
-	b := db.NewBatch()
+	var rows [][]any
 	for i := 1; i <= 10; i++ {
-		if err := b.AppendRow(int64(i), "refused"); err != nil {
-			t.Fatal(err)
-		}
+		rows = append(rows, []any{int64(i), "refused"})
 	}
-	err = db.InsertBatch(b)
+	err = insertRows(db, rows...)
 	if !errors.Is(err, os.ErrPermission) {
 		t.Fatalf("a batch past four segments' rows: %v, want the flush's error", err)
 	}
@@ -307,11 +306,11 @@ func TestInsert_PersistentFlushFailureRefusesALargeBatch(t *testing.T) {
 
 func TestInsert_FailedLogSyncBreaksTheWriter(t *testing.T) {
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	db, err := Create(dir, tinySchema, Options{Durability: DurabilitySync})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := db.InsertRow(int64(1), "synced"); err != nil {
+	if err := insertRow(db, int64(1), "synced"); err != nil {
 		t.Fatal(err)
 	}
 	old := fsutil.Full
@@ -322,26 +321,26 @@ func TestInsert_FailedLogSyncBreaksTheWriter(t *testing.T) {
 		}
 		return old(f)
 	}
-	failed := db.InsertRow(int64(2), "unknown")
+	failed := insertRow(db, int64(2), "unknown")
 	fsutil.Full = old
 	if !errors.Is(failed, syscall.EIO) {
 		t.Fatalf("insert whose log sync failed: %v, want EIO", failed)
 	}
-	if err := db.InsertRow(int64(3), "refused"); !errors.Is(err, syscall.EIO) {
+	if err := insertRow(db, int64(3), "refused"); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("insert after a failed log sync: %v, want the sync's error", err)
 	}
 	if err := db.Close(); !errors.Is(err, syscall.EIO) {
 		t.Fatalf("close: %v, want the sync's error", err)
 	}
-	db, err = Open(dir)
+	db, err = Open(dir, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if n := countRows(t, db, Eq("id", 3)); n != 0 {
+	if n := countRows(t, db, idIs(3)); n != 0 {
 		t.Fatalf("the refused insert is in the datastore %d times", n)
 	}
-	if n := countRows(t, db, Eq("id", 1)); n != 1 {
+	if n := countRows(t, db, idIs(1)); n != 1 {
 		t.Fatalf("rows with id 1 = %d, want 1", n)
 	}
 }
@@ -353,20 +352,20 @@ func TestCommit_SucceedsWhileReadersHoldFilesOpen(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithSegmentRows(100))
+	db, err := Create(dir, tinySchema, Options{SegmentRows: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
 	for i := 0; i < 2; i++ {
-		if err := db.InsertRow(int64(i), "x"); err != nil {
+		if err := insertRow(db, int64(i), "x"); err != nil {
 			t.Fatal(err)
 		}
 		if err := db.Flush(); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := db.Delete(ctx, Eq("id", 0)); err != nil {
+	if _, err := deleteWhere(db, idIs(0)); err != nil {
 		t.Fatal(err)
 	}
 	held := []string{filepath.Join(dir, manifest.FileName)}
@@ -383,7 +382,7 @@ func TestCommit_SucceedsWhileReadersHoldFilesOpen(t *testing.T) {
 		}
 		defer f.Close()
 	}
-	if err := db.InsertRow(int64(2), "x"); err != nil {
+	if err := insertRow(db, int64(2), "x"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Flush(); err != nil {
@@ -413,17 +412,17 @@ func TestCreate_UnderAnExecuteOnlyParent(t *testing.T) {
 	chmod(t, parent, 0o311)
 	t.Cleanup(func() { chmod(t, parent, 0o755) })
 	dir := filepath.Join(parent, "db")
-	db, err := Create(dir, tinySchema)
+	db, err := Create(dir, tinySchema, Options{})
 	if err != nil {
 		t.Fatalf("create under an execute-only parent: %v", err)
 	}
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	db, err = Open(dir)
+	db, err = Open(dir, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -440,12 +439,12 @@ func TestCommit_UnreadableSegmentsDirectoryFailsTheFlush(t *testing.T) {
 	t.Parallel()
 	skipWithoutPermissions(t)
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithDurability(DurabilitySync))
+	db, err := Create(dir, tinySchema, Options{Durability: DurabilitySync})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	if err := db.InsertRow(int64(1), "x"); err != nil {
+	if err := insertRow(db, int64(1), "x"); err != nil {
 		t.Fatal(err)
 	}
 	logPath := wal.Path(filepath.Join(dir, walDir), db.log.Seq())
@@ -463,23 +462,24 @@ func TestCommit_UnreadableSegmentsDirectoryFailsTheFlush(t *testing.T) {
 
 func TestInsertBatch_RejectsBatchFromAnotherLayout(t *testing.T) {
 	t.Parallel()
-	ab := &Schema{Columns: []Column{{Name: "a", Type: Int64}, {Name: "b", Type: Int64}}}
-	ba := &Schema{Columns: []Column{{Name: "b", Type: Int64}, {Name: "a", Type: Int64}}}
-	first, err := Create(t.TempDir(), ab)
+	ab := &schema.Schema{Columns: []schema.Column{{Name: "a", Type: schema.TypeInt64}, {Name: "b", Type: schema.TypeInt64}}}
+	ba := &schema.Schema{Columns: []schema.Column{{Name: "b", Type: schema.TypeInt64}, {Name: "a", Type: schema.TypeInt64}}}
+	first, err := Create(t.TempDir(), ab, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer first.Close()
-	second, err := Create(t.TempDir(), ba)
+	second, err := Create(t.TempDir(), ba, Options{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer second.Close()
-	b := first.NewBatch()
-	if err := b.AppendRow(int64(1), int64(2)); err != nil {
+	s := first.Schema()
+	vecs, err := vectorsOf(s, []any{int64(1), int64(2)})
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err := second.InsertBatch(b); err == nil {
+	if err := second.Insert(s, vecs); err == nil {
 		t.Fatal("a batch laid out as (a, b) was inserted into a datastore laid out as (b, a)")
 	}
 }
@@ -492,7 +492,7 @@ func TestCreate_RefusesARootHoldingOtherFiles(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "notes.txt"), []byte("mine"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if db, err := Create(dir, tinySchema); err == nil {
+	if db, err := Create(dir, tinySchema, Options{}); err == nil {
 		db.Close()
 		t.Fatal("Create took over a directory holding notes.txt")
 	}
@@ -519,7 +519,7 @@ func TestCreate_RefusesARootHoldingOtherFiles(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	db, err := Create(retry, tinySchema)
+	db, err := Create(retry, tinySchema, Options{})
 	if err != nil {
 		t.Fatalf("Create over what a failed Create left: %v", err)
 	}
@@ -538,7 +538,7 @@ func TestCreate_LeavesForeignFilesAlone(t *testing.T) {
 	if err := os.WriteFile(notes, []byte("mine"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if db, err := Create(dir, tinySchema); err == nil {
+	if db, err := Create(dir, tinySchema, Options{}); err == nil {
 		_ = db.Close()
 	}
 	if _, err := os.Stat(notes); err != nil {
@@ -565,12 +565,12 @@ func (c *pausingContext) Err() error {
 func TestCompact_CloseDuringCompactionLeavesTheNextWriterAlone(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithSegmentRows(100))
+	db, err := Create(dir, tinySchema, Options{SegmentRows: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 3; i++ {
-		if err := db.InsertRow(int64(i), "small"); err != nil {
+		if err := insertRow(db, int64(i), "small"); err != nil {
 			t.Fatal(err)
 		}
 		if err := db.Flush(); err != nil {
@@ -591,11 +591,11 @@ func TestCompact_CloseDuringCompactionLeavesTheNextWriterAlone(t *testing.T) {
 	}()
 	select {
 	case <-closed:
-		next, err := Open(dir)
+		next, err := Open(dir, Options{})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := next.InsertRow(int64(99), "next writer"); err != nil {
+		if err := insertRow(next, int64(99), "next writer"); err != nil {
 			t.Fatal(err)
 		}
 		if err := next.Flush(); err != nil {
@@ -609,7 +609,7 @@ func TestCompact_CloseDuringCompactionLeavesTheNextWriterAlone(t *testing.T) {
 		<-closed
 		<-compacted
 	}
-	db, err = Open(dir)
+	db, err = Open(dir, Options{})
 	if err != nil {
 		t.Fatalf("reopen: %v", err)
 	}
@@ -624,12 +624,12 @@ func TestCompact_CloseDuringCompactionLeavesTheNextWriterAlone(t *testing.T) {
 func TestClose_ConcurrentCloseWaitsForTheFirst(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
-	db, err := Create(dir, tinySchema, WithSegmentRows(100))
+	db, err := Create(dir, tinySchema, Options{SegmentRows: 100})
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i := 0; i < 2; i++ {
-		if err := db.InsertRow(int64(i), "small"); err != nil {
+		if err := insertRow(db, int64(i), "small"); err != nil {
 			t.Fatal(err)
 		}
 		if err := db.Flush(); err != nil {
@@ -653,7 +653,7 @@ func TestClose_ConcurrentCloseWaitsForTheFirst(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatalf("second close: %v", err)
 	}
-	next, err := Open(dir)
+	next, err := Open(dir, Options{})
 	if err != nil {
 		t.Fatalf("open after the second close returned: %v", err)
 	}
