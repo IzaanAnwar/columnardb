@@ -54,7 +54,7 @@ func TestLoadSchema_MalformedJSON(t *testing.T) {
 		t.Fatalf("Expected error for malformed JSON")
 	}
 
-	if !strings.Contains(err.Error(), "Failed to parse schema json") {
+	if !strings.Contains(err.Error(), "parse schema json") {
 		t.Fatalf("Expected JSON parsing error, got: %v", err)
 	}
 }
@@ -98,7 +98,7 @@ func TestLoadSchema_InvalidSchema_DuplicateColumns(t *testing.T) {
 		t.Fatalf("Expected error for duplicate columns")
 	}
 
-	if !strings.Contains(err.Error(), "Duplicate column name") {
+	if !strings.Contains(err.Error(), "duplicate column name") {
 		t.Fatalf("Expected duplicate columns error, got: %v", err)
 	}
 }
@@ -109,7 +109,7 @@ func TestLoadSchema_InvalidSchema_UnsupportedType(t *testing.T) {
 		t.Fatalf("Expected error for unsupported type")
 	}
 
-	if !strings.Contains(err.Error(), "Unsupported column type") {
+	if !strings.Contains(err.Error(), "unsupported column type") {
 		t.Fatalf("Expected unsupported type error, got: %v", err)
 	}
 }

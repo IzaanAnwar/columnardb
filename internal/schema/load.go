@@ -11,16 +11,16 @@ import (
 func LoadSchema(path string) (*Schema, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, fmt.Errorf("Failed to read schema file: %w", err)
+		return nil, fmt.Errorf("read schema file: %w", err)
 	}
 
 	var s Schema
 	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, fmt.Errorf("Failed to parse schema json: %w", err)
+		return nil, fmt.Errorf("parse schema json: %w", err)
 	}
 
 	if err := ValidateSchema(&s); err != nil {
-		return nil, fmt.Errorf("Invalid schema: %w", err)
+		return nil, fmt.Errorf("invalid schema: %w", err)
 	}
 
 	InitializeSchema(&s)
