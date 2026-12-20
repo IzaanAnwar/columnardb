@@ -80,6 +80,8 @@ type nodeMemo struct {
 	blk   int
 	conds []blockCond
 	sel   scratch
+	// leaves are the column leaves of a CASE's conditions over block blk.
+	leaves leafMemo
 	// verdicts holds a predicate's verdict per code of verdictsOf.
 	verdicts   []uint8
 	verdictsOf *codeTable

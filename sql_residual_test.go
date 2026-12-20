@@ -312,3 +312,107 @@ func TestSQL_StringPredicatesOverNulls(t *testing.T) {
 		}
 	}
 }
+
+// A CASE's predicate WHENs read their column leaves once per block and
+// their predicates per batch, over the rows no earlier WHEN took, across
+// blocks, segments and deleted rows. The third WHEN divides by zero on
+// rows that only the first WHEN takes.
+func TestSQL_CaseConditionsAcrossBatches(t *testing.T) {
+	t.Parallel()
+	db, err := Create(t.TempDir(), &Schema{Version: 1, Columns: []Column{{Name: "id", Type: Int64}, {Name: "a", Type: Int64}, {Name: "b", Type: Int64}, {Name: "s", Type: String}}},
+		WithBlockRows(8192), WithSegmentRows(20_000), WithParallelism(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	const rows = 50_000
+	for i := range rows {
+		if err := db.InsertRow(int64(i), int64(i*7%13), int64(1+i%5), fmt.Sprintf("g%d", i%50)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := db.Flush(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Delete(context.Background(), Lt("id", int64(100))); err != nil {
+		t.Fatal(err)
+	}
+	sums := map[string]int64{}
+	var total int64
+	for i := 100; i < rows; i++ {
+		if i%3 == 0 {
+			continue
+		}
+		a, b, s := int64(i*7%13), int64(1+i%5), fmt.Sprintf("g%d", i%50)
+		var v int64
+		switch {
+		case b == 3 || a > 9:
+			v = 0
+		case s != "g7" && a%b == 0:
+			v = 1
+		case a%(b-1) == 1:
+			v = 3
+		default:
+			v = 2
+		}
+		sums[s] += v
+		total += v
+	}
+	const cases = "CASE WHEN b = 3 OR a > 9 THEN 0 WHEN s <> 'g7' AND a % b = 0 THEN 1 WHEN a % (b - 1) = 1 THEN 3 ELSE 2 END"
+	expectRows(t, db, "SELECT SUM("+cases+") FROM t WHERE id % 3 <> 0", fmt.Sprintf("[[%d]]", total))
+	res, err := db.SQL(context.Background(), "SELECT s, SUM("+cases+") FROM t WHERE id % 3 <> 0 GROUP BY s")
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := resultRows(res)
+	if len(got) != len(sums) {
+		t.Fatalf("got %d groups, want %d", len(got), len(sums))
+	}
+	for _, r := range got {
+		if want := sums[r[0].(string)]; r[1] != want {
+			t.Errorf("group %v: got %v, want %d", r[0], r[1], want)
+		}
+	}
+}
+
+// BenchmarkCaseAfterWideWhen times a CASE whose predicate WHEN follows a
+// WHEN that statistics cannot rule out: the CASE evaluates its column
+// conditions once per block, not once per batch of rows.
+func BenchmarkCaseAfterWideWhen(b *testing.B) {
+	db, err := Create(b.TempDir(), &Schema{Version: 1, Columns: []Column{{Name: "id", Type: Int64}, {Name: "a", Type: Int64}, {Name: "b", Type: Int64}, {Name: "s", Type: String}}})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = db.Close() })
+	const rows = 2_000_000
+	batch := db.NewBatch()
+	for start := 0; start < rows; start += 100_000 {
+		batch.Reset()
+		for i := start; i < start+100_000; i++ {
+			batch.Column("id").Int64(int64(i))
+			batch.Column("a").Int64(int64(i * 7 % 13))
+			batch.Column("b").Int64(int64(1 + i%5))
+			batch.Column("s").String(fmt.Sprintf("g%d", i%50))
+		}
+		if err := db.InsertBatch(batch); err != nil {
+			b.Fatal(err)
+		}
+	}
+	if err := db.Flush(); err != nil {
+		b.Fatal(err)
+	}
+	const cases = "CASE WHEN b = 3 OR a > 9 OR s = 'g7' THEN 0 WHEN a % b = 0 THEN 1 ELSE 2 END"
+	for _, q := range []struct{ name, query string }{
+		{"Sum", "SELECT SUM(" + cases + ") FROM t"},
+		{"GroupBy", "SELECT s, SUM(" + cases + ") FROM t GROUP BY s"},
+		{"ColumnsInPredicateWhen", "SELECT SUM(CASE WHEN b = 3 OR a > 9 THEN 0 WHEN s <> 'g7' AND a % b = 0 THEN 1 ELSE 2 END) FROM t"},
+	} {
+		b.Run(q.name, func(b *testing.B) {
+			for b.Loop() {
+				if _, err := db.SQL(context.Background(), q.query); err != nil {
+					b.Fatal(err)
+				}
+			}
+		})
+	}
+}

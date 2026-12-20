@@ -47,6 +47,9 @@ type blockEval struct {
 	blk  int
 	rows int
 	sc   *scratch
+	// leaves, when set, keeps the block's column leaves for evaluations
+	// of the filter after this one.
+	leaves *leafMemo
 }
 
 func (e *blockEval) chunk(sl *segLeaf) *format.Chunk {
@@ -126,8 +129,11 @@ func (e *blockEval) evalWithin(n *node, within bitset.Bits) (selKind, bitset.Bit
 		return selNone, nil, nil
 	case nodeLeaf:
 		sl := e.plan.leaves[n.leaf]
-		if sl.pred != nil {
+		switch {
+		case sl.pred != nil:
 			return e.evalPredicate(sl, within)
+		case e.leaves != nil:
+			return e.leaves.eval(e, sl)
 		}
 		return e.evalLeaf(sl)
 	}

@@ -148,10 +148,10 @@ func (c blockCond) take(rows []int32, left, take bitset.Bits) bool {
 
 // caseConds returns the conditions of nd over the scratch's block,
 // compiling them once per segment. Conditions of columns and constants
-// are evaluated once per block, over all its rows. When a condition has
-// a predicate, which can fail, every condition is evaluated per batch
-// instead, each over only the batch's rows that use the CASE and that no
-// earlier WHEN took, as SQL's CASE decides them one after another.
+// are evaluated once per block, over all its rows. A condition with a
+// predicate, which can fail, is evaluated per batch instead, over only
+// the batch's rows that use the CASE and that no earlier WHEN took, as
+// SQL's CASE decides them one after another.
 func (sc *exprScratch) caseConds(nd *exprNode) ([]blockCond, error) {
 	m := &sc.memos[nd.memo]
 	if m.seg != sc.seg {
@@ -167,34 +167,44 @@ func (sc *exprScratch) caseConds(nd *exprNode) ([]blockCond, error) {
 		// Bitmaps are sized to a segment's blocks, which differ by segment.
 		m.conds = m.conds[:0]
 		m.sel = scratch{words: bitset.Words(int(sc.seg.Footer.BlockRows))}
+		m.leaves = leafMemo{}
 	}
-	if m.blk == sc.blk && !nd.condsPerBatch {
-		return m.conds, nil
+	if m.blk != sc.blk {
+		if err := sc.blockConds(nd, m); err != nil {
+			return nil, err
+		}
 	}
-	m.blk = -1
-	footer := sc.seg.Footer
-	for _, c := range m.conds {
-		m.sel.put(c.bits)
-	}
-	m.conds = resize(m.conds, len(m.plans))
 	if nd.condsPerBatch {
 		return sc.batchConds(nd, m)
 	}
+	return m.conds, nil
+}
+
+// blockConds evaluates over the scratch's block the conditions of nd
+// that have no predicate, and readies the others for batchConds.
+func (sc *exprScratch) blockConds(nd *exprNode, m *nodeMemo) error {
+	m.blk = -1
+	for _, c := range m.conds {
+		m.sel.put(c.bits)
+	}
+	m.leaves.reset(&m.sel)
+	m.conds = resize(m.conds, len(m.plans))
+	rows := sc.seg.Footer.BlockLen(sc.blk)
 	for i, p := range m.plans {
 		m.conds[i] = blockCond{kind: selNone}
-		if p.isNone {
+		if p.isNone || nd.whens[i].cond.hasPredicate {
 			continue
 		}
-		be := blockEval{plan: p, blk: sc.blk, rows: footer.BlockLen(sc.blk), sc: &m.sel}
+		be := blockEval{plan: p, blk: sc.blk, rows: rows, sc: &m.sel}
 		k, b, err := be.eval(nd.whens[i].cond)
 		if err != nil {
 			m.conds = m.conds[:0]
-			return nil, err
+			return err
 		}
 		m.conds[i] = blockCond{kind: k, bits: b}
 	}
 	m.blk = sc.blk
-	return m.conds, nil
+	return nil
 }
 
 func (e *batchExpr) evalCase(nd *exprNode, n int, sc *exprScratch) (batchValues, error) {
@@ -308,8 +318,9 @@ func (e *batchExpr) caseSpan(nd *exprNode, stats func(schema.Column) (span, bool
 	return r, isNull, true
 }
 
-// batchConds evaluates nd's conditions for the scratch's batch, each over
-// the rows of the batch in use that the WHENs before it did not take.
+// batchConds evaluates nd's conditions that have a predicate for the
+// scratch's batch, each over the rows of the batch in use that the WHENs
+// before it did not take. The others blockConds evaluated for the block.
 func (sc *exprScratch) batchConds(nd *exprNode, m *nodeMemo) ([]blockCond, error) {
 	rows := sc.seg.Footer.BlockLen(sc.blk)
 	open := m.sel.get(bitset.Words(rows))
@@ -321,23 +332,63 @@ func (sc *exprScratch) batchConds(nd *exprNode, m *nodeMemo) ([]blockCond, error
 		}
 	}
 	for i, p := range m.plans {
-		m.conds[i] = blockCond{kind: selNone}
-		if p.isNone || !open.Any() {
-			continue
+		cond := nd.whens[i].cond
+		if cond.hasPredicate {
+			m.sel.put(m.conds[i].bits)
+			m.conds[i] = blockCond{kind: selNone}
+			if p.isNone || !open.Any() {
+				continue
+			}
+			be := blockEval{plan: p, blk: sc.blk, rows: rows, sc: &m.sel, leaves: &m.leaves}
+			k, b, err := be.evalWithin(cond, open)
+			if err != nil {
+				return nil, err
+			}
+			m.conds[i] = blockCond{kind: k, bits: b}
 		}
-		be := blockEval{plan: p, blk: sc.blk, rows: rows, sc: &m.sel}
-		k, b, err := be.evalWithin(nd.whens[i].cond, open)
-		if err != nil {
-			m.conds = m.conds[:0]
-			return nil, err
-		}
-		m.conds[i] = blockCond{kind: k, bits: b}
-		switch k {
+		switch k := m.conds[i].kind; k {
 		case selAll:
 			clear(open)
 		case selSome:
-			open.AndNot(b)
+			open.AndNot(m.conds[i].bits)
 		}
 	}
 	return m.conds, nil
+}
+
+// leafMemo keeps the selections of a block's column leaves, for a filter
+// evaluated over the block once per batch: its column leaves, which a
+// batch's rows do not narrow, are then read once per block.
+type leafMemo struct {
+	sels map[*segLeaf]blockCond
+}
+
+// reset forgets the leaves' selections, giving their bitmaps to sc.
+func (m *leafMemo) reset(sc *scratch) {
+	for _, c := range m.sels {
+		sc.put(c.bits)
+	}
+	clear(m.sels)
+}
+
+// eval is e.evalLeaf(sl), evaluated once per block.
+func (m *leafMemo) eval(e *blockEval, sl *segLeaf) (selKind, bitset.Bits, error) {
+	c, ok := m.sels[sl]
+	if !ok {
+		k, b, err := e.evalLeaf(sl)
+		if err != nil {
+			return selUnknown, nil, err
+		}
+		if m.sels == nil {
+			m.sels = map[*segLeaf]blockCond{}
+		}
+		c = blockCond{kind: k, bits: b}
+		m.sels[sl] = c
+	}
+	if c.bits == nil {
+		return c.kind, nil, nil
+	}
+	out := e.sc.get(len(c.bits))
+	copy(out, c.bits)
+	return c.kind, out, nil
 }
