@@ -69,18 +69,18 @@ func groupResult(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, 
 // topResult builds in each partition only its rows that can be among the
 // first top.keep, and joins the few rows built.
 func topResult(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, parts []*groupPartition, top *groupTop) (*Table, error) {
-	cuts, err := leadCuts(len(keys), aggs, parts, top)
+	cut, err := newTopCut(len(keys), aggs, parts, top)
 	if err != nil {
 		return nil, err
 	}
 	tables := make([]*Table, len(parts))
 	errs := make([]error, len(parts))
 	forEach(len(parts), len(parts) > 1, func(p int) {
-		var cut *leadCut
-		if cuts != nil {
-			cut = &cuts[p]
+		var lead *vector.Vector
+		if cut != nil {
+			lead = cut.leads[p]
 		}
-		rows, err := topRows(keys, aggs, workers, parts[p], top, cut)
+		rows, err := topRows(keys, aggs, workers, parts[p], top, cut, lead)
 		if err != nil {
 			errs[p] = err
 			return
@@ -214,35 +214,41 @@ func join(v *vector.Vector, wins []*vector.Vector) {
 // the result, in no particular order, or nil when that is all of them.
 // It orders as orderResult does, by the order columns and then by the
 // group keys, so that ties fall the same way here as there. A cut, when
-// given, has already ruled out the rows it does not list.
-func topRows(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *groupPartition, top *groupTop, cut *leadCut) ([]int, error) {
+// given with lead, gp's values of the first order column, rules out the
+// rows whose values come after it.
+func topRows(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *groupPartition, top *groupTop, cut *topCut, lead *vector.Vector) ([]int, error) {
 	n := len(gp.refs)
-	if n <= top.keep && cut == nil {
+	var kept []int
+	if cut != nil {
+		kept = cut.keptRows(lead)
+	}
+	if n <= top.keep && kept == nil {
 		return nil, nil
 	}
-	compare, err := topComparator(keys, aggs, workers, gp, top, cut)
+	compare, err := topComparator(keys, aggs, workers, gp, top, lead)
 	if err != nil {
 		return nil, err
 	}
 	if err := checkSums(aggs, gp); err != nil {
 		return nil, err
 	}
-	if cut == nil {
+	switch {
+	case kept == nil:
 		return firstRows(n, top.keep, compare, 1), nil
+	case len(kept) <= top.keep:
+		return kept, nil
 	}
-	if len(cut.rows) <= top.keep {
-		return cut.rows, nil
-	}
-	rows := firstRows(len(cut.rows), top.keep, func(a, b int) int { return compare(cut.rows[a], cut.rows[b]) }, 1)
+	rows := firstRows(len(kept), top.keep, func(a, b int) int { return compare(kept[a], kept[b]) }, 1)
 	for i, r := range rows {
-		rows[i] = cut.rows[r]
+		rows[i] = kept[r]
 	}
 	return rows, nil
 }
 
 // topComparator orders the rows of gp by top's order and then by the
-// group keys, reading the first order column from cut when it has it.
-func topComparator(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *groupPartition, top *groupTop, cut *leadCut) (func(a, b int) int, error) {
+// group keys, taking the values of the first order column from lead when
+// given.
+func topComparator(keys []schema.Column, aggs []boundAgg, workers []*groupWorker, gp *groupPartition, top *groupTop, lead *vector.Vector) (func(a, b int) int, error) {
 	var cmps []func(a, b int) int
 	// Consecutive key columns compare in one comparator, which reads
 	// each group's key once.
@@ -259,10 +265,8 @@ func topComparator(keys []schema.Column, aggs []boundAgg, workers []*groupWorker
 			continue
 		}
 		flush()
-		var v *vector.Vector
-		if i == 0 && cut != nil {
-			v = cut.lead
-		} else {
+		v := lead
+		if i > 0 || lead == nil {
 			var err error
 			if v, err = aggValues(&aggs[o.col-len(keys)], o.col-len(keys), gp); err != nil {
 				return nil, err

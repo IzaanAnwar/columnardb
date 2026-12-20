@@ -72,6 +72,7 @@ func TestSQL_GroupByLimitCutsAcrossPartitions(t *testing.T) {
 	queries := []struct{ base, cut string }{
 		{"SELECT uid % 2 AS b, CASE WHEN small > 20 THEN s ELSE '' END AS src, s, COUNT(*) AS c FROM t GROUP BY b, src, s ORDER BY c DESC", "LIMIT 10 OFFSET 100"},
 		{"SELECT uid, s, COUNT(*) AS c FROM t GROUP BY uid, s ORDER BY c DESC", "LIMIT 10 OFFSET 300"},
+		{"SELECT uid, s, COUNT(*) AS c FROM t GROUP BY uid, s ORDER BY c DESC", "LIMIT 0"},
 		{"SELECT uid, s, COUNT(*) AS c FROM t GROUP BY uid, s ORDER BY c, s DESC", "LIMIT 20 OFFSET 30000"},
 		{"SELECT uid, s, SUM(big) AS x FROM t GROUP BY uid, s ORDER BY x DESC, uid DESC", "LIMIT 15 OFFSET 40"},
 		{"SELECT uid, s, MAX(id) AS x FROM t GROUP BY uid, s ORDER BY x", "LIMIT 25 OFFSET 2500"},
