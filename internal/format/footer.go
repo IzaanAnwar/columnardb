@@ -74,6 +74,12 @@ const (
 	// Last rows rather than run lengths keep any row's run a binary search
 	// away, and fit a block of 65536 rows in 16 bits.
 	EncRLE uint8 = 5
+	// EncIntDict: integers (or dictionary codes) as codes into the block's
+	// sorted distinct values. Aux holds the values as EncFOR offsets of
+	// Width bytes, strictly ascending from 0 to Max-Min; Data holds each
+	// row's code at CodeWidth bytes, the narrowest that indexes them. Code
+	// order is value order, so a range of values is a range of codes.
+	EncIntDict uint8 = 6
 )
 
 // String column kinds.
