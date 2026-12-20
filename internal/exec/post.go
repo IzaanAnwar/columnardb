@@ -3,7 +3,6 @@ package exec
 import (
 	"cmp"
 	"fmt"
-	"strings"
 	"time"
 
 	"github.com/IzaanAnwar/columnardb/internal/bitset"
@@ -318,8 +317,8 @@ func (e *groupEnv) compare(c plan.CompareScalar) (truth, error) {
 			out.isFalse.And(t.isFalse)
 		}
 		return out, nil
-	case plan.OpPrefix, plan.OpContains:
-		return matchStrings(c.Op, x, c.Args[1])
+	case plan.OpPrefix, plan.OpContains, plan.OpLike:
+		return matchStrings(c.Op, x, c.Args[1:])
 	}
 	if len(vals) != 2 {
 		return truth{}, fmt.Errorf("comparison needs two operands")
@@ -419,19 +418,28 @@ func (t truth) mask(valid bitset.Bits) {
 	}
 }
 
-func matchStrings(op plan.Op, x *vector.Vector, pattern plan.Scalar) (truth, error) {
-	c, _ := pattern.(plan.Const)
-	p, ok := c.Value.(string)
-	if !ok || x.Type != schema.TypeString {
+func matchStrings(op plan.Op, x *vector.Vector, pattern []plan.Scalar) (truth, error) {
+	values := make([]any, len(pattern))
+	for i, p := range pattern {
+		c, _ := p.(plan.Const)
+		values[i] = c.Value
+	}
+	if x.Type != schema.TypeString {
 		return truth{}, fmt.Errorf("LIKE needs a string value and a string pattern")
 	}
-	match := strings.HasPrefix
-	if op == plan.OpContains {
-		match = strings.Contains
+	var m *likeMatcher
+	var err error
+	if op == plan.OpLike {
+		m, err = newLikeMatcher(values)
+	} else {
+		m, err = literalMatcher(op, values)
+	}
+	if err != nil {
+		return truth{}, err
 	}
 	out := truth{isTrue: bitset.New(x.N), isFalse: bitset.New(x.N)}
 	for i, s := range x.Strs[:x.N] {
-		if match(s, p) {
+		if m.matchString(s) {
 			out.isTrue.Set(i)
 		} else {
 			out.isFalse.Set(i)

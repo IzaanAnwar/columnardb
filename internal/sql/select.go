@@ -74,9 +74,7 @@ func (p *sqlParser) selectStatement() (*statement, error) {
 		if exprHasAggregate(e) {
 			return nil, fmt.Errorf("sql: WHERE cannot contain aggregates; use HAVING")
 		}
-		if st.filter, err = lowerFilter(e); err != nil {
-			return nil, err
-		}
+		st.filter = lowerFilter(e)
 	}
 	if p.acceptKeyword("GROUP") {
 		if err := p.expectKeyword("BY"); err != nil {

@@ -153,11 +153,10 @@ type blockFilter struct {
 	from, to int
 }
 
-// evaluate evaluates the filter over t's block, once for all its spans.
-func (f *blockFilter) evaluate(root *node, t *blockTask) {
+// evaluate evaluates sc's filter over t's block, once for all its spans.
+func (f *blockFilter) evaluate(sc *scan, t *blockTask) {
 	f.once.Do(func() {
-		ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: &scratch{words: bitset.Words(t.rows)}}
-		f.kind, f.bits, f.err = ev.eval(root)
+		f.kind, f.bits, f.err = sc.evalFilter(t, &scratch{words: bitset.Words(t.rows)})
 		f.isWhole = f.kind == selSome && f.bits.Count() < 2*minSpanRows
 	})
 }
@@ -339,9 +338,36 @@ func (sc *scan) runTasks(ctx context.Context, visit func(worker int, s *blockSel
 	return firstErr
 }
 
+// liveRows returns the rows of t's block that are not deleted when the
+// filter has predicates and the block has deletions, and nil otherwise:
+// a predicate must not fail on a row the query cannot see.
+func (sc *scan) liveRows(t *blockTask, scr *scratch) bitset.Bits {
+	del := t.part.Deleted
+	if !sc.root.hasPredicate || del == nil {
+		return nil
+	}
+	deleted := del.Slice(t.blk*int(t.part.Seg.Footer.BlockRows), t.rows)
+	if !deleted.Any() {
+		return nil
+	}
+	live := scr.get(bitset.Words(t.rows))
+	kernel.Fill(live, t.rows)
+	live.AndNot(deleted)
+	return live
+}
+
+// evalFilter returns the rows of t's block the filter selects, evaluating
+// its predicates over only the block's live rows.
+func (sc *scan) evalFilter(t *blockTask, scr *scratch) (selKind, bitset.Bits, error) {
+	ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: scr}
+	live := sc.liveRows(t, scr)
+	defer scr.put(live)
+	return ev.evalWithin(sc.root, live)
+}
+
 func (sc *scan) runTask(t *blockTask, worker int, scr *scratch, visit func(int, *blockSel) error, spans bool) error {
 	if f := t.filter; f != nil {
-		f.evaluate(sc.root, t)
+		f.evaluate(sc, t)
 		if f.isWhole {
 			if t.from != f.from {
 				return nil
@@ -399,10 +425,9 @@ func (sc *scan) runTask(t *blockTask, worker int, scr *scratch, visit func(int, 
 func (sc *scan) filterTask(t *blockTask, scr *scratch) (selKind, bitset.Bits, error) {
 	f := t.filter
 	if f == nil {
-		ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: scr}
-		return ev.eval(sc.root)
+		return sc.evalFilter(t, scr)
 	}
-	f.evaluate(sc.root, t)
+	f.evaluate(sc, t)
 	if f.bits == nil {
 		return f.kind, nil, f.err
 	}

@@ -173,3 +173,41 @@ func sharedName(a, b []map[string]any) string {
 	}
 	panic("no name in common")
 }
+
+// TestCodeSource_ThroughStringMaps finds the dictionary codes beneath
+// substring and regexp_replace, in any order and over a CASE, so that
+// such group keys are interned per code.
+func TestCodeSource_ThroughStringMaps(t *testing.T) {
+	t.Parallel()
+	name := plan.ColRef{Name: "name"}
+	str := func(s string) plan.Scalar { return plan.Const{Value: s} }
+	num := func(v int64) plan.Scalar { return plan.Const{Value: v} }
+	call := func(fn string, args ...plan.Scalar) plan.Scalar { return plan.Call{Fn: fn, Args: args} }
+	nameOrX := plan.Case{Whens: []plan.When{{Cond: plan.CompareExpr{Column: "dense", Op: plan.OpLt, Values: []any{int64(3)}}, Then: name}}, Else: str("x")}
+	cases := []struct {
+		label string
+		expr  plan.Scalar
+		lits  int
+	}{
+		{"substring of a CASE", call("substring", nameOrX, num(1), num(3)), 1},
+		{"substring of regexp_replace", call("substring", call("regexp_replace", name, str("-"), str("_")), num(2)), 0},
+		{"regexp_replace of substring", call("regexp_replace", call("substring", name, num(1), num(2)), str("a"), str("b")), 0},
+	}
+	for _, c := range cases {
+		e, err := compileExpr(groupTestSchema, c.expr)
+		if err != nil {
+			t.Fatalf("%s: %v", c.label, err)
+		}
+		input, lits := e.codeSource()
+		if input < 0 || e.cols[input].Name != "name" || lits != c.lits {
+			t.Errorf("%s: codeSource = %d, %d lits; want the name input, %d lits", c.label, input, lits, c.lits)
+		}
+	}
+	e, err := compileExpr(groupTestSchema, call("length", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if input, _ := e.codeSource(); input >= 0 {
+		t.Errorf("length(name): codeSource = %d, want -1", input)
+	}
+}

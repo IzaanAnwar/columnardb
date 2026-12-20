@@ -168,8 +168,8 @@ func floatValue(v any) (float64, error) {
 }
 
 func bindFloatCompare(col schema.Column, x plan.CompareExpr, negate bool) (*node, error) {
-	if x.Op == plan.OpPrefix || x.Op == plan.OpContains {
-		return nil, fmt.Errorf("HasPrefix and Contains need a string column, %q is float64", col.Name)
+	if isStringMatch(x.Op) {
+		return nil, fmt.Errorf("LIKE, HasPrefix and Contains need a string column, %q is float64", col.Name)
 	}
 	if x.Op == plan.OpIn && len(x.Values) == 0 {
 		return emptyMatch(col, negate), nil
@@ -259,6 +259,12 @@ func bindStringCompare(col schema.Column, x plan.CompareExpr, negate bool) (*nod
 		l.kind, l.str = leafPrefix, strs[0]
 	case plan.OpContains:
 		l.kind, l.str = leafContains, strs[0]
+	case plan.OpLike:
+		m, err := newLikeMatcher(x.Values)
+		if err != nil {
+			return nil, err
+		}
+		l.kind, l.like = leafLike, m
 	}
 	return leafNode(l), nil
 }

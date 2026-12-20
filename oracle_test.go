@@ -89,6 +89,8 @@ func (o *oracle) matches(e Expr, row map[string]any) (bool, bool) {
 			return false, false
 		}
 		return compareOracle(val, x), true
+	case plan.CompareScalar:
+		return matchesScalar(x, row)
 	}
 	panic(fmt.Sprintf("unknown expr %T", e))
 }
@@ -162,6 +164,8 @@ func compareOracle(val any, x plan.CompareExpr) bool {
 		return strings.HasPrefix(val.(string), x.Values[0].(string))
 	case plan.OpContains:
 		return strings.Contains(val.(string), x.Values[0].(string))
+	case plan.OpLike:
+		return likeRegexp(x.Values[0].(string)).MatchString(val.(string))
 	}
 	panic("unknown op")
 }

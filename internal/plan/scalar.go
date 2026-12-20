@@ -237,13 +237,14 @@ func writeCompare(b *strings.Builder, op Op, args []Scalar, aggs []Agg, quote bo
 		}
 		b.WriteByte(')')
 	case (op == OpPrefix || op == OpContains) && len(rest) == 1:
+		writeLikeLiteral(b, op, rest[0])
+	case op == OpLike && (len(rest) == 1 || len(rest) == 2):
 		b.WriteString(" LIKE ")
-		c, _ := rest[0].(Const)
-		s, _ := c.Value.(string)
-		if op == OpContains {
-			s = "%" + s
+		writeScalar(b, rest[0], aggs, quote)
+		if len(rest) == 2 {
+			b.WriteString(" ESCAPE ")
+			writeScalar(b, rest[1], aggs, quote)
 		}
-		b.WriteString(constText(s + "%"))
 	case opSymbols[op] != "" && len(rest) == 1:
 		b.WriteString(" " + opSymbols[op] + " ")
 		writeScalar(b, rest[0], aggs, quote)
@@ -252,6 +253,27 @@ func writeCompare(b *strings.Builder, op Op, args []Scalar, aggs []Agg, quote bo
 	}
 	b.WriteByte(')')
 }
+
+// writeLikeLiteral writes a prefix or substring match as the LIKE that
+// asks for it, with the wildcards in its text escaped, so that no other
+// condition reads alike.
+func writeLikeLiteral(b *strings.Builder, op Op, text Scalar) {
+	c, _ := text.(Const)
+	s, _ := c.Value.(string)
+	hasWildcards := strings.ContainsAny(s, `%_\`)
+	if hasWildcards {
+		s = likeEscaper.Replace(s)
+	}
+	if op == OpContains {
+		s = "%" + s
+	}
+	b.WriteString(" LIKE " + constText(s+"%"))
+	if hasWildcards {
+		b.WriteString(` ESCAPE '\'`)
+	}
+}
+
+var likeEscaper = strings.NewReplacer(`\`, `\\`, "%", `\%`, "_", `\_`)
 
 func constText(v any) string {
 	switch x := v.(type) {

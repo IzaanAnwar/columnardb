@@ -77,6 +77,19 @@ func TestParseFilter_ConditionsLowerToColumnFilters(t *testing.T) {
 		{"NOT x = 1 AND a = 'q' OR b IS NOT NULL", plan.Or(plan.And(plan.Not(plan.Eq("x", int64(1))), plan.Eq("a", "q")), plan.Not(plan.IsNull("b")))},
 		{"(x = 1 OR x = 2) AND NOT (a LIKE 'p%')", plan.And(plan.Or(plan.Eq("x", int64(1)), plan.Eq("x", int64(2))), plan.Not(plan.HasPrefix("a", "p")))},
 		{"a NOT LIKE '%z%'", plan.Not(plan.Contains("a", "z"))},
+		{"a LIKE ''", plan.Eq("a", "")},
+		{"a LIKE '%'", plan.Contains("a", "")},
+		{"a LIKE '%%z%%'", plan.Contains("a", "z")},
+		{"a LIKE 'p!%%' ESCAPE '!'", plan.HasPrefix("a", "p%")},
+		{"a LIKE 'p!_' ESCAPE '!'", plan.Eq("a", "p_")},
+		{`a LIKE 'p\%'`, plan.HasPrefix("a", `p\`)},
+		{"a LIKE '%z'", plan.CompareExpr{Column: "a", Op: plan.OpLike, Values: []any{"%z"}}},
+		{"a LIKE '%y%z%' ESCAPE '!'", plan.CompareExpr{Column: "a", Op: plan.OpLike, Values: []any{"%y%z%", "!"}}},
+		{"a LIKE 'p_q'", plan.CompareExpr{Column: "a", Op: plan.OpLike, Values: []any{"p_q"}}},
+		{"x < a", plan.CompareScalar{Op: plan.OpLt, Args: []plan.Scalar{plan.ColRef{Name: "x"}, plan.ColRef{Name: "a"}}}},
+		{"x = 1 AND x + 1 IN (2, 3)", plan.And(plan.Eq("x", int64(1)), plan.CompareScalar{Op: plan.OpIn, Args: []plan.Scalar{
+			plan.Arith{Op: plan.ArithAdd, L: plan.ColRef{Name: "x"}, R: plan.Const{Value: int64(1)}}, plan.Const{Value: int64(2)}, plan.Const{Value: int64(3)},
+		}})},
 	}
 	for _, tt := range tests {
 		got, err := ParseFilter(tt.text)
@@ -90,11 +103,32 @@ func TestParseFilter_ConditionsLowerToColumnFilters(t *testing.T) {
 	}
 }
 
+func TestParse_Substring(t *testing.T) {
+	t.Parallel()
+	tests := []struct{ expr, key string }{
+		{"substring(a, 2)", `substring("a", 2)`},
+		{"substring(a, 2, 3)", `substring("a", 2, 3)`},
+		{"SUBSTRING(a FROM 2 FOR 3)", `substring("a", 2, 3)`},
+		{"substring(a FROM 2)", `substring("a", 2)`},
+		{"substring(a FOR 3)", `substring("a", 1, 3)`},
+	}
+	for _, tt := range tests {
+		q := parse(t, "SELECT "+tt.expr+" AS k FROM t GROUP BY k")
+		if got := plan.Key(q.GroupBy[0]); got != tt.key {
+			t.Errorf("%s: key %s, want %s", tt.expr, got, tt.key)
+		}
+	}
+}
+
 func TestParse_Errors(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ query, want string }{
-		{"SELECT a FROM t WHERE x + 1 > 2", "not supported yet"},
-		{"SELECT a FROM t WHERE x = a", "not supported yet"},
+		{"SELECT a FROM t WHERE a LIKE 'p!' ESCAPE '!'", "ends with its escape character"},
+		{"SELECT a FROM t WHERE a LIKE 'p' ESCAPE '!!'", "must be empty or one single-byte character"},
+		{"SELECT a FROM t WHERE a LIKE b", "LIKE needs a string pattern"},
+		{"SELECT a FROM t WHERE a LIKE 'p' ESCAPE 1", "ESCAPE needs a string"},
+		{"SELECT substring(a), COUNT(*) FROM t GROUP BY 1", "expected FROM, FOR or a comma in substring"},
+		{"SELECT substring(a FROM 1 FOR 2, COUNT(*) FROM t GROUP BY 1", `expected ")"`},
 		{"SELECT a FROM t WHERE x", `expected a comparison after "x"`},
 		{"SELECT a FROM t WHERE x = NULL", "use IS NULL"},
 		{"SELECT a FROM t WHERE COUNT(*) > 1", "WHERE cannot contain aggregates"},

@@ -76,7 +76,7 @@ func blendCode(out batchValues, take bitset.Bits, code int64) {
 // dictionary's end, or input -1 when the values are not codes.
 func (e *batchExpr) codeSource() (input, lits int) {
 	nd := e.root
-	for nd.fn == fnRegexpReplace {
+	for nd.mapper != nil {
 		nd = nd.x
 	}
 	switch {
