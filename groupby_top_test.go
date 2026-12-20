@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math"
+	"math/bits"
 	"math/rand/v2"
 	"reflect"
 	"slices"
@@ -57,33 +58,91 @@ func TestSQL_GroupByLimitMatchesFullOrder(t *testing.T) {
 		{"SELECT ts, date_trunc('hour', ts) AS h, COUNT(*) FROM t GROUP BY ts, h ORDER BY 3 DESC", "LIMIT 5"},
 	}
 	for _, par := range []int{1, 4, 8} {
-		db := groupTopDB(t, par)
-		for _, q := range queries {
-			want, wantErr := db.SQL(context.Background(), q.base)
-			got, err := db.SQL(context.Background(), q.base+" "+q.cut)
-			name := fmt.Sprintf("parallelism %d: %s %s", par, q.base, q.cut)
-			if wantErr != nil {
-				if err == nil || err.Error() != wantErr.Error() {
-					t.Errorf("%s:\nerr = %v, want %v", name, err, wantErr)
-				}
-				continue
+		checkLimitsMatchFullOrder(t, groupTopDB(t, par), fmt.Sprintf("parallelism %d", par), queries)
+	}
+}
+
+// TestSQL_GroupByLimitCutsAcrossPartitions checks LIMIT and OFFSET over
+// enough groups that the group-by merges them in partitions, each of
+// which keeps only the groups no worse by the first order column than
+// the cut all of them agree on. Counts tie heavily, as in ClickBench Q40,
+// so that the cut falls among ties.
+func TestSQL_GroupByLimitCutsAcrossPartitions(t *testing.T) {
+	t.Parallel()
+	queries := []struct{ base, cut string }{
+		{"SELECT uid % 2 AS b, CASE WHEN small > 20 THEN s ELSE '' END AS src, s, COUNT(*) AS c FROM t GROUP BY b, src, s ORDER BY c DESC", "LIMIT 10 OFFSET 100"},
+		{"SELECT uid, s, COUNT(*) AS c FROM t GROUP BY uid, s ORDER BY c DESC", "LIMIT 10 OFFSET 300"},
+		{"SELECT uid, s, COUNT(*) AS c FROM t GROUP BY uid, s ORDER BY c, s DESC", "LIMIT 20 OFFSET 30000"},
+		{"SELECT uid, s, SUM(big) AS x FROM t GROUP BY uid, s ORDER BY x DESC, uid DESC", "LIMIT 15 OFFSET 40"},
+		{"SELECT uid, s, MAX(id) AS x FROM t GROUP BY uid, s ORDER BY x", "LIMIT 25 OFFSET 2500"},
+		{"SELECT uid, s, MIN(ts) AS x FROM t GROUP BY uid, s ORDER BY x DESC", "LIMIT 5 OFFSET 10"},
+		{"SELECT uid, s, SUM(small) AS x FROM t GROUP BY uid, s ORDER BY x DESC", "LIMIT 5 OFFSET 10"},
+	}
+	for _, par := range []int{1, 4, 8} {
+		checkLimitsMatchFullOrder(t, manyGroupsDB(t, par), fmt.Sprintf("parallelism %d", par), queries)
+	}
+}
+
+// checkLimitsMatchFullOrder runs each query of queries on db with and
+// without its LIMIT and OFFSET, and checks that the first is the second
+// cut afterwards.
+func checkLimitsMatchFullOrder(t *testing.T, db *DB, label string, queries []struct{ base, cut string }) {
+	t.Helper()
+	for _, q := range queries {
+		want, wantErr := db.SQL(context.Background(), q.base)
+		got, err := db.SQL(context.Background(), q.base+" "+q.cut)
+		name := fmt.Sprintf("%s: %s %s", label, q.base, q.cut)
+		if wantErr != nil {
+			if err == nil || err.Error() != wantErr.Error() {
+				t.Errorf("%s:\nerr = %v, want %v", name, err, wantErr)
 			}
-			if err != nil {
-				t.Errorf("%s: %v", name, err)
-				continue
-			}
-			var limit, offset int
-			if _, err := fmt.Sscanf(q.cut, "LIMIT %d OFFSET %d", &limit, &offset); err != nil {
-				offset = 0
-			}
-			rows := resultRows(want)
-			rows = rows[min(offset, len(rows)):]
-			rows = rows[:min(limit, len(rows))]
-			if gotRows := resultRows(got); !slices.EqualFunc(gotRows, rows, func(a, b []any) bool { return reflect.DeepEqual(a, b) }) {
-				t.Errorf("%s:\n got %v\nwant %v", name, gotRows, rows)
-			}
+			continue
+		}
+		if err != nil {
+			t.Errorf("%s: %v", name, err)
+			continue
+		}
+		var limit, offset int
+		if _, err := fmt.Sscanf(q.cut, "LIMIT %d OFFSET %d", &limit, &offset); err != nil {
+			offset = 0
+		}
+		rows := resultRows(want)
+		rows = rows[min(offset, len(rows)):]
+		rows = rows[:min(limit, len(rows))]
+		if gotRows := resultRows(got); !slices.EqualFunc(gotRows, rows, func(a, b []any) bool { return reflect.DeepEqual(a, b) }) {
+			t.Errorf("%s:\n got %v\nwant %v", name, gotRows, rows)
 		}
 	}
+}
+
+// manyGroupsDB holds 60,000 rows in some 40,000 groups by uid and s, most
+// of one row, and the rest of 1 to 25 rows, the more rows the fewer
+// groups.
+func manyGroupsDB(t *testing.T, parallelism int) *DB {
+	t.Helper()
+	db, err := Create(t.TempDir(), groupTopSchema, WithBlockRows(2048), WithSegmentRows(20_000), WithParallelism(parallelism))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	rng := rand.New(rand.NewPCG(7, 11))
+	rows := make([]map[string]any, 60_000)
+	for i := range rows {
+		uid := rng.Int64N(1_000_000)
+		if rng.IntN(3) == 0 {
+			uid = int64(bits.LeadingZeros64(rng.Uint64()))*1000 + rng.Int64N(400)
+		}
+		row := map[string]any{"id": int64(i), "uid": uid, "small": rng.Int64N(40) - 10, "s": fmt.Sprintf("s%d", uid%977),
+			"big": rng.Int64N(1000), "ts": 1_373_846_400_000 + rng.Int64N(3*3_600_000)}
+		if rng.IntN(50) == 0 {
+			row["small"], row["ts"] = nil, nil
+		}
+		rows[i] = row
+	}
+	if err := db.Insert(rows...); err != nil {
+		t.Fatal(err)
+	}
+	return db
 }
 
 // groupTopDB holds 6,000 rows in about 2,600 groups by uid. One group,
