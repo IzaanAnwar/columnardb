@@ -268,6 +268,17 @@ func repeatValues(rng *rand.Rand, row, prev map[string]any) {
 	}
 }
 
+// reuseValues gives row the values of one of the batch's first eight rows,
+// so that about a quarter of the batches hold few distinct values in no
+// particular order, which a block dictionary stores.
+func reuseValues(rng *rand.Rand, row map[string]any, batch []map[string]any) {
+	for k, v := range batch[rng.IntN(min(len(batch), 8))] {
+		if k != "id" {
+			row[k] = v
+		}
+	}
+}
+
 func loadOracleDB(t *testing.T, rng *rand.Rand, rows int, opts ...Option) (*DB, *oracle) {
 	t.Helper()
 	opts = append([]Option{WithBlockRows(256), WithSegmentRows(1000)}, opts...)
@@ -280,11 +291,15 @@ func loadOracleDB(t *testing.T, rng *rand.Rand, rows int, opts ...Option) (*DB, 
 	for start := 0; start < rows; {
 		n := min(rows-start, 1+rng.IntN(400))
 		batch := make([]map[string]any, n)
-		runs := rng.IntN(2) == 0
+		mode := rng.IntN(4)
 		for i := range batch {
 			batch[i] = randomRow(rng, int64(start+i))
-			if runs && i > 0 {
+			switch {
+			case i == 0:
+			case mode < 2:
 				repeatValues(rng, batch[i], batch[i-1])
+			case mode == 2:
+				reuseValues(rng, batch[i], batch[:i])
 			}
 		}
 		if err := db.Insert(batch...); err != nil {

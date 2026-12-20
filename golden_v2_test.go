@@ -39,16 +39,17 @@ var goldenV2Queries = append(slices.Clone(goldenQueries),
 	"SELECT batch, COUNT(*), MIN(id) FROM t WHERE batch >= 80 GROUP BY batch ORDER BY batch",
 )
 
-// hasRuns reports whether any committed chunk is stored as runs.
-func hasRuns(t *testing.T, db *columnardb.DB) bool {
+// hasEncoding reports whether any committed chunk's encoding name holds
+// name.
+func hasEncoding(t *testing.T, db *columnardb.DB, name string) bool {
 	t.Helper()
 	st, err := db.Stats()
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range st.Columns {
-		for name := range c.Encodings {
-			if strings.Contains(name, "rle") {
+		for enc := range c.Encodings {
+			if strings.Contains(enc, name) {
 				return true
 			}
 		}
@@ -132,7 +133,7 @@ func TestGoldenV2_AnswersAcrossTheUpgrade(t *testing.T) {
 		}
 	}
 	check("format 2")
-	if hasRuns(t, db) {
+	if hasEncoding(t, db, "rle") {
 		t.Fatal("the golden datastore already stores runs")
 	}
 
@@ -144,7 +145,7 @@ func TestGoldenV2_AnswersAcrossTheUpgrade(t *testing.T) {
 	if len(after) != 2 || after[0] != before[0] {
 		t.Fatalf("compaction turned segments %v into %v; want the full one kept and the small ones merged", before, after)
 	}
-	if !hasRuns(t, db) {
+	if !hasEncoding(t, db, "rle") {
 		t.Fatal("the merged segment stores no runs")
 	}
 	if f := manifestFormat(t, dir); f < 3 {

@@ -36,6 +36,8 @@ func everyEncoding(t testing.TB) []byte {
 		{Name: "runs1", Type: schema.TypeInt64},
 		{Name: "runs8", Type: schema.TypeTimestamp},
 		{Name: "runcity", Type: schema.TypeString},
+		{Name: "hash", Type: schema.TypeInt64},
+		{Name: "spread", Type: schema.TypeString},
 	}
 	vecs := make([]*vector.Vector, len(cols))
 	for c, spec := range cols {
@@ -62,6 +64,8 @@ func everyEncoding(t testing.TB) []byte {
 		vecs[11].AppendInt(int64(i / 16 % 7))
 		vecs[12].AppendInt(int64(i/32) * (math.MaxInt64 / rows))
 		vecs[13].AppendString([]string{"lima", "oslo", "kyiv"}[i/64%3])
+		vecs[14].AppendInt(int64(i*7%40) * (math.MaxInt64 / 40))
+		vecs[15].AppendString(fmt.Sprintf("v%04d", i%60*5+i/1024))
 	}
 	raw, _, err := Marshal(cols, vecs, WriteOptions{BlockRows: 1024})
 	if err != nil {
@@ -92,13 +96,16 @@ func TestFooter_RoundTripsEveryEncoding(t *testing.T) {
 			if c.StrKind == StrDict && k.Enc == EncRLE {
 				seen["dictionary code runs"] = true
 			}
+			if c.StrKind == StrDict && k.Enc == EncIntDict {
+				seen["dictionary codes in a block dictionary"] = true
+			}
 		}
 		seen[fmt.Sprintf("string kind %d", c.StrKind)] = true
 	}
 	for _, want := range []string{
 		"enc 0 width 0 exp 0", "enc 1 width 1 exp 0", "enc 1 width 2 exp 0", "enc 1 width 4 exp 0", "enc 1 width 8 exp 0",
 		"enc 2 width 0 exp 0", "enc 3 width 0 exp 0", "enc 4 width 2 exp 2", "enc 5 width 1 exp 0", "enc 5 width 8 exp 0",
-		"dictionary code runs", "string kind 1", "string kind 2",
+		"enc 6 width 8 exp 0", "dictionary code runs", "dictionary codes in a block dictionary", "string kind 1", "string kind 2",
 	} {
 		if !seen[want] {
 			t.Fatalf("fixture lacks %s; it has %v", want, seen)

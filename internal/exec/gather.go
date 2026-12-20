@@ -37,8 +37,12 @@ func gatherOffsets(cv format.ChunkView, rows []int32, dst []uint64) {
 		clear(dst[:len(rows)])
 		return
 	}
-	if cv.Enc == format.EncRLE {
+	switch cv.Enc {
+	case format.EncRLE:
 		gatherRuns(cv, rows, dst)
+		return
+	case format.EncIntDict:
+		gatherIntDict(cv, rows, dst)
 		return
 	}
 	switch cv.Width {

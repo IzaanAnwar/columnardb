@@ -90,15 +90,19 @@ var expandBufs = sync.Pool{New: func() any { return new([]byte) }}
 
 func noRelease() {}
 
-// Expanded returns cv with its runs, if it has any, expanded to FOR
+// Expanded returns cv, if it holds runs or block dictionary codes, as FOR
 // offsets in pooled scratch, and a function that returns the scratch. The
 // view must not be used after the release.
 func Expanded(cv ChunkView) (ChunkView, func()) {
-	if cv.Enc != EncRLE {
+	if cv.Enc != EncRLE && cv.Enc != EncIntDict {
 		return cv, noRelease
 	}
 	buf := expandBufs.Get().(*[]byte)
-	cv, *buf = expandRLE(cv, *buf)
+	if cv.Enc == EncRLE {
+		cv, *buf = expandRLE(cv, *buf)
+	} else {
+		cv, *buf = expandIntDict(cv, *buf)
+	}
 	return cv, func() { expandBufs.Put(buf) }
 }
 

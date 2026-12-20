@@ -182,7 +182,7 @@ func checkChunkShape(c *Column, k *Chunk) error {
 	if !encodingFits(c, k) {
 		return fmt.Errorf("encoding %d does not belong on a %s column", k.Enc, c.Type)
 	}
-	if k.Aux.Len != 0 && k.Enc != EncPlain && k.Enc != EncRLE {
+	if k.Aux.Len != 0 && k.Enc != EncPlain && k.Enc != EncRLE && k.Enc != EncIntDict {
 		return fmt.Errorf("encoding %d with %d auxiliary bytes", k.Enc, k.Aux.Len)
 	}
 	if err := checkStats(c, k); err != nil {
@@ -212,6 +212,17 @@ func checkChunkShape(c *Column, k *Chunk) error {
 		if k.Data.Len != runs*uint64(k.Width) {
 			return fmt.Errorf("run values are %d bytes, want %d", k.Data.Len, runs*uint64(k.Width))
 		}
+	case EncIntDict:
+		if k.Width == 0 {
+			return fmt.Errorf("dictionary of width 0")
+		}
+		values := k.Aux.Len / uint64(k.Width)
+		if k.Aux.Len%uint64(k.Width) != 0 || values < 2 || values > rows {
+			return fmt.Errorf("%d dictionary bytes of width %d for %d rows", k.Aux.Len, k.Width, rows)
+		}
+		if k.Data.Len != rows*uint64(k.CodeWidth()) {
+			return fmt.Errorf("codes are %d bytes, want %d", k.Data.Len, rows*uint64(k.CodeWidth()))
+		}
 	case EncBitmap:
 		if k.Data.Len != uint64(bitsetBytes(rows)) {
 			return fmt.Errorf("bitmap is %d bytes, want %d", k.Data.Len, bitsetBytes(rows))
@@ -234,7 +245,7 @@ func checkChunkShape(c *Column, k *Chunk) error {
 func encodingFits(c *Column, k *Chunk) bool {
 	switch c.Type {
 	case schema.TypeInt64, schema.TypeTimestamp:
-		return k.Enc == EncConst || k.Enc == EncFOR || k.Enc == EncRLE
+		return k.Enc == EncConst || k.Enc == EncFOR || k.Enc == EncRLE || k.Enc == EncIntDict
 	case schema.TypeFloat64:
 		return k.Enc == EncConst || k.Enc == EncDecimal || (k.Enc == EncPlain && k.Aux.Len == 0)
 	case schema.TypeBool:
@@ -243,7 +254,7 @@ func encodingFits(c *Column, k *Chunk) bool {
 		if c.StrKind == StrPlain {
 			return k.Enc == EncPlain && k.Aux.Len != 0
 		}
-		return k.Enc == EncConst || k.Enc == EncFOR || k.Enc == EncRLE
+		return k.Enc == EncConst || k.Enc == EncFOR || k.Enc == EncRLE || k.Enc == EncIntDict
 	}
 	return false
 }
@@ -272,7 +283,7 @@ func checkStats(c *Column, k *Chunk) error {
 	if minV < lo || minV > maxV || maxV > hi {
 		return fmt.Errorf("statistics %d to %d outside %d to %d", minV, maxV, lo, hi)
 	}
-	if (k.Enc == EncFOR || k.Enc == EncRLE) && (k.Base != minV || minV == maxV || k.Width != ByteWidth(k.Max-k.Min)) {
+	if (k.Enc == EncFOR || k.Enc == EncRLE || k.Enc == EncIntDict) && (k.Base != minV || minV == maxV || k.Width != ByteWidth(k.Max-k.Min)) {
 		return fmt.Errorf("base %d and width %d do not frame statistics %d to %d", k.Base, k.Width, minV, maxV)
 	}
 	return nil
@@ -414,9 +425,10 @@ func (s *Segment) Chunk(col, blk int) (ChunkView, error) {
 
 // checkChunkData holds a chunk's bytes to its footer entry before any
 // reader indexes by them: bitmaps end with the last row and count the
-// nulls, string offsets frame the data, runs ascend to the last row, and
-// FOR and run values stay within the statistics, which open has tied to
-// the column and its dictionary.
+// nulls, string offsets frame the data, runs ascend to the last row, FOR
+// and run values stay within the statistics, which open has tied to the
+// column and its dictionary, and a block dictionary ascends across exactly
+// the statistics' span with every code inside it.
 func checkChunkData(v ChunkView) error {
 	if v.Valid != nil {
 		if !bitsEndAt(Words(v.Valid), v.Rows) || popCount(Words(v.Valid)) != uint64(v.Rows-v.Nulls) {
@@ -435,6 +447,10 @@ func checkChunkData(v ChunkView) error {
 		}
 		if v.Enc == EncRLE && !runsEndAt(View[uint16](v.Aux), v.Rows) {
 			return fmt.Errorf("%w: run ends do not ascend to row %d", ErrCorrupt, v.Rows-1)
+		}
+	case EncIntDict:
+		if !intDictValid(v, v.Max-v.Min) {
+			return fmt.Errorf("%w: dictionary does not ascend from 0 to %d or a code is past it", ErrCorrupt, v.Max-v.Min)
 		}
 	case EncPlain:
 		if v.Aux != nil {
