@@ -46,9 +46,9 @@ type keyColumn struct {
 	tableDict   *format.Dict
 	tableDictID uint32
 	// codeIDs maps the segment's dictionary codes, and a computed key's
-	// codes past them (see caseCodes), to interned id + 1, filled as codes
-	// are met. Without room in the share, or when a packed
-	// key array maps the codes to groups, codes are interned as met.
+	// codes past them (see caseCodes), to interned id + 1, filled as
+	// codes are met. Without room in the share, or when a packed key
+	// array maps the codes to groups, codes are interned as met.
 	codeIDs []uint32
 	floats  []float64
 }
