@@ -141,8 +141,10 @@ func TestSQL_ResidualErrors(t *testing.T) {
 		{"SELECT id FROM t WHERE date_trunc('day', shipped) = 'soon'", `cannot parse "soon" as a time`},
 		{"SELECT id FROM t WHERE substring(phone, a) = '1'", "the start and length must be integer constants"},
 		{"SELECT id FROM t WHERE substring(phone, 1, 2, 3) = '1'", "substring takes 2 or 3 arguments"},
-		{"SELECT id FROM t WHERE substring(phone, 1, 4294967296) = '1'", "the length is above 4294967295"},
-		{"SELECT id FROM t WHERE substring(phone, -4294967297) = '1'", "the start is below -4294967296"},
+		{"SELECT id FROM t WHERE substring(phone, 1, 4294967296) = '1'", "the length is outside [-4294967296, 4294967295]"},
+		{"SELECT id FROM t WHERE substring(phone, 1, -4294967297) = '1'", "the length is outside"},
+		{"SELECT id FROM t WHERE substring(phone, -4294967297) = '1'", "the start is outside [-4294967296, 4294967295]"},
+		{"SELECT id FROM t WHERE substring(phone, 4294967296, 1) = '1'", "the start is outside"},
 		{"SELECT id FROM t WHERE a % 0 > 1", "division by zero"},
 	} {
 		if _, err := db.SQL(context.Background(), tt.query); err == nil || !strings.Contains(err.Error(), tt.want) {
@@ -203,5 +205,110 @@ func TestSQL_ResidualSkipsDroppedRows(t *testing.T) {
 	}
 	if _, err := db.SQL(context.Background(), "SELECT id FROM t WHERE a % b = 0"); err == nil || !strings.Contains(err.Error(), "division by zero") {
 		t.Errorf("without the guard: err = %v, want division by zero", err)
+	}
+}
+
+// guardTable holds rows (id, a, b) whose b is 0 in some, so that a % b
+// fails on exactly those rows.
+func guardTable(t *testing.T, flush bool) *DB {
+	t.Helper()
+	db, err := Create(t.TempDir(), &Schema{Version: 1, Columns: []Column{{Name: "id", Type: Int64}, {Name: "a", Type: Int64}, {Name: "b", Type: Int64}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for _, r := range [][3]int64{{0, 5, 0}, {1, 5, 1}, {2, 6, 4}} {
+		if err := db.InsertRow(r[0], r[1], r[2]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if flush {
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return db
+}
+
+func expectRows(t *testing.T, db *DB, query, want string) {
+	t.Helper()
+	res, err := db.SQL(context.Background(), query)
+	if err != nil {
+		t.Errorf("%s: %v", query, err)
+		return
+	}
+	if got := fmt.Sprint(resultRows(res)); got != want {
+		t.Errorf("%s: got %s, want %s", query, got, want)
+	}
+}
+
+// Predicates are not evaluated on deleted rows, on the rows an OR has
+// decided already, nor, in a CASE, on rows the WHERE or an earlier WHEN
+// took; the answers are DuckDB's.
+func TestSQL_PredicatesSkipUndecidedRows(t *testing.T) {
+	t.Parallel()
+	for _, flush := range []bool{false, true} {
+		db := guardTable(t, flush)
+		expectRows(t, db, "SELECT id FROM t WHERE b = 0 OR a % b = 1 ORDER BY id", "[[0]]")
+		expectRows(t, db, "SELECT SUM(CASE WHEN a % b = 0 THEN 1 ELSE 0 END) FROM t WHERE b <> 0", "[[1]]")
+		expectRows(t, db, "SELECT SUM(CASE WHEN b = 0 THEN 0 WHEN a % b = 0 THEN 1 ELSE 2 END) FROM t", "[[3]]")
+		expectRows(t, db, "SELECT CASE WHEN b = 0 THEN 'zero' WHEN a % b = 0 THEN 'even' ELSE 'odd' END AS k, COUNT(*) FROM t GROUP BY k ORDER BY k",
+			"[[even 1] [odd 1] [zero 1]]")
+		if _, err := db.Delete(context.Background(), Eq("b", int64(0))); err != nil {
+			t.Fatal(err)
+		}
+		expectRows(t, db, "SELECT id FROM t WHERE a % b = 0 ORDER BY id", "[[1]]")
+		expectRows(t, db, "SELECT COUNT(*) FROM t WHERE a % b = 0", "[[1]]")
+		expectRows(t, db, "SELECT id FROM t WHERE id >= 0 AND a % b = 2 ORDER BY id", "[[2]]")
+		expectRows(t, db, "SELECT id FROM t WHERE id IN (0, 2) AND a % b = 2 ORDER BY id", "[[2]]")
+		expectRows(t, db, "SELECT id FROM t WHERE id = 2 OR a % b = 0 ORDER BY id", "[[1] [2]]")
+	}
+}
+
+// Comparing strings skips null rows, whose codes a segment where the
+// column is all null has no dictionary entries for.
+func TestSQL_StringPredicatesOverNulls(t *testing.T) {
+	t.Parallel()
+	for _, padded := range []bool{false, true} {
+		db, err := Create(t.TempDir(), &Schema{Version: 1, Columns: []Column{{Name: "id", Type: Int64}, {Name: "s", Type: String, Nullable: true}, {Name: "u", Type: String, Nullable: true}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = db.Close() })
+		rows := [][]any{{int64(0), nil, "a"}, {int64(1), nil, "b"}}
+		for _, r := range rows {
+			if err := db.InsertRow(r...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		more := [][]any{{int64(2), "a", "b"}, {int64(3), "c", "b"}, {int64(4), nil, "c"}, {int64(5), "b", nil}}
+		for i := 0; padded && i < 5000; i++ {
+			// Distinct strings make this segment's s and u plain.
+			more = append(more, []any{int64(100 + i), fmt.Sprintf("x%05d", i), fmt.Sprintf("y%05d", i)})
+		}
+		for _, r := range more {
+			if err := db.InsertRow(r...); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := db.Flush(); err != nil {
+			t.Fatal(err)
+		}
+		for _, tt := range []struct{ query, want string }{
+			{"SELECT id FROM t WHERE id < 100 AND s < u ORDER BY id", "[[2]]"},
+			{"SELECT id FROM t WHERE id < 100 AND NOT (s < u) ORDER BY id", "[[3]]"},
+			{"SELECT id FROM t WHERE id < 100 AND s = u ORDER BY id", ""},
+			{"SELECT id FROM t WHERE id < 100 AND s IN (u, 'c') ORDER BY id", "[[3]]"},
+			{"SELECT id FROM t WHERE id < 100 AND substring(s, 1) BETWEEN u AND 'zz' ORDER BY id", "[[3]]"},
+		} {
+			want := tt.want
+			if want == "" {
+				want = "[]"
+			}
+			expectRows(t, db, tt.query, want)
+		}
 	}
 }

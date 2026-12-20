@@ -29,7 +29,7 @@ type LikeToken struct {
 
 // ParseLike parses pattern, in which escape, when not empty, makes the
 // character after it literal. As in DuckDB, no character escapes by
-// default, and escape must be empty or a single character.
+// default, and escape must be empty or a single-byte character.
 func ParseLike(pattern, escape string) (LikePattern, error) {
 	esc, err := likeEscape(escape)
 	if err != nil {
@@ -81,15 +81,15 @@ func ParseLike(pattern, escape string) (LikePattern, error) {
 	return p, nil
 }
 
+// likeEscape reads an escape, which DuckDB limits to one byte.
 func likeEscape(escape string) (rune, error) {
-	switch utf8.RuneCountInString(escape) {
-	case 0:
+	switch {
+	case escape == "":
 		return -1, nil
-	case 1:
-		r, _ := utf8.DecodeRuneInString(escape)
-		return r, nil
+	case len(escape) == 1:
+		return rune(escape[0]), nil
 	}
-	return 0, fmt.Errorf("a LIKE escape must be empty or one character, not %q", escape)
+	return 0, fmt.Errorf("a LIKE escape must be empty or one single-byte character, not %q", escape)
 }
 
 // Literal returns the text of a part of literals only, and whether it is

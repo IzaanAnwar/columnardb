@@ -282,9 +282,29 @@ func (sc *scan) runTasks(ctx context.Context, visit func(worker int, s *blockSel
 	return firstErr
 }
 
+// liveRows returns the rows of t's block that are not deleted when the
+// filter has predicates and the block has deletions, and nil otherwise:
+// a predicate must not fail on a row the query cannot see.
+func (sc *scan) liveRows(t *blockTask, scr *scratch) bitset.Bits {
+	del := t.part.Deleted
+	if !sc.root.hasPredicate || del == nil {
+		return nil
+	}
+	deleted := del.Slice(t.blk*int(t.part.Seg.Footer.BlockRows), t.rows)
+	if !deleted.Any() {
+		return nil
+	}
+	live := scr.get(bitset.Words(t.rows))
+	kernel.Fill(live, t.rows)
+	live.AndNot(deleted)
+	return live
+}
+
 func (sc *scan) runTask(t *blockTask, worker int, scr *scratch, visit func(int, *blockSel) error, spans bool) error {
 	ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: scr}
-	kind, bits, err := ev.eval(sc.root)
+	live := sc.liveRows(t, scr)
+	kind, bits, err := ev.evalWithin(sc.root, live)
+	scr.put(live)
 	if err != nil {
 		return err
 	}

@@ -65,6 +65,7 @@ func (e *batchExpr) caseNode(c plan.Case) (*exprNode, error) {
 			return nil, err
 		}
 		n.whens = append(n.whens, caseWhen{cond: cond, then: then})
+		n.condsPerBatch = n.condsPerBatch || cond.hasPredicate
 		branches = append(branches, then)
 	}
 	if c.Else != nil {
@@ -143,7 +144,11 @@ func (c blockCond) take(rows []int32, left, take bitset.Bits) bool {
 }
 
 // caseConds returns the conditions of nd over the scratch's block,
-// compiling them once per segment and evaluating them once per block.
+// compiling them once per segment. Conditions of columns and constants
+// are evaluated once per block, over all its rows. When a condition has
+// a predicate, which can fail, every condition is evaluated per batch
+// instead, each over only the batch's rows that use the CASE and that no
+// earlier WHEN took, as SQL's CASE decides them one after another.
 func (sc *exprScratch) caseConds(nd *exprNode) ([]blockCond, error) {
 	m := &sc.memos[nd.memo]
 	if m.seg != sc.seg {
@@ -160,7 +165,7 @@ func (sc *exprScratch) caseConds(nd *exprNode) ([]blockCond, error) {
 		m.conds = m.conds[:0]
 		m.sel = scratch{words: bitset.Words(int(sc.seg.Footer.BlockRows))}
 	}
-	if m.blk == sc.blk {
+	if m.blk == sc.blk && !nd.condsPerBatch {
 		return m.conds, nil
 	}
 	m.blk = -1
@@ -169,6 +174,9 @@ func (sc *exprScratch) caseConds(nd *exprNode) ([]blockCond, error) {
 		m.sel.put(c.bits)
 	}
 	m.conds = resize(m.conds, len(m.plans))
+	if nd.condsPerBatch {
+		return sc.batchConds(nd, m)
+	}
 	for i, p := range m.plans {
 		m.conds[i] = blockCond{kind: selNone}
 		if p.isNone {
@@ -286,4 +294,38 @@ func (e *batchExpr) caseSpan(nd *exprNode, stats func(schema.Column) (span, bool
 		}
 	}
 	return r, isNull, true
+}
+
+// batchConds evaluates nd's conditions for the scratch's batch, each over
+// the rows of the batch in use that the WHENs before it did not take.
+func (sc *exprScratch) batchConds(nd *exprNode, m *nodeMemo) ([]blockCond, error) {
+	rows := sc.seg.Footer.BlockLen(sc.blk)
+	open := m.sel.get(bitset.Words(rows))
+	defer m.sel.put(open)
+	clear(open)
+	for j, r := range sc.blkRows {
+		if sc.active == nil || sc.active.Get(j) {
+			open.Set(int(r))
+		}
+	}
+	for i, p := range m.plans {
+		m.conds[i] = blockCond{kind: selNone}
+		if p.isNone || !open.Any() {
+			continue
+		}
+		be := blockEval{plan: p, blk: sc.blk, rows: rows, sc: &m.sel}
+		k, b, err := be.evalWithin(nd.whens[i].cond, open)
+		if err != nil {
+			m.conds = m.conds[:0]
+			return nil, err
+		}
+		m.conds[i] = blockCond{kind: k, bits: b}
+		switch k {
+		case selAll:
+			clear(open)
+		case selSome:
+			open.AndNot(b)
+		}
+	}
+	return m.conds, nil
 }

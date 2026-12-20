@@ -114,9 +114,10 @@ func (e *blockEval) eval(n *node) (selKind, bitset.Bits, error) { return e.evalW
 
 // evalWithin is eval for a caller that keeps only the rows of within, or
 // all of them when within is nil: predicates are evaluated over those
-// rows alone, so the result may lack rows outside within. An AND narrows
-// within to the rows its terms so far keep, which is why it evaluates its
-// predicates last.
+// rows alone, so the result may lack rows outside within. A junction
+// narrows within for each term to the rows still undecided: an AND to
+// those its terms so far keep, which is why it evaluates its predicates
+// last, and an OR to those its terms so far reject.
 func (e *blockEval) evalWithin(n *node, within bitset.Bits) (selKind, bitset.Bits, error) {
 	switch n.kind {
 	case nodeTrue:
@@ -136,11 +137,7 @@ func (e *blockEval) evalWithin(n *node, within bitset.Bits) (selKind, bitset.Bit
 	isAnd := n.kind == nodeAnd
 	var acc bitset.Bits
 	for _, kid := range n.kids {
-		kidWithin := within
-		if isAnd && acc != nil {
-			kidWithin = acc
-		}
-		k, b, err := e.evalWithin(kid, kidWithin)
+		k, b, err := e.evalTerm(kid, isAnd, within, acc)
 		if err != nil {
 			e.sc.put(acc)
 			return selUnknown, nil, err
@@ -153,13 +150,16 @@ func (e *blockEval) evalWithin(n *node, within bitset.Bits) (selKind, bitset.Bit
 		if k != selSome {
 			continue
 		}
-		if acc == nil {
+		switch {
+		case acc == nil:
 			acc = b
+			if isAnd && within != nil {
+				acc.And(within)
+			}
 			continue
-		}
-		if isAnd {
+		case isAnd:
 			acc.And(b)
-		} else {
+		default:
 			acc.Or(b)
 		}
 		e.sc.put(b)
@@ -171,6 +171,27 @@ func (e *blockEval) evalWithin(n *node, within bitset.Bits) (selKind, bitset.Bit
 		return selNone, nil, nil
 	}
 	return selSome, acc, nil
+}
+
+// evalTerm evaluates a term of a junction, given the rows the junction's
+// caller keeps and those the terms so far decide.
+func (e *blockEval) evalTerm(kid *node, isAnd bool, within, acc bitset.Bits) (selKind, bitset.Bits, error) {
+	switch {
+	case !kid.hasPredicate || acc == nil:
+		return e.evalWithin(kid, within)
+	case isAnd:
+		return e.evalWithin(kid, acc)
+	}
+	undecided := e.sc.get(bitset.Words(e.rows))
+	defer e.sc.put(undecided)
+	if within == nil {
+		copy(undecided, acc)
+		undecided.Not(e.rows)
+	} else {
+		copy(undecided, within)
+		undecided.AndNot(acc)
+	}
+	return e.evalWithin(kid, undecided)
 }
 
 func (e *blockEval) evalLeaf(sl *segLeaf) (selKind, bitset.Bits, error) {

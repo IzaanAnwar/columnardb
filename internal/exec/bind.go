@@ -64,6 +64,9 @@ type node struct {
 	kind nodeKind
 	leaf *leaf
 	kids []*node
+	// hasPredicate is set when the node evaluates an expression, which
+	// is evaluated over only the rows the node's caller keeps.
+	hasPredicate bool
 }
 
 var (
@@ -119,19 +122,15 @@ func bindJunction(s *schema.Schema, terms []plan.Expr, negate bool, kind nodeKin
 		out.kids = append(out.kids, k)
 	}
 	n := simplify(out)
+	if n == out {
+		n.hasPredicate = slices.ContainsFunc(n.kids, func(k *node) bool { return k.hasPredicate })
+	}
 	if n.kind == nodeAnd {
-		slices.SortStableFunc(n.kids, func(a, b *node) int { return cmp.Compare(btoi(hasPredicate(a)), btoi(hasPredicate(b))) })
+		// An AND evaluates predicates last, over only the rows its other
+		// terms keep.
+		slices.SortStableFunc(n.kids, func(a, b *node) int { return cmp.Compare(btoi(a.hasPredicate), btoi(b.hasPredicate)) })
 	}
 	return n, nil
-}
-
-// hasPredicate reports whether n evaluates an expression. An AND
-// evaluates such terms last, over only the rows its other terms keep.
-func hasPredicate(n *node) bool {
-	if n.kind == nodeLeaf {
-		return n.leaf.pred != nil
-	}
-	return slices.ContainsFunc(n.kids, hasPredicate)
 }
 
 func simplify(n *node) *node {

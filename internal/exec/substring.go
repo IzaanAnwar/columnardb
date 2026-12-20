@@ -12,6 +12,8 @@ import (
 // fails rather than clamps.
 const (
 	minSubstringStart  = -(1 << 32)
+	maxSubstringStart  = 1<<32 - 1
+	minSubstringLength = -(1 << 32)
 	maxSubstringLength = 1<<32 - 1
 )
 
@@ -46,10 +48,10 @@ func bindSubstring(c plan.Call) (m *substringMap, isNull bool, err error) {
 	}
 	m = &substringMap{start: ints[0], length: ints[1], hasLength: len(c.Args) == 3}
 	switch {
-	case m.start < minSubstringStart:
-		return nil, false, fmt.Errorf("%s: the start is below %d", plan.Name(c, nil), int64(minSubstringStart))
-	case m.length > maxSubstringLength:
-		return nil, false, fmt.Errorf("%s: the length is above %d", plan.Name(c, nil), int64(maxSubstringLength))
+	case m.start < minSubstringStart || m.start > maxSubstringStart:
+		return nil, false, fmt.Errorf("%s: the start is outside [%d, %d]", plan.Name(c, nil), int64(minSubstringStart), int64(maxSubstringStart))
+	case m.length < minSubstringLength || m.length > maxSubstringLength:
+		return nil, false, fmt.Errorf("%s: the length is outside [%d, %d]", plan.Name(c, nil), int64(minSubstringLength), int64(maxSubstringLength))
 	}
 	return m, false, nil
 }

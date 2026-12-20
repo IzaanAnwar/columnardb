@@ -124,7 +124,7 @@ func TestParse_Errors(t *testing.T) {
 	t.Parallel()
 	tests := []struct{ query, want string }{
 		{"SELECT a FROM t WHERE a LIKE 'p!' ESCAPE '!'", "ends with its escape character"},
-		{"SELECT a FROM t WHERE a LIKE 'p' ESCAPE '!!'", "must be empty or one character"},
+		{"SELECT a FROM t WHERE a LIKE 'p' ESCAPE '!!'", "must be empty or one single-byte character"},
 		{"SELECT a FROM t WHERE a LIKE b", "LIKE needs a string pattern"},
 		{"SELECT a FROM t WHERE a LIKE 'p' ESCAPE 1", "ESCAPE needs a string"},
 		{"SELECT substring(a), COUNT(*) FROM t GROUP BY 1", "expected FROM, FOR or a comma in substring"},

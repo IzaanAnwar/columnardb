@@ -90,7 +90,9 @@ func bindPredicate(s *schema.Schema, c plan.CompareScalar, negate bool) (*node, 
 	p.reg, p.memo = p.expr.regs, p.expr.memos
 	p.expr.regs += predicateBitRegs
 	p.expr.memos++
-	return leafNode(&leaf{kind: leafExpr, negate: negate, pred: p}), nil
+	n := leafNode(&leaf{kind: leafExpr, negate: negate, pred: p})
+	n.hasPredicate = true
+	return n, nil
 }
 
 func constantNode(isTrue bool) *node {

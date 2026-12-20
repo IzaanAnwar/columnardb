@@ -141,7 +141,8 @@ func TestSQL_LikeErrors(t *testing.T) {
 	db := stringTable(t, likeValues, false)
 	for _, tt := range []struct{ query, want string }{
 		{"SELECT id FROM t WHERE s LIKE 'a!' ESCAPE '!'", "ends with its escape character"},
-		{"SELECT id FROM t WHERE s LIKE 'a' ESCAPE 'xy'", "must be empty or one character"},
+		{"SELECT id FROM t WHERE s LIKE 'a' ESCAPE 'xy'", "must be empty or one single-byte character"},
+		{"SELECT id FROM t WHERE s LIKE 'a' ESCAPE '本'", "must be empty or one single-byte character"},
 		{"SELECT id FROM t WHERE id LIKE 'a%b'", "need a string column"},
 		{"SELECT id FROM t WHERE id + 1 LIKE 'a%b'", "LIKE needs a string, not a int64 value"},
 	} {

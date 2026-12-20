@@ -25,7 +25,6 @@ func TestParseLike(t *testing.T) {
 		{"a!%b!_%", "!", LikePattern{Parts: []LikePart{{lit("a%b_")}}, AnchorStart: true}},
 		{"a!!", "!", LikePattern{Parts: []LikePart{{lit("a!")}}, AnchorStart: true, AnchorEnd: true}},
 		{"a%%", "%", LikePattern{Parts: []LikePart{{lit("a%")}}, AnchorStart: true, AnchorEnd: true}},
-		{"aéb", "é", LikePattern{Parts: []LikePart{{lit("ab")}}, AnchorStart: true, AnchorEnd: true}},
 	}
 	for _, tt := range tests {
 		got, err := ParseLike(tt.pattern, tt.escape)
@@ -43,7 +42,8 @@ func TestParseLike_Errors(t *testing.T) {
 	t.Parallel()
 	for _, tt := range []struct{ pattern, escape, want string }{
 		{"a!", "!", "ends with its escape character"},
-		{"a", "!!", "must be empty or one character"},
+		{"a", "!!", "must be empty or one single-byte character"},
+		{"aéb", "é", "must be empty or one single-byte character"},
 	} {
 		if _, err := ParseLike(tt.pattern, tt.escape); err == nil || !strings.Contains(err.Error(), tt.want) {
 			t.Errorf("%q escape %q: err = %v, want %q", tt.pattern, tt.escape, err, tt.want)

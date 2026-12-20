@@ -61,6 +61,8 @@ type exprNode struct {
 	// whens and els are a CASE's branches; els is nil for NULL.
 	whens []caseWhen
 	els   *exprNode
+	// condsPerBatch is set when a CASE's conditions have a predicate.
+	condsPerBatch bool
 }
 
 type callFn uint8

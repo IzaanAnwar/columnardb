@@ -112,8 +112,10 @@ func (p *predicate) compare(op plan.Op, x, y batchValues, n int, sc *exprScratch
 	holds := comparisonHolds(op)
 	switch p.kind {
 	case kindStrings:
+		// A null row's code may lie outside its dictionary, which is
+		// empty in a segment where the column is all null.
 		for i := range n {
-			if holds(bytes.Compare(stringAt(x, i), stringAt(y, i))) {
+			if isValidAt(x.valid, i) && isValidAt(y.valid, i) && holds(bytes.Compare(stringAt(x, i), stringAt(y, i))) {
 				out.isTrue.Set(i)
 			}
 		}
@@ -200,6 +202,8 @@ func setFalse(out truthBits, xValid, yValid bitset.Bits, n int) {
 	}
 	out.isFalse.MaskTail(n)
 }
+
+func isValidAt(valid bitset.Bits, i int) bool { return valid == nil || valid.Get(i) }
 
 func stringAt(v batchValues, i int) []byte {
 	if v.table != nil {
