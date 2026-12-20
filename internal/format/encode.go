@@ -39,6 +39,7 @@ type regionWriter struct {
 	w       io.Writer
 	off     uint64
 	scratch []byte
+	ints    []int64
 	err     error
 }
 

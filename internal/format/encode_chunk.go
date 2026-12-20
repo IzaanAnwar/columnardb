@@ -71,7 +71,15 @@ func encodeIntChunk(rw *regionWriter, k *Chunk, vals []int64, valid bitset.Bits)
 		return
 	}
 	k.Width = ByteWidth(uint64(hi) - uint64(lo))
-	if rleWins(len(vals), runs, k.Width) {
+	useRuns := rleWins(len(vals), runs, k.Width)
+	smallest := len(vals) * int(k.Width)
+	if useRuns {
+		smallest = runs * (int(k.Width) + 2)
+	}
+	if encodeIntDict(rw, k, vals, valid, smallest) {
+		return
+	}
+	if useRuns {
 		encodeRuns(rw, k, vals, valid, runs)
 		return
 	}
