@@ -92,6 +92,8 @@ func IntReader(cv ChunkView) func(i int) int64 {
 		return func(int) int64 { return base }
 	case EncRLE:
 		return runReader(cv)
+	case EncIntDict:
+		return intDictReader(cv)
 	}
 	switch cv.Width {
 	case 1:
