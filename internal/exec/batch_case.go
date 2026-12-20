@@ -83,6 +83,9 @@ func (e *batchExpr) caseNode(c plan.Case) (*exprNode, error) {
 		return &exprNode{isConst: true, col: -1}, nil
 	}
 	n.typ, n.reg, n.memo = typ, e.regs, e.memos
+	if typ == schema.TypeString {
+		n.codes = newCaseCodes(branches)
+	}
 	e.regs += 3
 	e.memos++
 	e.hasCase = true
@@ -205,10 +208,13 @@ func (e *batchExpr) evalCase(nd *exprNode, n int, sc *exprScratch) (batchValues,
 	take := sc.bitReg(nd.reg+2, n)
 	out := batchValues{valid: sc.bitReg(nd.reg, n)}
 	clear(out.valid)
-	switch nd.typ {
-	case schema.TypeFloat64:
+	switch {
+	case nd.codes != nil && sc.inputs[nd.codes.col].table != nil:
+		out.ints = sc.intReg(nd.reg, n)
+		out.table = sc.codeTable(nd)
+	case nd.typ == schema.TypeFloat64:
 		out.floats = sc.floatReg(nd.reg, n)
-	case schema.TypeString:
+	case nd.typ == schema.TypeString:
 		out.strs = sc.strReg(nd.reg, n)
 	default:
 		out.ints = sc.intReg(nd.reg, n)
@@ -234,6 +240,10 @@ func (e *batchExpr) blend(nd, br *exprNode, take bitset.Bits, out batchValues, n
 	if br.isNull() {
 		return nil
 	}
+	if out.table != nil && br.isConst {
+		blendCode(out, take, out.table.litCode(br.cs))
+		return nil
+	}
 	sc.active = take
 	v, err := e.evalNode(br, n, sc)
 	if err != nil {
@@ -247,6 +257,8 @@ func (e *batchExpr) blend(nd, br *exprNode, take bitset.Bits, out batchValues, n
 		for ; w != 0; w &= w - 1 {
 			j := wi<<6 | bits.TrailingZeros64(w)
 			switch {
+			case out.table != nil:
+				out.ints[j] = v.ints[j]
 			case nd.typ == schema.TypeString && v.table != nil:
 				out.strs[j] = v.table.bytes(v.ints[j])
 			case nd.typ == schema.TypeString:

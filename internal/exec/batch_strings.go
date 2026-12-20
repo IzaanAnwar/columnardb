@@ -232,16 +232,3 @@ func replaceStrings(nd *exprNode, x batchValues, n int, used bitset.Bits, sc *ex
 	}
 	return batchValues{strs: out}
 }
-
-// codeInput returns the input whose dictionary codes the values of a
-// string expression are, or -1 when they are not codes.
-func (e *batchExpr) codeInput() int {
-	nd := e.root
-	for nd.fn == fnRegexpReplace {
-		nd = nd.x
-	}
-	if nd.col < 0 || nd.typ != schema.TypeString {
-		return -1
-	}
-	return nd.col
-}
