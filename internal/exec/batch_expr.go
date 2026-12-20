@@ -61,6 +61,7 @@ type exprNode struct {
 	// whens and els are a CASE's branches; els is nil for NULL.
 	whens []caseWhen
 	els   *exprNode
+	codes *caseCodes
 }
 
 type callFn uint8

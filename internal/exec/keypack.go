@@ -120,13 +120,22 @@ func (l *keyLayout) packer(seg *format.Segment, keys []keyColumn) *keyPacker {
 
 // computedCodeWidth lays out a computed string whose values are codes of
 // a column's dictionary as that column, by code: rows of one code have
-// one value, though rows of several codes may share one.
+// one value, though rows of several codes may share one. Constants take
+// codes past the dictionary's, and need it: without the column, they are
+// not codes.
 func computedCodeWidth(seg *format.Segment, e *batchExpr) (width uint, base int64, ok bool) {
-	c := e.codeInput()
+	c, lits := e.codeSource()
 	if c < 0 {
 		return 0, 0, false
 	}
-	return packedWidth(seg, seg.ColumnIndex(e.cols[c].Name), schema.TypeString)
+	col := seg.ColumnIndex(e.cols[c].Name)
+	if lits == 0 {
+		return packedWidth(seg, col, schema.TypeString)
+	}
+	if col < 0 || seg.Footer.Columns[col].StrKind != format.StrDict {
+		return 0, 0, false
+	}
+	return uint(bits.Len64(uint64(seg.Footer.Columns[col].DictLen) + uint64(lits))), 0, true
 }
 
 func packedWidth(seg *format.Segment, col int, t schema.ColumnType) (width uint, base int64, ok bool) {

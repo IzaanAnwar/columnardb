@@ -45,8 +45,9 @@ type keyColumn struct {
 	dictID      uint32
 	tableDict   *format.Dict
 	tableDictID uint32
-	// codeIDs maps the segment's dictionary codes to interned id + 1,
-	// filled as codes are met. Without room in the share, or when a packed
+	// codeIDs maps the segment's dictionary codes, and a computed key's
+	// codes past them (see caseCodes), to interned id + 1, filled as codes
+	// are met. Without room in the share, or when a packed
 	// key array maps the codes to groups, codes are interned as met.
 	codeIDs []uint32
 	floats  []float64
@@ -74,9 +75,10 @@ func (k *keyColumn) enterSegment(seg *format.Segment, share *segmentShare, strs 
 		}
 		// A computed string's code array saves evaluating it per row as
 		// well as interning, which pays for a dictionary of any size.
-		if c := k.expr.codeInput(); c >= 0 && k.exprCols[c] >= 0 {
-			if col := &seg.Footer.Columns[k.exprCols[c]]; codes && col.StrKind == format.StrDict && share.take(4*int(col.DictLen)) {
-				k.useCodeIDs(int(col.DictLen))
+		if c, lits := k.expr.codeSource(); c >= 0 && k.exprCols[c] >= 0 {
+			n := int(seg.Footer.Columns[k.exprCols[c]].DictLen) + lits
+			if codes && seg.Footer.Columns[k.exprCols[c]].StrKind == format.StrDict && share.take(4*n) {
+				k.useCodeIDs(n)
 			}
 		}
 		return nil
@@ -278,10 +280,10 @@ func (k *keyColumn) internComputed(v batchValues, valid bitset.Bits, words []uin
 	}
 }
 
-// internTableCode interns code of table, by reference when the table is
-// a dictionary's: a rewritten string lives in scratch and is copied.
+// internTableCode interns code of table, by reference when it is a
+// dictionary's entry: a rewritten string lives in scratch and is copied.
 func (k *keyColumn) internTableCode(t *codeTable, code int64, strs *strInterner) uint32 {
-	if t.dict != nil {
+	if t.isEntry(code) {
 		return strs.internCode(k.tableDictID, int(code))
 	}
 	return strs.intern(t.bytes(code))
