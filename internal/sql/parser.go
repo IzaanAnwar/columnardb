@@ -27,7 +27,7 @@ func ParseFilter(text string) (plan.Expr, error) {
 	if len(p.aggs) > 0 {
 		return nil, fmt.Errorf("sql: a filter cannot contain aggregates")
 	}
-	return lowerFilter(e)
+	return lowerFilter(e), nil
 }
 
 type sqlParser struct {
@@ -302,11 +302,17 @@ func (p *sqlParser) keywordPredicate(x plan.Scalar) (plan.Expr, error) {
 		}
 		return compare(plan.OpIn, args...)
 	case p.acceptKeyword("LIKE"):
-		t := p.next()
-		if t.kind != tokString {
-			return nil, p.errorf("LIKE needs a string pattern")
+		pattern, err := p.stringConst("LIKE needs a string pattern")
+		if err != nil {
+			return nil, err
 		}
-		return likeExpr(x, t.text)
+		var escape string
+		if p.acceptWord("ESCAPE") {
+			if escape, err = p.stringConst("ESCAPE needs a string"); err != nil {
+				return nil, err
+			}
+		}
+		return likeExpr(x, pattern, escape)
 	}
 	return nil, nil
 }
@@ -320,23 +326,45 @@ func compare(op plan.Op, args ...plan.Scalar) (plan.Expr, error) {
 	return plan.CompareScalar{Op: op, Args: args}, nil
 }
 
-// likeExpr supports the patterns that map onto the engine's fast paths.
-func likeExpr(x plan.Scalar, pattern string) (plan.Expr, error) {
-	inner := strings.Trim(pattern, "%")
-	if strings.ContainsAny(inner, "%_") {
-		return nil, fmt.Errorf("sql: LIKE supports 'abc', 'abc%%' and '%%abc%%' patterns only, got %q", pattern)
+func (p *sqlParser) stringConst(want string) (string, error) {
+	t := p.peek()
+	if t.kind != tokString {
+		return "", p.errorf("%s", want)
 	}
-	starts, ends := strings.HasPrefix(pattern, "%"), strings.HasSuffix(pattern, "%") && len(pattern) > 1
-	op := plan.OpEq
+	p.i++
+	return t.text, nil
+}
+
+// likeExpr maps a pattern of one literal onto the scan's faster
+// comparisons: 'abc' to equality, 'abc%' to a prefix and '%abc%' to a
+// substring. Any other pattern stays a LIKE.
+func likeExpr(x plan.Scalar, pattern, escape string) (plan.Expr, error) {
+	lp, err := plan.ParseLike(pattern, escape)
+	if err != nil {
+		return nil, fmt.Errorf("sql: %w", err)
+	}
+	lit, isLiteral := "", true
+	switch len(lp.Parts) {
+	case 0:
+	case 1:
+		lit, isLiteral = lp.Parts[0].Literal()
+	default:
+		isLiteral = false
+	}
 	switch {
-	case starts && ends:
-		op = plan.OpContains
-	case ends:
-		op = plan.OpPrefix
-	case starts:
-		return nil, fmt.Errorf("sql: LIKE '%%abc' (suffix) is not supported; use '%%abc%%'")
+	case !isLiteral:
+	case lp.AnchorStart && lp.AnchorEnd:
+		return compare(plan.OpEq, x, plan.Const{Value: lit})
+	case lp.AnchorStart:
+		return compare(plan.OpPrefix, x, plan.Const{Value: lit})
+	case !lp.AnchorEnd:
+		return compare(plan.OpContains, x, plan.Const{Value: lit})
 	}
-	return compare(op, x, plan.Const{Value: inner})
+	args := []plan.Scalar{x, plan.Const{Value: pattern}}
+	if escape != "" {
+		args = append(args, plan.Const{Value: escape})
+	}
+	return compare(plan.OpLike, args...)
 }
 
 var arithOps = map[string]plan.ArithOp{"+": plan.ArithAdd, "-": plan.ArithSub, "*": plan.ArithMul, "/": plan.ArithDiv, "%": plan.ArithMod}
@@ -484,6 +512,8 @@ func (p *sqlParser) primary() (any, error) {
 			return p.extract()
 		case strings.EqualFold(t.text, "cast") && p.acceptSymbol("("):
 			return p.castExpr()
+		case strings.EqualFold(t.text, "substring") && p.acceptSymbol("("):
+			return p.substring()
 		case strings.EqualFold(t.text, "date") && next.kind == tokString:
 			p.i++
 			return parseDate(next.text)
@@ -515,8 +545,7 @@ func (p *sqlParser) acceptWord(word string) bool {
 }
 
 // caseExpr parses the rest of CASE WHEN c THEN x [WHEN ...] [ELSE y] END.
-// A condition that compares a column with constants is lowered to the
-// filter the scan evaluates a block at a time.
+// Its conditions are lowered as WHERE's are.
 func (p *sqlParser) caseExpr() (plan.Scalar, error) {
 	var c plan.Case
 	for p.acceptWord("WHEN") {
@@ -524,9 +553,7 @@ func (p *sqlParser) caseExpr() (plan.Scalar, error) {
 		if err != nil {
 			return nil, err
 		}
-		if lowered, err := lowerFilter(cond); err == nil {
-			cond = lowered
-		}
+		cond = lowerFilter(cond)
 		if !p.acceptWord("THEN") {
 			return nil, p.errorf("expected THEN")
 		}
@@ -588,6 +615,47 @@ func (p *sqlParser) extract() (plan.Scalar, error) {
 		return nil, err
 	}
 	return plan.Call{Fn: "extract", Args: []plan.Scalar{lowerUnit(plan.Const{Value: t.text}), x}}, p.expectSymbol(")")
+}
+
+// substring parses the rest of substring(s, start[, length]) or of the
+// standard's substring(s [FROM start] [FOR length]) into the call
+// substring(s, start[, length]).
+func (p *sqlParser) substring() (plan.Scalar, error) {
+	x, err := p.value()
+	if err != nil {
+		return nil, err
+	}
+	c := plan.Call{Fn: "substring", Args: []plan.Scalar{x}}
+	if p.acceptSymbol(",") {
+		for {
+			a, err := p.value()
+			if err != nil {
+				return nil, err
+			}
+			c.Args = append(c.Args, a)
+			if !p.acceptSymbol(",") {
+				return c, p.expectSymbol(")")
+			}
+		}
+	}
+	start := plan.Scalar(plan.Const{Value: int64(1)})
+	hasFrom := p.acceptKeyword("FROM")
+	if hasFrom {
+		if start, err = p.value(); err != nil {
+			return nil, err
+		}
+	}
+	c.Args = append(c.Args, start)
+	if p.acceptWord("FOR") {
+		length, err := p.value()
+		if err != nil {
+			return nil, err
+		}
+		c.Args = append(c.Args, length)
+	} else if !hasFrom {
+		return nil, p.errorf("expected FROM, FOR or a comma in substring")
+	}
+	return c, p.expectSymbol(")")
 }
 
 // lowerUnit spells a time unit in lower case, so that the calls that

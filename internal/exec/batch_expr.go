@@ -50,7 +50,7 @@ type exprNode struct {
 	op      plan.ArithOp // ArithUnknown for negation and calls
 	fn      callFn
 	unit    timeUnit
-	re      *rewrite
+	mapper  stringMap
 	x, y    *exprNode
 	name    string
 	reg     int
@@ -72,6 +72,7 @@ const (
 	fnStrlen
 	fnLength
 	fnRegexpReplace
+	fnSubstring
 )
 
 func (n *exprNode) isNull() bool { return n.isConst && n.typ == "" }
@@ -435,11 +436,16 @@ func (sc *exprScratch) gather(i int, t schema.ColumnType, cv format.ChunkView, r
 		return
 	}
 	sc.offs = resize(sc.offs, n)
-	gatherOffsets(cv, rows, sc.offs)
+	base := uint64(cv.Base)
+	if t == schema.TypeBool {
+		gatherBools(cv, rows, sc.offs)
+		base = 0
+	} else {
+		gatherOffsets(cv, rows, sc.offs)
+	}
 	sc.inInts = atLeast(sc.inInts, i+1)
 	in := resize(sc.inInts[i], n)
 	sc.inInts[i] = in
-	base := uint64(cv.Base)
 	for j, off := range sc.offs {
 		in[j] = int64(base + off)
 	}
@@ -449,6 +455,15 @@ func (sc *exprScratch) gather(i int, t schema.ColumnType, cv format.ChunkView, r
 // evalRows evaluates the expression at rows of block blk of seg, whose
 // columns are at cols. The expression must not be null.
 func (e *batchExpr) evalRows(seg *format.Segment, blk int, cols []int, rows []int32, sc *exprScratch) (batchValues, error) {
+	if err := e.load(seg, blk, cols, rows, sc); err != nil {
+		return batchValues{}, err
+	}
+	return e.evalNode(e.root, len(rows), sc)
+}
+
+// load readies the scratch to evaluate e's nodes at rows of block blk of
+// seg, whose columns are at cols, by reading the columns' values there.
+func (e *batchExpr) load(seg *format.Segment, blk int, cols []int, rows []int32, sc *exprScratch) error {
 	n := len(rows)
 	sc.enter(e, seg)
 	sc.blk, sc.blkRows, sc.active = blk, rows, nil
@@ -461,11 +476,11 @@ func (e *batchExpr) evalRows(seg *format.Segment, blk int, cols []int, rows []in
 		}
 		cv, err := seg.Chunk(cols[i], blk)
 		if err != nil {
-			return batchValues{}, err
+			return err
 		}
 		if c.Type == schema.TypeString {
 			if err := sc.gatherStrings(i, seg, cols[i], cv, rows); err != nil {
-				return batchValues{}, err
+				return err
 			}
 		} else {
 			sc.gather(i, c.Type, cv, rows)
@@ -474,7 +489,7 @@ func (e *batchExpr) evalRows(seg *format.Segment, blk int, cols []int, rows []in
 			sc.inputs[i].valid = sc.inputValid(i, n, valid, rows)
 		}
 	}
-	return e.evalNode(e.root, n, sc)
+	return nil
 }
 
 // zeros sets input i to n zero values.
@@ -567,8 +582,8 @@ func (e *batchExpr) apply(nd *exprNode, x, y batchValues, n int, used bitset.Bit
 	switch {
 	case nd.fn == fnStrlen || nd.fn == fnLength:
 		return stringLengths(nd, x, n, used, sc), nil
-	case nd.fn == fnRegexpReplace:
-		return replaceStrings(nd, x, n, used, sc), nil
+	case nd.mapper != nil:
+		return mapStrings(nd, x, n, used, sc), nil
 	case nd.fn == fnExtract:
 		out := sc.intReg(nd.reg, n)
 		extractTime(nd.unit, out, x.ints)

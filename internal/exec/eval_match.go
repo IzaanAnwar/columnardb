@@ -231,6 +231,8 @@ func stringMatches(l *leaf, b []byte) bool {
 	case leafStrSet:
 		_, found := slices.BinarySearch(l.strs, s)
 		return found
+	case leafLike:
+		return l.like.match(b)
 	}
 	if l.hasStrLo && (s < l.strLo || (!l.isStrLoIn && s == l.strLo)) {
 		return false

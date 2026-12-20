@@ -12,9 +12,9 @@ import (
 
 // A string function of a dictionary column is evaluated in the
 // dictionary's domain: once per code a batch meets, not once per row.
-// regexp_replace keeps the codes and maps them to its results, computed
-// as rows ask for them, and strlen reads a code's length from the
-// dictionary's offsets. Such a memo lasts as long as its segment does in
+// regexp_replace and substring keep the codes and map them to their
+// results, computed as rows ask for them, and strlen reads a code's
+// length from the dictionary's offsets. Such a memo lasts as long as its segment does in
 // the scratch, which belongs to one worker and one expression.
 
 // stringCall binds a call of a string function.
@@ -36,7 +36,7 @@ func (e *batchExpr) stringCall(c plan.Call) (*exprNode, error) {
 	case arg.isConst:
 		return e.constNode(call.fold(arg.cs))
 	}
-	n := &exprNode{typ: call.resultType(), col: -1, fn: call.fn, re: call.re, x: arg, name: name, reg: e.regs, memo: -1}
+	n := &exprNode{typ: call.resultType(), col: -1, fn: call.fn, mapper: call.mapper, x: arg, name: name, reg: e.regs, memo: -1}
 	e.regs += 2
 	if call.fn != fnStrlen {
 		n.memo = e.memos
@@ -53,7 +53,7 @@ func (c stringCall) fold(s []byte) any {
 	case fnLength:
 		return int64(utf8.RuneCount(s))
 	}
-	return string(c.re.apply(nil, s))
+	return string(c.mapper.apply(nil, s))
 }
 
 // strScratch is the part of an exprScratch that string expressions use.
@@ -62,16 +62,16 @@ type strScratch struct {
 	// tables holds the dictionary of each dictionary string input.
 	tables  []codeTable
 	strRegs [][][]byte
-	// arena holds the batch's regexp_replace results of plain strings.
+	// arena holds the batch's string map results of plain strings.
 	arena []byte
 	seg   *format.Segment
 	memos []nodeMemo
 }
 
-// nodeMemo is what a node remembers of a segment: regexp_replace its
-// results per code of a dictionary, length its code point counts, and a
-// CASE its conditions, compiled for the segment and evaluated over block
-// blk.
+// nodeMemo is what a node remembers of a segment: a string map its
+// results per code of a dictionary, length its code point counts, a CASE
+// its conditions, compiled for the segment and evaluated over block blk,
+// and a predicate its verdicts per code.
 type nodeMemo struct {
 	seg   *format.Segment
 	table codeTable
@@ -80,6 +80,9 @@ type nodeMemo struct {
 	blk   int
 	conds []blockCond
 	sel   scratch
+	// verdicts holds a predicate's verdict per code of verdictsOf.
+	verdicts   []uint8
+	verdictsOf *codeTable
 }
 
 // enter readies the scratch for a batch of e over seg.
@@ -168,8 +171,8 @@ func (sc *exprScratch) memo(nd *exprNode, src *codeTable) *nodeMemo {
 	m := &sc.memos[nd.memo]
 	if m.seg != sc.seg {
 		m.seg = sc.seg
-		if nd.fn == fnRegexpReplace {
-			m.table.reset(src, nd.re)
+		if nd.mapper != nil {
+			m.table.reset(src, nd.mapper)
 		} else {
 			m.runes = resize(m.runes, src.len())
 			clear(m.runes)
@@ -213,10 +216,10 @@ func stringLengths(nd *exprNode, x batchValues, n int, used bitset.Bits, sc *exp
 	return batchValues{ints: out}
 }
 
-// replaceStrings evaluates regexp_replace of x at the rows of used, or
-// every row when used is nil: over codes, as the same codes of nd's memo,
-// which computes a code's string when a row asks for it.
-func replaceStrings(nd *exprNode, x batchValues, n int, used bitset.Bits, sc *exprScratch) batchValues {
+// mapStrings evaluates a string map, as regexp_replace, of x at the rows
+// of used, or every row when used is nil: over codes, as the same codes
+// of nd's memo, which computes a code's string when a row asks for it.
+func mapStrings(nd *exprNode, x batchValues, n int, used bitset.Bits, sc *exprScratch) batchValues {
 	if x.table != nil {
 		return batchValues{ints: x.ints, table: &sc.memo(nd, x.table).table}
 	}
@@ -226,7 +229,7 @@ func replaceStrings(nd *exprNode, x batchValues, n int, used bitset.Bits, sc *ex
 		out[i] = nil
 		if valid == nil || valid.Get(i) {
 			start := len(sc.arena)
-			sc.arena = nd.re.apply(sc.arena, s)
+			sc.arena = nd.mapper.apply(sc.arena, s)
 			out[i] = sc.arena[start:len(sc.arena):len(sc.arena)]
 		}
 	}
@@ -237,7 +240,7 @@ func replaceStrings(nd *exprNode, x batchValues, n int, used bitset.Bits, sc *ex
 // string expression are, or -1 when they are not codes.
 func (e *batchExpr) codeInput() int {
 	nd := e.root
-	for nd.fn == fnRegexpReplace {
+	for nd.mapper != nil {
 		nd = nd.x
 	}
 	if nd.col < 0 || nd.typ != schema.TypeString {

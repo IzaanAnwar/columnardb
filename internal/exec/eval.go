@@ -16,10 +16,13 @@ const (
 )
 
 // scratch recycles selection bitmaps within one worker, so a scan
-// allocates a handful of bitmaps instead of one per block and leaf.
+// allocates a handful of bitmaps instead of one per block and leaf. It
+// also holds the worker's state for evaluating predicates.
 type scratch struct {
 	words int
 	free  []bitset.Bits
+	rows  []int32
+	exprs map[*predicate]*exprScratch
 }
 
 // get returns a bitmap of exactly words words, so a short last block never
@@ -64,6 +67,9 @@ func (e *blockEval) prune(n *node) selKind {
 }
 
 func (e *blockEval) pruneLeaf(sl *segLeaf) selKind {
+	if sl.pred != nil {
+		return selSome
+	}
 	if sl.col < 0 {
 		return e.plan.pruneSegmentLeaf(sl)
 	}
@@ -104,14 +110,25 @@ func codeKind(sl *segLeaf, k *format.Chunk) selKind {
 
 // eval returns the rows of the block that n selects. The bitmap, when
 // returned, belongs to the caller, who gives it back with sc.put.
-func (e *blockEval) eval(n *node) (selKind, bitset.Bits, error) {
+func (e *blockEval) eval(n *node) (selKind, bitset.Bits, error) { return e.evalWithin(n, nil) }
+
+// evalWithin is eval for a caller that keeps only the rows of within, or
+// all of them when within is nil: predicates are evaluated over those
+// rows alone, so the result may lack rows outside within. An AND narrows
+// within to the rows its terms so far keep, which is why it evaluates its
+// predicates last.
+func (e *blockEval) evalWithin(n *node, within bitset.Bits) (selKind, bitset.Bits, error) {
 	switch n.kind {
 	case nodeTrue:
 		return selAll, nil, nil
 	case nodeFalse:
 		return selNone, nil, nil
 	case nodeLeaf:
-		return e.evalLeaf(e.plan.leaves[n.leaf])
+		sl := e.plan.leaves[n.leaf]
+		if sl.pred != nil {
+			return e.evalPredicate(sl, within)
+		}
+		return e.evalLeaf(sl)
 	}
 	if k := e.prune(n); k != selSome {
 		return k, nil, nil
@@ -119,7 +136,11 @@ func (e *blockEval) eval(n *node) (selKind, bitset.Bits, error) {
 	isAnd := n.kind == nodeAnd
 	var acc bitset.Bits
 	for _, kid := range n.kids {
-		k, b, err := e.eval(kid)
+		kidWithin := within
+		if isAnd && acc != nil {
+			kidWithin = acc
+		}
+		k, b, err := e.evalWithin(kid, kidWithin)
 		if err != nil {
 			e.sc.put(acc)
 			return selUnknown, nil, err
@@ -182,4 +203,42 @@ func (e *blockEval) evalLeaf(sl *segLeaf) (selKind, bitset.Bits, error) {
 		out.Not(e.rows)
 	}
 	return selSome, out, nil
+}
+
+// evalPredicate returns the rows of the block, among those of within or
+// all of them when within is nil, that sl's predicate selects.
+func (e *blockEval) evalPredicate(sl *segLeaf, within bitset.Bits) (selKind, bitset.Bits, error) {
+	rows := e.sc.rows[:0]
+	if within == nil {
+		for r := range e.rows {
+			rows = append(rows, int32(r))
+		}
+	} else {
+		within.ForEach(func(r int) { rows = append(rows, int32(r)) })
+	}
+	e.sc.rows = rows
+	out := e.sc.get(bitset.Words(e.rows))
+	out.Reset()
+	if err := sl.pred.evalBlock(e.plan.seg, e.blk, rows, sl.negate, e.sc.exprScratch(sl.pred), out); err != nil {
+		e.sc.put(out)
+		return selUnknown, nil, err
+	}
+	if !out.Any() {
+		e.sc.put(out)
+		return selNone, nil, nil
+	}
+	return selSome, out, nil
+}
+
+// exprScratch returns the worker's scratch for evaluating p.
+func (s *scratch) exprScratch(p *predicate) *exprScratch {
+	sc := s.exprs[p]
+	if sc == nil {
+		if s.exprs == nil {
+			s.exprs = map[*predicate]*exprScratch{}
+		}
+		sc = new(exprScratch)
+		s.exprs[p] = sc
+	}
+	return sc
 }

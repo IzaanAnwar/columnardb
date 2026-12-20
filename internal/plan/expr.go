@@ -25,6 +25,9 @@ const (
 	OpIsNull
 	OpPrefix
 	OpContains
+	// OpLike matches Values[0], a LIKE pattern, with Values[1], when
+	// present, its escape character.
+	OpLike
 )
 
 type CompareExpr struct {

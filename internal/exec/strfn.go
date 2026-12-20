@@ -13,31 +13,40 @@ import (
 )
 
 // String functions follow DuckDB: strlen counts bytes, length code points
-// (an invalid UTF-8 byte counting as one), and regexp_replace replaces
-// the first match, or every match with option 'g', of an RE2 pattern,
-// which Go's regexp implements.
+// (an invalid UTF-8 byte counting as one), regexp_replace replaces the
+// first match, or every match with option 'g', of an RE2 pattern, which
+// Go's regexp implements, and substring takes code points.
 
 // stringCall is a bound call of a string function. Its argument is
 // Args[0]; the others are constants, read here.
 type stringCall struct {
 	fn callFn
-	re *rewrite
+	// mapper computes a function whose results are strings.
+	mapper stringMap
 	// isNull is set when a NULL constant argument makes the result null.
 	isNull bool
 }
 
+// stringMap is a function from a string to a string, which a dictionary
+// column computes once per code.
+type stringMap interface {
+	// apply appends the result for src to dst.
+	apply(dst, src []byte) []byte
+}
+
 func (c stringCall) resultType() schema.ColumnType {
-	if c.fn == fnRegexpReplace {
+	if c.fn == fnRegexpReplace || c.fn == fnSubstring {
 		return schema.TypeString
 	}
 	return schema.TypeInt64
 }
 
 func isStringFn(name string) bool {
-	return name == "strlen" || name == "length" || name == "regexp_replace"
+	return name == "strlen" || name == "length" || name == "regexp_replace" || name == "substring"
 }
 
-// bindStringCall reads a call of strlen, length or regexp_replace.
+// bindStringCall reads a call of strlen, length, regexp_replace or
+// substring.
 func bindStringCall(c plan.Call) (stringCall, error) {
 	name := plan.Name(c, nil)
 	switch c.Fn {
@@ -49,6 +58,12 @@ func bindStringCall(c plan.Call) (stringCall, error) {
 			return stringCall{fn: fnStrlen}, nil
 		}
 		return stringCall{fn: fnLength}, nil
+	case "substring":
+		m, isNull, err := bindSubstring(c)
+		if err != nil || isNull {
+			return stringCall{fn: fnSubstring, isNull: isNull}, err
+		}
+		return stringCall{fn: fnSubstring, mapper: m}, nil
 	case "regexp_replace":
 	default:
 		return stringCall{}, fmt.Errorf("function %s is not supported yet", c.Fn)
@@ -73,7 +88,7 @@ func bindStringCall(c plan.Call) (stringCall, error) {
 	if err != nil {
 		return stringCall{}, fmt.Errorf("%s: %w", name, err)
 	}
-	return stringCall{fn: fnRegexpReplace, re: re}, nil
+	return stringCall{fn: fnRegexpReplace, mapper: re}, nil
 }
 
 // rewrite is a compiled regexp_replace.
@@ -174,12 +189,12 @@ func (r *rewrite) apply(dst, src []byte) []byte {
 }
 
 // codeTable is the string of each code of a segment's dictionary: the
-// dictionary's entry, or a rewrite of another table's string, computed
-// the first time a row asks for that code and kept for the segment.
+// dictionary's entry, or a map of another table's string, computed the
+// first time a row asks for that code and kept for the segment.
 type codeTable struct {
-	dict *format.Dict
-	src  *codeTable
-	re   *rewrite
+	dict   *format.Dict
+	src    *codeTable
+	mapper stringMap
 	// at holds per code the index in ends of its string plus one, or 0
 	// while it is not computed.
 	at   []uint32
@@ -194,9 +209,9 @@ func (t *codeTable) len() int {
 	return t.src.len()
 }
 
-// reset makes t a rewrite of src's strings, none computed yet.
-func (t *codeTable) reset(src *codeTable, re *rewrite) {
-	t.src, t.re = src, re
+// reset makes t a map of src's strings, none computed yet.
+func (t *codeTable) reset(src *codeTable, m stringMap) {
+	t.src, t.mapper = src, m
 	t.at = resize(t.at, src.len())
 	clear(t.at)
 	t.ends, t.data = t.ends[:0], t.data[:0]
@@ -209,7 +224,7 @@ func (t *codeTable) bytes(code int64) []byte {
 	}
 	j := t.at[code]
 	if j == 0 {
-		t.data = t.re.apply(t.data, t.src.bytes(code))
+		t.data = t.mapper.apply(t.data, t.src.bytes(code))
 		t.ends = append(t.ends, len(t.data))
 		j = uint32(len(t.ends))
 		t.at[code] = j
@@ -268,7 +283,7 @@ func evalStringCall(c plan.Call, v *vector.Vector, argIsNull bool) (*vector.Vect
 		case fnLength:
 			out.AppendInt(int64(utf8.RuneCountInString(s)))
 		default:
-			out.AppendString(string(sc.re.apply(nil, []byte(s))))
+			out.AppendString(string(sc.mapper.apply(nil, []byte(s))))
 		}
 	}
 	return out, nil

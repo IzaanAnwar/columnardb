@@ -68,6 +68,9 @@ func walkLeaves(n *node, fn func(*leaf)) {
 }
 
 func compileLeaf(seg *format.Segment, l *leaf) (*segLeaf, error) {
+	if l.pred != nil {
+		return &segLeaf{leaf: l, col: -1}, nil
+	}
 	sl := &segLeaf{leaf: l, col: seg.ColumnIndex(l.col.Name)}
 	if sl.col < 0 || l.col.Type != schema.TypeString || l.kind == leafNull {
 		return sl, nil
@@ -83,7 +86,8 @@ func compileLeaf(seg *format.Segment, l *leaf) (*segLeaf, error) {
 
 // resolveCodes turns a string comparison into codes. Because the
 // dictionary is sorted, ranges and prefixes map to contiguous code ranges;
-// sets and substrings map to a code bitmap.
+// sets, substrings and LIKE patterns map to a code bitmap, matched once
+// per dictionary entry.
 func resolveCodes(sl *segLeaf, d *format.Dict) {
 	l := sl.leaf
 	switch l.kind {
@@ -121,6 +125,8 @@ func resolveCodes(sl *segLeaf, d *format.Dict) {
 		found := false
 		d.ContainsCodes([]byte(l.str), func(c int) { set.Set(c); found = true })
 		sl.setCodeSet(set, found)
+	case leafLike:
+		sl.setCodeSet(l.like.likeCodes(d))
 	}
 }
 
@@ -171,6 +177,9 @@ func combineKinds(n *node, kindOf func(*node) selKind) selKind {
 }
 
 func (p *segPlan) pruneSegmentLeaf(sl *segLeaf) selKind {
+	if sl.pred != nil {
+		return selSome
+	}
 	if sl.col < 0 {
 		if sl.kind == leafNull && !sl.negate {
 			return selAll

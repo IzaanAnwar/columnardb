@@ -71,7 +71,7 @@ func TestSQL_CaseErrors(t *testing.T) {
 		{"SELECT CASE WHEN i > 0 THEN 1 ELSE 'a' END AS k FROM t GROUP BY k", "the branches of a CASE must have one type, not int64 and string"},
 		{"SELECT s, CASE WHEN COUNT(*) > 0 THEN s ELSE 1 END FROM t GROUP BY s", "the branches of a CASE must have one type, not string and int64"},
 		{"SELECT CASE WHEN i > 0 THEN b END AS k FROM t GROUP BY k", "a CASE of bool values is not supported yet"},
-		{"SELECT CASE WHEN i > i THEN 1 END AS k FROM t GROUP BY k", "a filter compares a column with constants"},
+		{"SELECT CASE WHEN i > s THEN 1 END AS k FROM t GROUP BY k", "cannot compare a int64 value with a string value"},
 		{"SELECT CASE WHEN nope = 1 THEN 1 END AS k FROM t GROUP BY k", "unknown column"},
 		{"SELECT MIN(CASE WHEN i > 0 THEN s END) FROM t", "an aggregate of a string expression"},
 	}

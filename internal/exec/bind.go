@@ -1,6 +1,7 @@
 package exec
 
 import (
+	"cmp"
 	"errors"
 	"fmt"
 	"math"
@@ -22,6 +23,9 @@ const (
 	leafNull
 	leafPrefix
 	leafContains
+	leafLike
+	// leafExpr is a condition over expressions, which pred evaluates.
+	leafExpr
 )
 
 // leaf is a bound comparison on one column. With negate set it selects the
@@ -41,6 +45,8 @@ type leaf struct {
 	ints []int64
 	strs []string
 	str  string
+	like *likeMatcher
+	pred *predicate
 }
 
 type nodeKind uint8
@@ -91,7 +97,7 @@ func bindExpr(s *schema.Schema, e plan.Expr, negate bool) (*node, error) {
 	case plan.OrExpr:
 		return bindJunction(s, x.Terms, negate, nodeOr)
 	case plan.CompareScalar:
-		return nil, fmt.Errorf("a filter compares a column with constants; other expressions are not supported yet")
+		return bindPredicate(s, x, negate)
 	case nil:
 		return nil, fmt.Errorf("nil filter term")
 	}
@@ -112,7 +118,20 @@ func bindJunction(s *schema.Schema, terms []plan.Expr, negate bool, kind nodeKin
 		}
 		out.kids = append(out.kids, k)
 	}
-	return simplify(out), nil
+	n := simplify(out)
+	if n.kind == nodeAnd {
+		slices.SortStableFunc(n.kids, func(a, b *node) int { return cmp.Compare(btoi(hasPredicate(a)), btoi(hasPredicate(b))) })
+	}
+	return n, nil
+}
+
+// hasPredicate reports whether n evaluates an expression. An AND
+// evaluates such terms last, over only the rows its other terms keep.
+func hasPredicate(n *node) bool {
+	if n.kind == nodeLeaf {
+		return n.leaf.pred != nil
+	}
+	return slices.ContainsFunc(n.kids, hasPredicate)
 }
 
 func simplify(n *node) *node {
@@ -153,7 +172,7 @@ func bindCompare(col schema.Column, x plan.CompareExpr, negate bool) (*node, err
 	switch x.Op {
 	case plan.OpBetween:
 		want = 2
-	case plan.OpIn:
+	case plan.OpIn, plan.OpLike:
 		want = -1
 	}
 	if want >= 0 && len(x.Values) != want {
@@ -175,6 +194,11 @@ func bindCompare(col schema.Column, x plan.CompareExpr, negate bool) (*node, err
 	return nil, fmt.Errorf("unsupported column type %s", col.Type)
 }
 
+// isStringMatch reports whether op is a LIKE, which needs a string.
+func isStringMatch(op plan.Op) bool {
+	return op == plan.OpPrefix || op == plan.OpContains || op == plan.OpLike
+}
+
 func leafNode(l *leaf) *node { return &node{kind: nodeLeaf, leaf: l} }
 
 // emptyMatch is a comparison no value satisfies: false, or NOT NULL when
@@ -187,8 +211,8 @@ func emptyMatch(col schema.Column, negate bool) *node {
 }
 
 func bindIntCompare(col schema.Column, x plan.CompareExpr, negate bool) (*node, error) {
-	if x.Op == plan.OpPrefix || x.Op == plan.OpContains {
-		return nil, fmt.Errorf("HasPrefix and Contains need a string column, %q is %s", col.Name, col.Type)
+	if isStringMatch(x.Op) {
+		return nil, fmt.Errorf("LIKE, HasPrefix and Contains need a string column, %q is %s", col.Name, col.Type)
 	}
 	if x.Op == plan.OpIn {
 		set := make([]int64, 0, len(x.Values))

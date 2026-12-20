@@ -1,0 +1,207 @@
+package columnardb
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/IzaanAnwar/columnardb/internal/plan"
+)
+
+// substringCases are substring's arguments after s and its results for
+// "hello", "héllo", "" and NULL, from DuckDB 1.x.
+var substringCases = []struct {
+	args string
+	want []any
+}{
+	{"2, 3", []any{"ell", "éll", "", nil}},
+	{"0, 2", []any{"h", "h", "", nil}},
+	{"-2, 2", []any{"lo", "lo", "", nil}},
+	{"-2", []any{"lo", "lo", "", nil}},
+	{"2", []any{"ello", "éllo", "", nil}},
+	{"2, -1", []any{"h", "h", "", nil}},
+	{"2, 0", []any{"", "", "", nil}},
+	{"10, 2", []any{"", "", "", nil}},
+	{"-10, 12", []any{"hello", "héllo", "", nil}},
+	{"-10, 3", []any{"", "", "", nil}},
+	{"0", []any{"hello", "héllo", "", nil}},
+	{"-6, 1", []any{"", "", "", nil}},
+	{"-3, -2", []any{"he", "hé", "", nil}},
+	{"4, -2", []any{"el", "él", "", nil}},
+	{"1, -2", []any{"", "", "", nil}},
+}
+
+func TestSQL_SubstringMatchesDuckDB(t *testing.T) {
+	t.Parallel()
+	values := []any{"hello", "héllo", "", nil}
+	for _, padded := range []bool{false, true} {
+		db := stringTable(t, values, padded)
+		for _, c := range substringCases {
+			want := fmt.Sprint(c.want)
+			// In the scan, as a group key, and after aggregation, from the
+			// group's s.
+			for _, q := range []string{
+				"SELECT id, substring(s, " + c.args + ") AS k FROM t WHERE id < 100 GROUP BY id, k ORDER BY id",
+				"SELECT id, substring(s, " + c.args + ") AS k FROM t WHERE id < 100 GROUP BY id, s ORDER BY id",
+			} {
+				res, err := db.SQL(context.Background(), q)
+				if err != nil {
+					t.Fatalf("%s: %v", q, err)
+				}
+				var got []any
+				for _, row := range res.Rows() {
+					got = append(got, row[1])
+				}
+				if fmt.Sprint(got) != want {
+					t.Errorf("padded %v: %s: got %q, want %q", padded, q, got, c.want)
+				}
+			}
+		}
+	}
+}
+
+func residualTable(t *testing.T) *DB {
+	t.Helper()
+	db, err := Create(t.TempDir(), &Schema{Version: 1, Columns: []Column{
+		{Name: "id", Type: Int64}, {Name: "a", Type: Int64, Nullable: true}, {Name: "b", Type: Int64, Nullable: true},
+		{Name: "f", Type: Float64, Nullable: true}, {Name: "shipped", Type: Timestamp}, {Name: "due", Type: Timestamp},
+		{Name: "phone", Type: String},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	day := func(d int) time.Time { return time.Date(2024, 1, d, 12, 0, 0, 0, time.UTC) }
+	rows := [][]any{
+		{int64(0), int64(1), int64(2), 1.5, day(1), day(2), "13-555"},
+		{int64(1), int64(2), int64(2), 2.5, day(3), day(2), "31-555"},
+		{int64(2), nil, int64(2), nil, day(2), day(2), "13-777"},
+		{int64(3), int64(5), nil, 4.0, day(5), day(9), "99-555"},
+		{int64(4), int64(-1), int64(7), -1.0, day(9), day(4), "23-123"},
+	}
+	for i, r := range rows {
+		if err := db.InsertRow(r...); err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			// Rows on both sides of a flush: a segment and the memtable.
+			if err := db.Flush(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	return db
+}
+
+func TestSQL_ResidualWhere(t *testing.T) {
+	t.Parallel()
+	db := residualTable(t)
+	tests := []struct{ query, want string }{
+		{"SELECT id FROM t WHERE a < b ORDER BY id", "[[0] [4]]"},
+		{"SELECT id FROM t WHERE NOT (a < b) ORDER BY id", "[[1]]"},
+		{"SELECT id FROM t WHERE a < b OR a IS NULL ORDER BY id", "[[0] [2] [4]]"},
+		{"SELECT id FROM t WHERE b > a AND id > 0 ORDER BY id", "[[4]]"},
+		{"SELECT id FROM t WHERE a + 1 IN (2, 3, b) ORDER BY id", "[[0] [1]]"},
+		{"SELECT id FROM t WHERE a NOT IN (b, 5) ORDER BY id", "[[0] [4]]"},
+		{"SELECT id FROM t WHERE f > a ORDER BY id", "[[0] [1]]"},
+		{"SELECT id FROM t WHERE a BETWEEN b - 1 AND f ORDER BY id", "[[0] [1]]"},
+		{"SELECT id FROM t WHERE a * 2 = 4 ORDER BY id", "[[1]]"},
+		{"SELECT id FROM t WHERE shipped < due ORDER BY id", "[[0] [3]]"},
+		{"SELECT id FROM t WHERE date_trunc('day', shipped) = '2024-01-02' ORDER BY id", "[[2]]"},
+		{"SELECT id FROM t WHERE date_trunc('day', shipped) >= DATE '2024-01-05' ORDER BY id", "[[3] [4]]"},
+		{"SELECT id FROM t WHERE substring(phone FROM 1 FOR 2) IN ('13', '31') ORDER BY id", "[[0] [1] [2]]"},
+		{"SELECT id FROM t WHERE substring(phone, 4) LIKE '5_5' ORDER BY id", "[[0] [1] [3]]"},
+		{"SELECT id FROM t WHERE 1 < 2 AND id = 3", "[[3]]"},
+		{"SELECT COUNT(*) FROM t WHERE a < b", "[[2]]"},
+		{"SELECT substring(phone FROM 1 FOR 2) AS code, COUNT(*), SUM(a) FROM t WHERE substring(phone FROM 1 FOR 2) IN ('13', '31', '23') GROUP BY code ORDER BY code",
+			"[[13 2 1] [23 1 -1] [31 1 2]]"},
+		{"SELECT CASE WHEN shipped < due THEN 'early' ELSE 'late' END AS k, COUNT(*) FROM t GROUP BY k ORDER BY k", "[[early 2] [late 3]]"},
+		{"SELECT SUM(CASE WHEN a < b THEN 1 ELSE 0 END) FROM t", "[[2]]"},
+	}
+	for _, tt := range tests {
+		res, err := db.SQL(context.Background(), tt.query)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.query, err)
+		}
+		if got := fmt.Sprint(resultRows(res)); got != tt.want {
+			t.Errorf("%s:\n got %s\nwant %s", tt.query, got, tt.want)
+		}
+	}
+}
+
+func TestSQL_ResidualErrors(t *testing.T) {
+	t.Parallel()
+	db := residualTable(t)
+	for _, tt := range []struct{ query, want string }{
+		{"SELECT id FROM t WHERE a < phone", "cannot compare a int64 value with a string value"},
+		{"SELECT id FROM t WHERE shipped < a", "cannot compare a timestamp value with a int64 value"},
+		{"SELECT id FROM t WHERE nope < a", "unknown column"},
+		{"SELECT id FROM t WHERE date_trunc('day', shipped) = 'soon'", `cannot parse "soon" as a time`},
+		{"SELECT id FROM t WHERE substring(phone, a) = '1'", "the start and length must be integer constants"},
+		{"SELECT id FROM t WHERE substring(phone, 1, 2, 3) = '1'", "substring takes 2 or 3 arguments"},
+		{"SELECT id FROM t WHERE substring(phone, 1, 4294967296) = '1'", "the length is above 4294967295"},
+		{"SELECT id FROM t WHERE substring(phone, -4294967297) = '1'", "the start is below -4294967296"},
+		{"SELECT id FROM t WHERE a % 0 > 1", "division by zero"},
+	} {
+		if _, err := db.SQL(context.Background(), tt.query); err == nil || !strings.Contains(err.Error(), tt.want) {
+			t.Errorf("%s: err = %v, want %q", tt.query, err, tt.want)
+		}
+	}
+}
+
+func TestDelete_ResidualFilter(t *testing.T) {
+	t.Parallel()
+	db := residualTable(t)
+	ctx := context.Background()
+	lt := plan.CompareScalar{Op: plan.OpLt, Args: []plan.Scalar{plan.ColRef{Name: "a"}, plan.ColRef{Name: "b"}}}
+	n, err := db.Delete(ctx, lt)
+	if err != nil || n != 2 {
+		t.Fatalf("Delete = %d, %v; want 2", n, err)
+	}
+	res, err := db.SQL(ctx, "SELECT id FROM t ORDER BY id")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := fmt.Sprint(resultRows(res)); got != "[[1] [2] [3]]" {
+		t.Errorf("after the delete: %s", got)
+	}
+}
+
+// A predicate runs over only the rows the rest of an AND keeps, so it
+// does not fail on the rows that AND drops, here those whose b is 0.
+func TestSQL_ResidualSkipsDroppedRows(t *testing.T) {
+	t.Parallel()
+	db, err := Create(t.TempDir(), &Schema{Version: 1, Columns: []Column{{Name: "id", Type: Int64}, {Name: "a", Type: Int64}, {Name: "b", Type: Int64}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = db.Close() })
+	for i, r := range [][3]int64{{0, 5, 0}, {1, 5, 1}, {2, 6, 4}, {3, 8, 4}, {4, 7, 0}} {
+		if err := db.InsertRow(r[0], r[1], r[2]); err != nil {
+			t.Fatal(err)
+		}
+		if i == 2 {
+			if err := db.Flush(); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for _, tt := range []struct{ query, want string }{
+		{"SELECT id FROM t WHERE b > 0 AND a % b = 0 ORDER BY id", "[[1] [3]]"},
+		{"SELECT id FROM t WHERE b <> 0 AND (a % b = 2 OR id = 9) ORDER BY id", "[[2]]"},
+		{"SELECT id FROM t WHERE NOT (b = 0 OR a % b <> 0) ORDER BY id", "[[1] [3]]"},
+	} {
+		res, err := db.SQL(context.Background(), tt.query)
+		if err != nil {
+			t.Fatalf("%s: %v", tt.query, err)
+		}
+		if got := fmt.Sprint(resultRows(res)); got != tt.want {
+			t.Errorf("%s: got %s, want %s", tt.query, got, tt.want)
+		}
+	}
+	if _, err := db.SQL(context.Background(), "SELECT id FROM t WHERE a % b = 0"); err == nil || !strings.Contains(err.Error(), "division by zero") {
+		t.Errorf("without the guard: err = %v, want division by zero", err)
+	}
+}
