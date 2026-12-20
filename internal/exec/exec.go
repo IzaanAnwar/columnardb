@@ -134,6 +134,18 @@ type blockTask struct {
 	// from and to bound the rows of the block the task visits: all of
 	// them unless splitBlocks cut the block.
 	from, to int
+	// filter is the filter's selection of the block, which its spans
+	// share, or nil when the task evaluates the filter itself.
+	filter *blockFilter
+}
+
+// blockFilter is the rows of a block the filter selects, evaluated by
+// the first of the block's spans to run.
+type blockFilter struct {
+	once sync.Once
+	kind selKind
+	bits bitset.Bits
+	err  error
 }
 
 // blockSel is the selected rows of a task. bits is nil when every row is
@@ -183,43 +195,49 @@ const minSpanRows = 16 << 10
 
 // splitBlocks cuts blocks into spans of rows when the scan has too few
 // tasks to keep its workers busy to the end: db1's 16 blocks of 64K rows
-// on 10 workers leave most of them idle for the last block's time. Only
-// a block whose statistics alone select every row, none of them deleted,
-// is cut, so that its spans need no filter, which is evaluated per block.
-// It returns a copy of sc, whose spans only runSpans spares a bitmap.
+// on 10 workers leave most of them idle for the last block's time. A
+// block the statistics rule out stays whole, and does not count among
+// the blocks to share the workers. The spans of a block the filter must
+// be evaluated on share one evaluation, which is per block. It returns a
+// copy of sc, whose spans only runSpans spares a bitmap.
 func (sc *scan) splitBlocks() *scan {
 	want := tasksPerWorker * sc.parallelism
 	if len(sc.tasks) == 0 || len(sc.tasks) >= want {
 		return sc
 	}
-	pieces := (want + len(sc.tasks) - 1) / len(sc.tasks)
-	tasks := make([]blockTask, 0, pieces*len(sc.tasks))
-	for _, t := range sc.tasks {
+	kinds := make([]selKind, len(sc.tasks))
+	live := 0
+	for i := range sc.tasks {
+		t := &sc.tasks[i]
+		kinds[i] = (&blockEval{plan: t.plan, blk: t.blk, rows: t.rows}).prune(sc.root)
+		if kinds[i] != selNone {
+			live++
+		}
+	}
+	if live == 0 {
+		return sc
+	}
+	pieces := (want + live - 1) / live
+	tasks := make([]blockTask, 0, len(sc.tasks)+(pieces-1)*live)
+	for i, t := range sc.tasks {
 		k := min(pieces, (t.to-t.from)/minSpanRows)
-		if k < 2 || !sc.selectsAll(&t) {
+		if k < 2 || kinds[i] == selNone {
 			t.index = len(tasks)
 			tasks = append(tasks, t)
 			continue
 		}
+		if kinds[i] != selAll {
+			t.filter = &blockFilter{}
+		}
 		from, n := t.from, t.to-t.from
-		for i := range k {
-			t.index, t.from, t.to = len(tasks), from+n*i/k, from+n*(i+1)/k
+		for j := range k {
+			t.index, t.from, t.to = len(tasks), from+n*j/k, from+n*(j+1)/k
 			tasks = append(tasks, t)
 		}
 	}
 	split := *sc
 	split.tasks = tasks
 	return &split
-}
-
-// selectsAll reports whether the filter selects every row of t's block
-// by the block's statistics and none of them is deleted.
-func (sc *scan) selectsAll(t *blockTask) bool {
-	if del := t.part.Deleted; del != nil && del.Slice(t.blk*int(t.part.Seg.Footer.BlockRows), t.rows).Any() {
-		return false
-	}
-	ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows}
-	return ev.prune(sc.root) == selAll
 }
 
 // run evaluates the filter on every block and calls visit with the
@@ -283,8 +301,7 @@ func (sc *scan) runTasks(ctx context.Context, visit func(worker int, s *blockSel
 }
 
 func (sc *scan) runTask(t *blockTask, worker int, scr *scratch, visit func(int, *blockSel) error, spans bool) error {
-	ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: scr}
-	kind, bits, err := ev.eval(sc.root)
+	kind, bits, err := sc.filterTask(t, scr)
 	if err != nil {
 		return err
 	}
@@ -325,4 +342,24 @@ func (sc *scan) runTask(t *blockTask, worker int, scr *scratch, visit func(int, 
 		return nil
 	}
 	return visit(worker, s)
+}
+
+// filterTask returns the rows of t's block the filter selects, in a
+// bitmap of scr when some are.
+func (sc *scan) filterTask(t *blockTask, scr *scratch) (selKind, bitset.Bits, error) {
+	f := t.filter
+	if f == nil {
+		ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: scr}
+		return ev.eval(sc.root)
+	}
+	f.once.Do(func() {
+		ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: &scratch{words: bitset.Words(t.rows)}}
+		f.kind, f.bits, f.err = ev.eval(sc.root)
+	})
+	if f.bits == nil {
+		return f.kind, nil, f.err
+	}
+	bits := scr.get(len(f.bits))
+	copy(bits, f.bits)
+	return f.kind, bits, nil
 }
