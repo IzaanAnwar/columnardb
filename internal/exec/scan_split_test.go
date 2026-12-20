@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"math/rand/v2"
+	"slices"
 	"sync"
 	"testing"
 
@@ -11,14 +12,17 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
 
-// TestSplitBlocks_SpansOnlyWholeBlocks cuts a scan of three blocks for
-// four workers: the block whose statistics select every row is cut into
-// spans that cover it once, while the block the filter must be evaluated
-// on and the block with a deleted row stay whole. A group-by over the cut
-// scan then matches the rows it selects.
-func TestSplitBlocks_SpansOnlyWholeBlocks(t *testing.T) {
+// TestSplitBlocks_SpansBlocksWithRows cuts a scan of five blocks for
+// four workers: the block the statistics rule out stays whole, and the
+// four others, whose statistics select some rows, some rows, all rows,
+// and all rows but a deleted one, are cut into spans that cover each
+// once, the first spans of every block first. The spans of a block the
+// filter must be evaluated on share one evaluation, and when it selects
+// too few rows to share out, the first span takes them all. A group-by
+// over the cut scan then matches the rows it selects.
+func TestSplitBlocks_SpansBlocksWithRows(t *testing.T) {
 	t.Parallel()
-	const blockRows, blocks = 40_000, 3
+	const blockRows, blocks = 40_000, 5
 	rng := rand.New(rand.NewPCG(2, 3))
 	recs := make([]map[string]any, blockRows*blocks)
 	for i := range recs {
@@ -28,10 +32,15 @@ func TestSplitBlocks_SpansOnlyWholeBlocks(t *testing.T) {
 		}
 	}
 	src := memSource(t, groupTestSchema, blockRows, recs)
-	deleted := 2*blockRows + 7
+	deleted := 4*blockRows + 7
 	src.Parts[0].Deleted = bitset.New(len(recs))
 	src.Parts[0].Deleted.Set(deleted)
-	filter := plan.CompareExpr{Column: "id", Op: plan.OpGe, Values: []any{int64(10_000)}}
+	const few, many = blockRows + 30_000, 2*blockRows + 5_000
+	idIs := func(op plan.Op, v int) plan.Expr {
+		return plan.CompareExpr{Column: "id", Op: op, Values: []any{int64(v)}}
+	}
+	filter := plan.OrExpr{Terms: []plan.Expr{plan.AndExpr{Terms: []plan.Expr{idIs(plan.OpGe, few), idIs(plan.OpLt, few+100)}}, idIs(plan.OpGe, many)}}
+	isSelected := func(i int) bool { return i >= few && i < few+100 || i >= many }
 	root, err := bindFilter(src.Schema, filter)
 	if err != nil {
 		t.Fatal(err)
@@ -41,20 +50,45 @@ func TestSplitBlocks_SpansOnlyWholeBlocks(t *testing.T) {
 		t.Fatal(err)
 	}
 	sc = sc.splitBlocks()
-	type span struct{ blk, from, to int }
-	want := []span{{0, 0, blockRows}, {1, 0, blockRows / 2}, {1, blockRows / 2, blockRows}, {2, 0, blockRows}}
+	type span struct {
+		blk, from, to int
+		isShared      bool
+	}
+	half := blockRows / 2
+	want := []span{{0, 0, blockRows, false}, {1, 0, half, true}, {2, 0, half, true}, {3, 0, half, false}, {4, 0, half, false},
+		{1, half, blockRows, true}, {2, half, blockRows, true}, {3, half, blockRows, false}, {4, half, blockRows, false}}
 	if len(sc.tasks) != len(want) {
 		t.Fatalf("%d tasks, want %v", len(sc.tasks), want)
 	}
 	for i, task := range sc.tasks {
-		if got := (span{task.blk, task.from, task.to}); got != want[i] || task.index != i {
+		if got := (span{task.blk, task.from, task.to, task.filter != nil}); got != want[i] || task.index != i {
 			t.Fatalf("task %d (index %d) is %v, want %v", i, task.index, got, want[i])
 		}
+	}
+	if sc.tasks[1].filter != sc.tasks[5].filter || sc.tasks[2].filter != sc.tasks[6].filter {
+		t.Fatal("the spans of a block evaluate the filter apart")
+	}
+	var mu sync.Mutex
+	visited := map[int]int{}
+	err = sc.runSpans(context.Background(), func(_ int, s *blockSel) error {
+		mu.Lock()
+		defer mu.Unlock()
+		visited[s.blk] += s.count
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sc.tasks[1].filter.isWhole || sc.tasks[2].filter.isWhole {
+		t.Fatalf("block 1 taken whole %v, block 2 %v; want true, false", sc.tasks[1].filter.isWhole, sc.tasks[2].filter.isWhole)
+	}
+	if visited[1] != 100 || visited[2] != 3*blockRows-many {
+		t.Fatalf("spans visit %d rows of block 1 and %d of block 2", visited[1], visited[2])
 	}
 
 	var rows []map[string]any
 	for i, r := range recs {
-		if i >= 10_000 && i != deleted {
+		if isSelected(i) && i != deleted {
 			rows = append(rows, r)
 		}
 	}
@@ -73,7 +107,7 @@ func TestSplitBlocks_SpansOnlyWholeBlocks(t *testing.T) {
 // TestGroupRows_LeavesScanWhole groups a scan that splitBlocks cuts, then
 // sums a column over it with the global aggregate, which takes a task
 // without a bitmap as its whole block: the sum is wrong if grouping left
-// the scan cut into spans.
+// the scan cut into spans, and the scan's tasks must be as they were.
 func TestGroupRows_LeavesScanWhole(t *testing.T) {
 	t.Parallel()
 	const rows = 4 * minSpanRows
@@ -96,11 +130,18 @@ func TestGroupRows_LeavesScanWhole(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	before := slices.Clone(sc.tasks)
+	if len(sc.splitBlocks().tasks) == len(before) {
+		t.Fatal("splitBlocks does not cut the scan")
+	}
 	g, err := groupRows(context.Background(), sc, keys, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	g.release()
+	if !slices.Equal(sc.tasks, before) {
+		t.Fatal("groupRows changed the scan's tasks")
+	}
 	aggs, err := bindAggs(src.Schema, []plan.Agg{{Fn: plan.AggSum, Column: "dense"}})
 	if err != nil {
 		t.Fatal(err)
@@ -116,10 +157,11 @@ func TestGroupRows_LeavesScanWhole(t *testing.T) {
 
 // TestRun_SpansSelectOnlyTheirRows cuts every block into spans by hand,
 // filtered or not and with a deleted row, so that some spans carry a
-// bitmap, over a column of long runs among others. runSpans must hand
-// each span only its own selected rows, and run must give every span a
-// bitmap of them, which the global aggregate, reading a selection as its
-// whole block's, then sums correctly.
+// bitmap, over a column of long runs among others, with the spans of a
+// block evaluating the filter apart or sharing one evaluation. runSpans
+// must hand each span only its own selected rows, and run must give every
+// span a bitmap of them, which the global aggregate, reading a selection
+// as its whole block's, then sums correctly.
 func TestRun_SpansSelectOnlyTheirRows(t *testing.T) {
 	t.Parallel()
 	const blockRows, blocks, cuts = 8192, 2, 4
@@ -139,7 +181,8 @@ func TestRun_SpansSelectOnlyTheirRows(t *testing.T) {
 	aggs := []plan.Agg{{Fn: plan.AggCountAll}, {Fn: plan.AggCount, Column: "dense"}, {Fn: plan.AggSum, Column: "dense"},
 		{Fn: plan.AggMin, Column: "dense"}, {Fn: plan.AggMax, Column: "dense"}, {Fn: plan.AggMin, Column: "name"},
 		{Fn: plan.AggCount, Column: "sparse"}, {Fn: plan.AggSum, Column: "sparse"}, {Fn: plan.AggMin, Column: "sparse"}, {Fn: plan.AggMax, Column: "sparse"}}
-	for fi, filter := range filters {
+	for fi, filter := range append(filters, filters...) {
+		isShared := fi >= len(filters)
 		src := memSource(t, groupTestSchema, blockRows, recs)
 		src.Parts[0].Deleted = bitset.New(len(recs))
 		src.Parts[0].Deleted.Set(deleted)
@@ -160,6 +203,9 @@ func TestRun_SpansSelectOnlyTheirRows(t *testing.T) {
 		cut := *whole
 		cut.tasks = nil
 		for _, task := range whole.tasks {
+			if isShared {
+				task.filter = &blockFilter{from: task.from, to: task.to}
+			}
 			for k := range cuts {
 				task.index, task.from, task.to = len(cut.tasks), blockRows*k/cuts, blockRows*(k+1)/cuts
 				cut.tasks = append(cut.tasks, task)

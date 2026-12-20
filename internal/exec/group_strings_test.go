@@ -81,6 +81,9 @@ func TestStrInterner_RefsAndCopies(t *testing.T) {
 		}
 	}
 	x1, x2 := a.addDict(d1), a.addDict(d2)
+	if again := a.addDict(d2); again != x2 || len(a.dicts) != 2 {
+		t.Fatalf("adding dictionary %d again gave %d, with %d dictionaries", x2, again, len(a.dicts))
+	}
 	for code := range d1.Len() {
 		intern(&a, a.internCode(x1, code), d1.String(code))
 	}

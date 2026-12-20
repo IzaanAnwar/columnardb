@@ -192,7 +192,9 @@ func (r *rewrite) apply(dst, src []byte) []byte {
 // dictionary's entry, or a map of another table's string, computed the
 // first time a row asks for that code and kept for the segment.
 type codeTable struct {
-	dict   *format.Dict
+	dict *format.Dict
+	// lits are the strings of the codes past dict's end.
+	lits   [][]byte
 	src    *codeTable
 	mapper stringMap
 	// at holds per code the index in ends of its string plus one, or 0
@@ -204,9 +206,14 @@ type codeTable struct {
 
 func (t *codeTable) len() int {
 	if t.dict != nil {
-		return t.dict.Len()
+		return t.dict.Len() + len(t.lits)
 	}
 	return t.src.len()
+}
+
+// isEntry reports whether code is an entry of the table's dictionary.
+func (t *codeTable) isEntry(code int64) bool {
+	return t.dict != nil && code < int64(t.dict.Len())
 }
 
 // reset makes t a map of src's strings, none computed yet.
@@ -220,6 +227,9 @@ func (t *codeTable) reset(src *codeTable, m stringMap) {
 // bytes returns the string of code, which must not be modified.
 func (t *codeTable) bytes(code int64) []byte {
 	if t.dict != nil {
+		if n := int64(t.dict.Len()); code >= n {
+			return t.lits[code-n]
+		}
 		return t.dict.Bytes(int(code))
 	}
 	j := t.at[code]
@@ -240,7 +250,7 @@ func (t *codeTable) bytes(code int64) []byte {
 // byteLen returns the length of code's string, which a dictionary knows
 // without reading it.
 func (t *codeTable) byteLen(code int64) int {
-	if t.dict != nil {
+	if t.isEntry(code) {
 		return t.dict.EntryLen(int(code))
 	}
 	return len(t.bytes(code))

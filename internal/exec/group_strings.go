@@ -51,7 +51,12 @@ func (s *strInterner) size() int {
 }
 
 // addDict returns the index by which internCode refers to d's entries.
+// The dictionary added last keeps its index, so that keys of one column,
+// or a segment entered again, do not add it once each.
 func (s *strInterner) addDict(d *format.Dict) uint32 {
+	if n := len(s.dicts); n > 0 && s.dicts[n-1] == d {
+		return uint32(n - 1)
+	}
 	s.dicts = append(s.dicts, d)
 	return uint32(len(s.dicts) - 1)
 }
