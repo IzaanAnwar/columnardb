@@ -12,15 +12,17 @@ import (
 	"github.com/IzaanAnwar/columnardb/internal/plan"
 )
 
-// TestSplitBlocks_SpansBlocksWithRows cuts a scan of four blocks for
+// TestSplitBlocks_SpansBlocksWithRows cuts a scan of five blocks for
 // four workers: the block the statistics rule out stays whole, and the
-// three others, whose statistics select some rows, all rows, and all rows
-// but a deleted one, are cut into spans that cover each once. The spans
-// of the block the filter must be evaluated on share one evaluation. A
-// group-by over the cut scan then matches the rows it selects.
+// four others, whose statistics select some rows, some rows, all rows,
+// and all rows but a deleted one, are cut into spans that cover each
+// once, the first spans of every block first. The spans of a block the
+// filter must be evaluated on share one evaluation, and when it selects
+// too few rows to share out, the first span takes them all. A group-by
+// over the cut scan then matches the rows it selects.
 func TestSplitBlocks_SpansBlocksWithRows(t *testing.T) {
 	t.Parallel()
-	const blockRows, blocks = 40_000, 4
+	const blockRows, blocks = 40_000, 5
 	rng := rand.New(rand.NewPCG(2, 3))
 	recs := make([]map[string]any, blockRows*blocks)
 	for i := range recs {
@@ -30,11 +32,15 @@ func TestSplitBlocks_SpansBlocksWithRows(t *testing.T) {
 		}
 	}
 	src := memSource(t, groupTestSchema, blockRows, recs)
-	deleted := 3*blockRows + 7
+	deleted := 4*blockRows + 7
 	src.Parts[0].Deleted = bitset.New(len(recs))
 	src.Parts[0].Deleted.Set(deleted)
-	const first = blockRows + 10_000
-	filter := plan.CompareExpr{Column: "id", Op: plan.OpGe, Values: []any{int64(first)}}
+	const few, many = blockRows + 30_000, 2*blockRows + 5_000
+	idIs := func(op plan.Op, v int) plan.Expr {
+		return plan.CompareExpr{Column: "id", Op: op, Values: []any{int64(v)}}
+	}
+	filter := plan.OrExpr{Terms: []plan.Expr{plan.AndExpr{Terms: []plan.Expr{idIs(plan.OpGe, few), idIs(plan.OpLt, few+100)}}, idIs(plan.OpGe, many)}}
+	isSelected := func(i int) bool { return i >= few && i < few+100 || i >= many }
 	root, err := bindFilter(src.Schema, filter)
 	if err != nil {
 		t.Fatal(err)
@@ -49,8 +55,8 @@ func TestSplitBlocks_SpansBlocksWithRows(t *testing.T) {
 		isShared      bool
 	}
 	half := blockRows / 2
-	want := []span{{0, 0, blockRows, false}, {1, 0, half, true}, {1, half, blockRows, true},
-		{2, 0, half, false}, {2, half, blockRows, false}, {3, 0, half, false}, {3, half, blockRows, false}}
+	want := []span{{0, 0, blockRows, false}, {1, 0, half, true}, {2, 0, half, true}, {3, 0, half, false}, {4, 0, half, false},
+		{1, half, blockRows, true}, {2, half, blockRows, true}, {3, half, blockRows, false}, {4, half, blockRows, false}}
 	if len(sc.tasks) != len(want) {
 		t.Fatalf("%d tasks, want %v", len(sc.tasks), want)
 	}
@@ -59,13 +65,30 @@ func TestSplitBlocks_SpansBlocksWithRows(t *testing.T) {
 			t.Fatalf("task %d (index %d) is %v, want %v", i, task.index, got, want[i])
 		}
 	}
-	if sc.tasks[1].filter != sc.tasks[2].filter {
-		t.Fatal("the spans of block 1 evaluate the filter apart")
+	if sc.tasks[1].filter != sc.tasks[5].filter || sc.tasks[2].filter != sc.tasks[6].filter {
+		t.Fatal("the spans of a block evaluate the filter apart")
+	}
+	var mu sync.Mutex
+	visited := map[int]int{}
+	err = sc.runSpans(context.Background(), func(_ int, s *blockSel) error {
+		mu.Lock()
+		defer mu.Unlock()
+		visited[s.blk] += s.count
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !sc.tasks[1].filter.isWhole || sc.tasks[2].filter.isWhole {
+		t.Fatalf("block 1 taken whole %v, block 2 %v; want true, false", sc.tasks[1].filter.isWhole, sc.tasks[2].filter.isWhole)
+	}
+	if visited[1] != 100 || visited[2] != 3*blockRows-many {
+		t.Fatalf("spans visit %d rows of block 1 and %d of block 2", visited[1], visited[2])
 	}
 
 	var rows []map[string]any
 	for i, r := range recs {
-		if i >= first && i != deleted {
+		if isSelected(i) && i != deleted {
 			rows = append(rows, r)
 		}
 	}
@@ -181,7 +204,7 @@ func TestRun_SpansSelectOnlyTheirRows(t *testing.T) {
 		cut.tasks = nil
 		for _, task := range whole.tasks {
 			if isShared {
-				task.filter = &blockFilter{}
+				task.filter = &blockFilter{from: task.from, to: task.to}
 			}
 			for k := range cuts {
 				task.index, task.from, task.to = len(cut.tasks), blockRows*k/cuts, blockRows*(k+1)/cuts

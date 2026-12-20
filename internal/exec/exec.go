@@ -7,6 +7,7 @@ package exec
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -140,12 +141,25 @@ type blockTask struct {
 }
 
 // blockFilter is the rows of a block the filter selects, evaluated by
-// the first of the block's spans to run.
+// the first of the block's spans to run. Too few rows to share out, and
+// the span that starts the block takes them all: isWhole is then set.
 type blockFilter struct {
-	once sync.Once
-	kind selKind
-	bits bitset.Bits
-	err  error
+	once    sync.Once
+	kind    selKind
+	bits    bitset.Bits
+	err     error
+	isWhole bool
+	// from and to bound the rows of the task the spans were cut from.
+	from, to int
+}
+
+// evaluate evaluates the filter over t's block, once for all its spans.
+func (f *blockFilter) evaluate(root *node, t *blockTask) {
+	f.once.Do(func() {
+		ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: &scratch{words: bitset.Words(t.rows)}}
+		f.kind, f.bits, f.err = ev.eval(root)
+		f.isWhole = f.kind == selSome && f.bits.Count() < 2*minSpanRows
+	})
 }
 
 // blockSel is the selected rows of a task. bits is nil when every row is
@@ -218,26 +232,51 @@ func (sc *scan) splitBlocks() *scan {
 		return sc
 	}
 	pieces := (want + live - 1) / live
-	tasks := make([]blockTask, 0, len(sc.tasks)+(pieces-1)*live)
+	spans := make([]int, len(sc.tasks))
+	blocks := make([]blockTask, len(sc.tasks))
+	total := 0
 	for i, t := range sc.tasks {
-		k := min(pieces, (t.to-t.from)/minSpanRows)
-		if k < 2 || kinds[i] == selNone {
-			t.index = len(tasks)
-			tasks = append(tasks, t)
-			continue
+		spans[i] = 1
+		if k := min(pieces, (t.to-t.from)/minSpanRows); k >= 2 && kinds[i] != selNone {
+			spans[i] = k
+			if kinds[i] != selAll {
+				t.filter = &blockFilter{from: t.from, to: t.to}
+			}
 		}
-		if kinds[i] != selAll {
-			t.filter = &blockFilter{}
+		blocks[i] = t
+		total += spans[i]
+	}
+	split := *sc
+	split.tasks = make([]blockTask, 0, total)
+	for from := 0; from < len(blocks); {
+		to := from + 1
+		for to < len(blocks) && blocks[to].part == blocks[from].part {
+			to++
 		}
-		from, n := t.from, t.to-t.from
-		for j := range k {
-			t.index, t.from, t.to = len(tasks), from+n*j/k, from+n*(j+1)/k
+		split.tasks = appendSpans(split.tasks, blocks[from:to], spans[from:to])
+		from = to
+	}
+	return &split
+}
+
+// appendSpans appends to tasks the spans of the blocks of one part, cut
+// into spans[i] each, the blocks' first spans first and so on: the
+// workers then evaluate the filters of different blocks at once instead
+// of waiting on each other's, and keep to one part, whose arrays they
+// ready on entering it.
+func appendSpans(tasks, blocks []blockTask, spans []int) []blockTask {
+	for j := 0; j < slices.Max(spans); j++ {
+		for i, t := range blocks {
+			k := spans[i]
+			if j >= k {
+				continue
+			}
+			n := t.to - t.from
+			t.index, t.from, t.to = len(tasks), t.from+n*j/k, t.from+n*(j+1)/k
 			tasks = append(tasks, t)
 		}
 	}
-	split := *sc
-	split.tasks = tasks
-	return &split
+	return tasks
 }
 
 // run evaluates the filter on every block and calls visit with the
@@ -301,6 +340,17 @@ func (sc *scan) runTasks(ctx context.Context, visit func(worker int, s *blockSel
 }
 
 func (sc *scan) runTask(t *blockTask, worker int, scr *scratch, visit func(int, *blockSel) error, spans bool) error {
+	if f := t.filter; f != nil {
+		f.evaluate(sc.root, t)
+		if f.isWhole {
+			if t.from != f.from {
+				return nil
+			}
+			whole := *t
+			whole.from, whole.to = f.from, f.to
+			t = &whole
+		}
+	}
 	kind, bits, err := sc.filterTask(t, scr)
 	if err != nil {
 		return err
@@ -352,10 +402,7 @@ func (sc *scan) filterTask(t *blockTask, scr *scratch) (selKind, bitset.Bits, er
 		ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: scr}
 		return ev.eval(sc.root)
 	}
-	f.once.Do(func() {
-		ev := &blockEval{plan: t.plan, blk: t.blk, rows: t.rows, sc: &scratch{words: bitset.Words(t.rows)}}
-		f.kind, f.bits, f.err = ev.eval(sc.root)
-	})
+	f.evaluate(sc.root, t)
 	if f.bits == nil {
 		return f.kind, nil, f.err
 	}
